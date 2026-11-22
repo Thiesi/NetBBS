@@ -1794,7 +1794,11 @@ def test_war_dialer_sysop_competition_change_has_backup_and_preserves_identity(t
         assert conn.execute("SELECT npc_key,garrison FROM exchanges WHERE id=6").fetchone() == ("relay", 4)
         assert conn.execute("SELECT COUNT(*) FROM recon").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM exchanges WHERE controller_user_id IS NOT NULL").fetchone()[0] == 0
-        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == (0 if reset else (1 if legacy else 2))
+        # A current world keeps the retained receipt and gains the season-close
+        # receipt plus the badge it earned (War Dialer v2.0.0 added badges).
+        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == (0 if reset else (1 if legacy else 3))
+        if not (reset or legacy):
+            assert conn.execute("SELECT COUNT(*) FROM events WHERE summary_text LIKE 'Badge earned: PODIUM.%'").fetchone()[0] == 1
     audit = result["recent_operations"][-1]
     assert audit["action"] == ("reset competition" if reset else "advance season")
     assert audit["manifest_sha256"] == hashlib.sha256((destination / "manifest.json").read_bytes()).hexdigest()
