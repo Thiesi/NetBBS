@@ -59,3 +59,22 @@ def test_backup_cannot_capture_while_a_pilot_is_aboard(tmp_path):
         with pytest.raises(backup_module.BackupError, match="active or undergoing maintenance"):
             with backup_module._voidrunner_maintenance(saves):
                 pytest.fail("a capture must not start while a pilot is aboard")
+
+
+def test_a_career_saved_by_the_previous_bundled_release_resumes(tmp_path):
+    """Voidrunner v3.0.0 changed the save format, and an upgraded node keeps
+    every caller's career (and restores older backups) into the new build.
+    `fixtures/voidrunner/career-v1.7.1.json` was written by the v1.7.1 that
+    NetBBS 7.45 bundled. The door must resume it, not start a fresh career,
+    and the career it writes back must open again."""
+    from pathlib import Path
+
+    saves = tmp_path / "saves"
+    saves.mkdir()
+    old = (Path(__file__).parent / "fixtures" / "voidrunner" / "career-v1.7.1.json").read_bytes()
+    (saves / "77.json").write_bytes(old)
+    save, created, _ = vr.load_or_create_save(saves, 77, "Tester")
+    assert not created and save.seed == 4242 and save.pilot.handle == "Tester"
+    vr.write_save(saves, 77, save)
+    again, created, _ = vr.load_or_create_save(saves, 77, "Tester")
+    assert not created and again.seed == 4242
