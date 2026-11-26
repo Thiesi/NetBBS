@@ -88,6 +88,27 @@ saves and the `scores/` records already under the save root, so backups and
 restores need nothing new. An existing career unlocks what it has already done
 the first time it is opened with this version.
 
+Voidrunner allows each caller twelve jumps a real day, banked for up to two
+days. The day turns at midnight on the node's calendar. Once a month it also
+opens the Regatta: one galaxy for every pilot on the node, flown in a second
+career beside the caller's own and ranked by net worth until the month turns.
+Both careers draw on the same jump allowance. **MANUAL — inside NetBBS:** to
+change the allowance, add `"DOOR_JUMPS":"N"` to the Voidrunner door's profile
+environment JSON, where `0` means no limit. To switch the Regatta off, add
+`"DOOR_REGATTA":"0"`. Leave `DOOR_JUMPS_DAY` unset, and never give
+`DOOR_REGATTA` a month: those pins exist for the game's own tests. Each month's
+Regatta careers and score records are kept in `regatta/<YYYY-MM>/` under the
+save directory, and NetBBS backups and restores take them along with the
+callers' own careers. Game events reach NetBBS from a caller's own career only,
+never from a Regatta career.
+
+**Upgrading to this version is one-way for Voidrunner.** Careers saved by older
+versions upgrade the first time they are opened. Once a caller has played on
+this version, an older NetBBS cannot read that career. Take a backup before
+upgrading, and do not roll the node back after callers have played. Open
+futures orders are refunded in full when a career is first opened, because the
+futures exchange is gone.
+
 ## War Dialer shared-world sessions
 
 The bundled War Dialer uses a world beside the node database: for `/srv/bbs/netbbs.db`,

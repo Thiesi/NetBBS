@@ -147,6 +147,7 @@ _LEGACY_DB_FILENAME = "netbbs.db"
 _FILES_DIRNAME = "files"
 _IDENTITY_DIRNAME = "identity"
 _VOIDRUNNER_DIRNAME = "voidrunner"
+_VOIDRUNNER_REGATTA_DIRNAME = "regatta"
 _WAR_DIALER_DIRNAME = "war-dialer"
 _LUNAR_LANDER_DIRNAME = "lunar-lander"
 _DOOR_INSTALLS_DIRNAME = "door-installs"
@@ -533,35 +534,54 @@ def _voidrunner_maintenance(directory: Path):
 
 
 def _voidrunner_files(root: Path, *, archive: bool = False) -> list[Path]:
-    """Only the game's retained files belong in the supported component."""
-    result = []
-    for entry in root.iterdir():
-        if entry.is_symlink():
-            raise BackupError(f"Voidrunner data contains a symbolic link: {entry.name}")
-        if entry.name == "scores" and entry.is_dir():
-            for score in entry.iterdir():
-                if score.is_symlink():
-                    raise BackupError(f"Voidrunner data contains a symbolic link: {score.name}")
-                if not archive and score.is_file() and score.name.startswith(".") and score.name.endswith(".tmp"):
-                    continue
-                if score.is_symlink() or not score.is_file() or not re.fullmatch(r"[0-9]+\.json", score.name):
-                    raise BackupError(f"Unsupported Voidrunner score entry: {score.name}")
-                result.append(score.relative_to(root))
-                if len(result) > _VOIDRUNNER_MAX_FILES:
-                    raise BackupError("Voidrunner backup exceeds its file count limit.")
-        elif not archive and entry.is_file() and re.fullmatch(r"\.(?:[0-9]+|maintenance)\.lock|\..+\.tmp", entry.name):
-            continue
-        elif entry.is_file() and (entry.name == "leaderboard.json" or
-                re.fullmatch(r"[0-9]+(?:(?:\.previous|\.recovery-[a-zA-Z0-9_-]+)?\.json|\.corrupt-[0-9]+)", entry.name)):
-            result.append(entry.relative_to(root))
-        else:
-            raise BackupError(f"Unsupported Voidrunner data entry: {entry.name}")
-        if len(result) > _VOIDRUNNER_MAX_FILES:
-            raise BackupError("Voidrunner backup exceeds 10000 files.")
+    """Only the game's retained files belong in the supported component.
+
+    Since Voidrunner v3.0.0 each month's Regatta keeps its careers and score
+    records in `regatta/<YYYY-MM>/`, laid out like the save directory itself
+    but without its locks or the pre-`scores/` leaderboard.
+    """
+    result: list[Path] = []
+    _voidrunner_career_files(root, root, result, archive=archive, top_level=True)
     names = [path.as_posix().casefold() for path in result]
     if len(set(names)) != len(names):
         raise BackupError("Voidrunner backup contains case-colliding filenames.")
     return sorted(result, key=lambda path: path.as_posix())
+
+
+def _voidrunner_career_files(directory: Path, root: Path, result: list[Path], *, archive: bool,
+                             top_level: bool) -> None:
+    for entry in directory.iterdir():
+        shown = entry.relative_to(root).as_posix()
+        if entry.is_symlink():
+            raise BackupError(f"Voidrunner data contains a symbolic link: {shown}")
+        if entry.name == "scores" and entry.is_dir():
+            for score in entry.iterdir():
+                if score.is_symlink():
+                    raise BackupError(f"Voidrunner data contains a symbolic link: {score.relative_to(root).as_posix()}")
+                if not archive and score.is_file() and score.name.startswith(".") and score.name.endswith(".tmp"):
+                    continue
+                if score.is_symlink() or not score.is_file() or not re.fullmatch(r"[0-9]+\.json", score.name):
+                    raise BackupError(f"Unsupported Voidrunner score entry: {score.relative_to(root).as_posix()}")
+                result.append(score.relative_to(root))
+                if len(result) > _VOIDRUNNER_MAX_FILES:
+                    raise BackupError("Voidrunner backup exceeds its file count limit.")
+        elif top_level and entry.name == _VOIDRUNNER_REGATTA_DIRNAME and entry.is_dir():
+            for month in entry.iterdir():
+                if month.is_symlink():
+                    raise BackupError(f"Voidrunner data contains a symbolic link: {month.relative_to(root).as_posix()}")
+                if not month.is_dir() or not re.fullmatch(r"[0-9]{4}-(?:0[1-9]|1[0-2])", month.name):
+                    raise BackupError(f"Unsupported Voidrunner data entry: {month.relative_to(root).as_posix()}")
+                _voidrunner_career_files(month, root, result, archive=archive, top_level=False)
+        elif (not archive and entry.is_file() and
+                re.fullmatch(r"\.(?:[0-9]+|maintenance)\.lock|\..+\.tmp" if top_level else r"\..+\.tmp", entry.name)):
+            continue
+        elif entry.is_file() and ((top_level and entry.name == "leaderboard.json") or
+                re.fullmatch(r"[0-9]+(?:(?:\.previous|\.recovery-[a-zA-Z0-9_-]+)?\.json|\.corrupt-[0-9]+)", entry.name)):
+            result.append(entry.relative_to(root))
+        else:
+            raise BackupError(f"Unsupported Voidrunner data entry: {shown}")
+        if len(result) > _VOIDRUNNER_MAX_FILES:
+            raise BackupError("Voidrunner backup exceeds 10000 files.")
 
 
 def _capture_voidrunner(directory: Path, destination: Path, checksums: dict) -> dict | None:
