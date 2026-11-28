@@ -136,6 +136,14 @@ A copyright and license line in the file. Nothing plays differently.
   careers or War Dialer worlds. To go back anyway, restore the backup taken
   before the upgrade, and accept that play since the upgrade is lost.
 
+## Known issue
+
+- **Voidrunner's jump allowance at a month change** (Thiesi/Voidrunner#125).
+  A caller who spent their jumps in a Regatta career can get up to a day's
+  jumps back once: when the month turns, or when the SysOp switches the
+  Regatta off. Only the allowance is affected; careers and backups are not.
+  A later NetBBS release will bundle the fix.
+
 ## Verification boundaries
 
 - **Full check on the release tree:** 13,661 passed, 139 skipped and one
