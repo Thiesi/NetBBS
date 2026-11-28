@@ -138,7 +138,12 @@ A copyright and license line in the file. Nothing plays differently.
 
 ## Verification boundaries
 
-FULL_CHECK_RESULT
+- **Full check on the release tree:** 13,661 passed, 139 skipped and one
+  failed, plus the timing-sensitive test, on Windows. The POSIX-only tests are
+  among the skipped. The failure,
+  `test_doors_runtime.py::test_final_output_waits_for_slow_caller[18000-timeout]`,
+  is a timing flake (#1614): neither the test nor the door runtime changed
+  since v7.45.0, and it passed on rerun.
 
 - **Saves:** a career written by Voidrunner v1.7.1, the version v7.45.0 bundles,
   resumes in v3.0.0. Regatta careers written by the door's own storage survive
