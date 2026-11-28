@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import colorsys
 import contextlib
 import dataclasses
 import errno
@@ -171,7 +172,7 @@ _GLYPHS = {
     # An instrument line (Thiesi/Voidrunner#30): a heavy reading on a light
     # track, with a half step where the reading ends partway through a cell.
     "bar": ("━", "#"), "bar_half": ("╾", "#"), "bar_track": ("─", "."),
-    "beacon": ("◢", ">"),
+    "beacon": ("◢", ">"), "rule_v": ("│", "|"),
 }
 
 
@@ -1409,12 +1410,17 @@ def read_quantity(limit: int, default: int = 0, *, max_len: int = 5) -> int:
     return min(int(raw), limit) if raw.isascii() and raw.isdigit() else 0
 
 
-def confirm(prompt: str, p: Palette, *, enter: bool = False) -> bool:
+def confirm(prompt: str, p: Palette, *, enter: bool = False, other: str | None = None) -> bool | str:
     """Yes/No as the last keystroke before an irreversible action; Escape is No (issue #413).
 
     `enter=True` lets Return accept, for an offer the pilot nearly always takes,
     such as a repair to the most they can afford (issue #36). Otherwise Return
     does nothing: an irreversible action wants a deliberate Y.
+
+    `other` is one more key the question takes, which the prompt itself has to
+    name (`..., or [H] for the hard charter?`): the question is still yes or
+    no, with a third answer that is returned as its key. Only a caller that
+    passes it has to look for it.
     """
     out_prompt(f"{p.muted}{prompt} [Y/N, {'Enter=Yes, ' if enter else ''}Esc=No] {RESET}")
     while True:
@@ -1432,6 +1438,9 @@ def confirm(prompt: str, p: Palette, *, enter: bool = False) -> bool:
         if key == "N":
             out_line("N")
             return False
+        if other and key == other:
+            out_line(key)
+            return key
 
 
 def pause(p: Palette, msg: str = "Press any key to continue...") -> None:
@@ -1487,9 +1496,30 @@ ECONOMY_DEMANDS = {
     "Agricultural": ["machinery", "electronics"],
     "Industrial": ["food", "electronics"],
     "Mining": ["food", "machinery"],
-    "Tech": ["ore", "metals"],
+    # Textiles too (review): no economy wanted them, so the cheapest good
+    # in the galaxy could be bought on any farm world and sold nowhere.
+    "Tech": ["ore", "metals", "textiles"],
     "Haven": ["food", "medicine"],
 }
+#: What contraband fetches away from a Haven, over its base price. It sold at
+#: base, which left a unit of Narcotics 64cr of margin against 96cr on a unit
+#: of legal Electronics with no customs to pass: the risk was all cost. At
+#: half as much again it is the best margin in the galaxy, 156cr a unit, for a
+#: pilot who gets it past an inspection (review).
+CONTRABAND_STREET_PREMIUM = 1.5
+
+
+def economy_price_factor(economy: str, commodity: str) -> float:
+    """What an economy does to a commodity's base price: the one rule a quote
+    and the price ladder it is judged against both use."""
+    factor = 1.0
+    if commodity in ECONOMY_PRODUCES[economy]:
+        factor *= 0.6
+    if commodity in ECONOMY_DEMANDS[economy]:
+        factor *= 1.6
+    if not COMMODITIES[commodity]["legal"] and economy != "Haven":
+        factor *= CONTRABAND_STREET_PREMIUM
+    return factor
 SELL_SPREAD = 0.92  # selling always pays a shade under the buy price
 
 # upgrade key -> (label, max tier, cost(current_tier)->credits, effect blurb)
@@ -1503,7 +1533,7 @@ UPGRADES: dict[str, dict] = {
     "shield": {"label": "Deflector Shields", "max_tier": 3, "cost": lambda t: 1100 + t * 950,
                "effect": "-incoming damage"},
     "scanner": {"label": "Long-Range Scanner", "max_tier": 2, "cost": lambda t: 900 + t * 700,
-                "effect": "+scan range"},
+                "effect": "+scan range, +read"},
     "hull": {"label": "Hull Reinforcement", "max_tier": 4, "cost": lambda t: 700 + t * 550,
              "effect": "+35 max hull"},
 }
@@ -1513,9 +1543,9 @@ UPGRADES: dict[str, dict] = {
 # rather than a tier ladder. Keyed to match Ship's own `has_<role>`
 # fields exactly.
 CREW_ROLES: dict[str, dict] = {
-    "gunner": {"label": "Gunner", "hire_cost": 800, "wage": 15, "effect": "+3 combat damage per hit"},
-    "engineer": {"label": "Engineer", "hire_cost": 200, "wage": 2, "effect": "-25% fuel, round up (min 1)"},
-    "navigator": {"label": "Navigator", "hire_cost": 600, "wage": 10, "effect": "+1 scan range"},
+    "gunner": {"label": "Gunner", "hire_cost": 800, "wage": 15, "effect": "+3 combat damage per hit; one called shot a fight"},
+    "engineer": {"label": "Engineer", "hire_cost": 200, "wage": 2, "effect": "-25% fuel, round up (min 1); one hull patch a fight"},
+    "navigator": {"label": "Navigator", "hire_cost": 600, "wage": 10, "effect": "+1 scan range; one slip a fight"},
 }
 CREW_CANDIDATES = {
     "gunner": [("Nia Voss", "Cool under pressure; remembers every convoy."),
@@ -1528,6 +1558,76 @@ CREW_CANDIDATES = {
                   ("Sana Reed", "Finds patterns in noise and stories in empty sectors."),
                   ("Noor Ash", "Marks safe harbors first and distant mysteries second.")],
 }
+# What each specialist says when something happens on a hop (review).
+# They had a name, one line of character on the roster and a task; aboard, they
+# were a bonus and a wage. One line now and then, in the voice the roster gives
+# them, on the deck that follows the hop: a kill, a hull in a bad way, a system
+# nobody had charted, a market with something of its own, a dangerous harbor,
+# a tank nearly dry. Two lines a moment, so the same one does not come round
+# every time, and nothing a pilot needs is only here.
+#
+# The game has since given them more to speak to, and they do (review): the
+# station each takes in a fight -- the gunner's called shot, the engineer's
+# patch, the navigator's slip -- a raider run from and a score settled, the
+# first dock in a sector the ship has never been in, and the morning after a
+# wreck, which is the engineer's.
+CREW_VOICES: dict[str, dict[str, tuple[str, str]]] = {
+    "Nia Voss": {"kill": ("One less for the next convoy to meet.", "Clean. I have seen it go the other way."),
+                 "hull": ("We are still flying. Keep your head.", "I have brought worse than this home."),
+                 "called": ("Called it, hit it. That is all there is to it.", "One good shot beats ten hopeful ones."),
+                 "settled": ("That one I will remember for the right reasons.", "The convoys it hit were owed that."),
+                 "ran": ("We live. Convoy rule: come home first.", "It will keep. I never forget a hull.")},
+    "Jax Sera": {"kill": ("I counted every shot. None wasted.", "Down. And the way out was open the whole time."),
+                 "hull": ("That one cost us. Mind where the door is.", "Count the plates we have left, then decide."),
+                 "called": ("One shot, called and counted.", "That was the one I had been saving."),
+                 "settled": ("Account closed. I kept count of what it owed.", "Paid in full, and I have the tally."),
+                 "ran": ("The exit was there, so we took it. That is arithmetic.", "I counted its guns. Leaving was the right sum.")},
+    "Tavi Renn": {"kill": ("Nobody touches this ship.", "It is quiet again. Good."),
+                  "hull": ("See to the others first. I am fine.", "They will not get a second go at us."),
+                  "called": ("It was aiming at us. So I aimed first.", "It only needed stopping once."),
+                  "settled": ("It will not come near this crew again.", "Done. Everyone still aboard? Good."),
+                  "ran": ("Everyone is in one piece. That is a win.", "Let it think we are afraid. We are all still here.")},
+    "Ada Flint": {"hull": ("She is complaining. I can hear it from here.", "That bearing was tired before they hit it."),
+                  "fuel": ("The tank is singing its empty song.", "I can hear how little is left in her."),
+                  "mend": ("A patch and a promise. I heard it take.", "She is humming again. Flat, but humming."),
+                  "wreck": ("She will fly. Listen to her and you will ask no more.",
+                            "I can hear every weld the tug made. None are mine.")},
+    "Lev Orin": {"hull": ("I have a labelled bin for exactly this.", "Noted, tagged, and none of it is good."),
+                 "fuel": ("Fuel: low. I have written it on the tank.", "The reserve label is not a suggestion."),
+                 "mend": ("Patch applied. I have labelled it 'temporary', twice.", "Used spare 14. I will need a new spare 14."),
+                 "wreck": ("The tug crew put nothing back. I am relabelling it all.",
+                           "Inventory: one ship, mostly. I will list the rest.")},
+    "Mika Sol": {"hull": ("Every plate we lose is a plate I have to find.", "The old manuals call this 'avoidable'."),
+                 "fuel": ("The manual says not to run her this dry.", "Waste not. There is nothing left to waste."),
+                 "mend": ("The manual has a page on that patch. It begins 'do not'.",
+                          "Nothing wasted: that plate was scrap an hour ago."),
+                 "wreck": ("The manuals say total loss. The manuals never met a tug.",
+                           "A waste of a good hull. We will make her good again.")},
+    "Eli Quill": {"chart": ("Give me a minute. This one goes on paper too.", "A new square for the paper chart."),
+                  "market": ("I am pencilling that in the margin.", "That is worth a note beside the star."),
+                  "danger": ("My paper chart has a skull drawn here.", "I would not have marked this one a harbor."),
+                  "slip": ("I had that turn drawn in pencil before they fired.", "Paper said go left. Paper was right."),
+                  "sector": ("A new sector is a fresh sheet, and I brought one.", "I will need a bigger chart table.")},
+    "Sana Reed": {"chart": ("Another empty square with a story in it.", "Nobody had written this place down. Now we have."),
+                  "market": ("There is the pattern. Markets always leave one.", "Listen to what this place is short of."),
+                  "danger": ("Too quiet. That is a pattern too.", "The noise here says to keep moving."),
+                  "slip": ("Its volleys had a rhythm. We stepped between the beats.",
+                           "Everything that shoots has a pattern. That one was easy."),
+                  "sector": ("A whole new sector of noise to listen to.", "Different stars, different stories. Give me a day.")},
+    "Noor Ash": {"chart": ("Marked. Harbor first, mystery second.", "One more harbor on the chart."),
+                 "market": ("A harbor with a bargain. Marked twice.", "Worth remembering the way back here."),
+                 "danger": ("No safe harbor here. Let us not stay.", "I have marked the way out already."),
+                 "slip": ("There was a safe way through that. There usually is.", "I had the gap marked before they opened fire."),
+                 "sector": ("New sector. First: where are its harbors?", "I will mark the safe docks. The rest can wait.")},
+}
+#: The moments a specialist always speaks at; at the others, every second day.
+CREW_VOICE_ALWAYS = ("hull", "market", "danger", "settled", "wreck", "sector")
+CREW_VOICE_ROLE = {"kill": "gunner", "hull": "engineer", "fuel": "engineer", "chart": "navigator",
+                   "market": "navigator", "danger": "navigator", "called": "gunner", "settled": "gunner",
+                   "ran": "gunner", "mend": "engineer", "wreck": "engineer", "slip": "navigator",
+                   "sector": "navigator"}
+CREW_LOW_FUEL = 3
+
 CREW_SERVICE_LEVELS = ((0, "Recruit"), (5, "Seasoned"), (15, "Veteran"), (30, "Ace"))
 CREW_ASSIGNMENTS = {
     "gunner": {"title": "Lessons for the convoy", "workshop": "cargo", "reward": 600,
@@ -1554,6 +1654,14 @@ HULL_CLASSES: dict[str, dict] = {
     "Freighter": {"cargo_base": 100, "fuel_base": 40, "hull_base": 140},
     "Cutter": {"cargo_base": 40, "fuel_base": 50, "hull_base": 180},
     "Carrier": {"cargo_base": 160, "fuel_base": 60, "hull_base": 260},
+    # The two specialised flagships (review): what a line becomes if it stays
+    # what it was. The Argosy is a Freighter carried to its end, half as much
+    # hold again as a Carrier on three quarters of its hull. The Frigate is a
+    # Cutter carried to its end, a third more hull than a Carrier and three
+    # fifths of its hold. (It was 64 at first: flown through the simulator that
+    # cost a contractor a tenth of its income, and at 96 it costs 6%.)
+    "Argosy": {"cargo_base": 240, "fuel_base": 50, "hull_base": 200},
+    "Frigate": {"cargo_base": 96, "fuel_base": 72, "hull_base": 340},
 }
 
 # current hull class -> [(target class, refit cost), ...] refits available
@@ -1564,11 +1672,54 @@ HULL_CLASSES: dict[str, dict] = {
 # into Carrier later, unifying back into one endgame hull. No refit ever
 # goes backward, matching the existing "flagship refit" tone this
 # generalizes (a permanent commissioning, not a reversible choice).
+#
+# Three flagships (review). The Carrier was the only place either line led,
+# so the choice a pilot made at 15,000cr was undone at 45,000cr: every career
+# ended in the same ship. Each line now has a flagship of its own beside it,
+# at the same price, so the second refit is a choice too: the Carrier, which
+# does both things well, or the ship that does one thing better than
+# anything else and the other worse.
+FLAGSHIPS = ("Carrier", "Argosy", "Frigate")
+# A trait for each line (review). A hull was three numbers, and the numbers
+# did not do what they said: a station has 48 or 96 units of a good, so a hold
+# past a hundred and sixty could not be filled, and a warship's extra hull only
+# made the same fight last longer. Each line now does something the others
+# cannot. A hauler is dealt more of a station's stock and demand than the
+# public floor: a tenth more for a Freighter, a quarter more for an Argosy. The
+# deeper pool refills at the station's own pace. A warship's crew can be called
+# on a second time in a fight: one station for a Cutter, two for a Frigate. The
+# Shuttle and the Carrier have neither, which is the Carrier's price for doing
+# both jobs.
+#
+# The reach is small on purpose. Income follows stock almost one for one: at
+# twice the floor a simulated trader in an Argosy ended 38% to 57% richer than
+# one in a Carrier, and at half as much again 22%. At a quarter more it is 11%
+# to 14%, which is a reason to choose the Argosy and not the only choice.
+HULL_REACH = {"Freighter": 110, "Argosy": 125}   # per cent of a station's public stock and demand
+HULL_ENCORES = {"Cutter": 1, "Frigate": 2}       # crew stations that can be called on twice in a fight
+HULL_TRAITS = {
+    "Freighter": "Hauler: stations deal it a tenth more of their stock and demand.",
+    "Argosy": "Hauler: stations deal it a quarter more of their stock and demand.",
+    "Cutter": "Warship: one crew station can be called on a second time in a fight.",
+    "Frigate": "Warship: two crew stations can be called on a second time in a fight.",
+}
+
+
+def hull_reach(ship: "Ship") -> int:
+    """How much of a station's public stock and demand this hull is dealt, per cent."""
+    return HULL_REACH.get(ship.hull_class, 100)
+
+
+def station_encores(ship: "Ship") -> int:
+    """How many crew stations this hull may call on a second time in a fight."""
+    return HULL_ENCORES.get(ship.hull_class, 0)
 HULL_REFITS: dict[str, list[tuple[str, int]]] = {
     "Shuttle": [("Freighter", 15_000), ("Cutter", 15_000)],
-    "Freighter": [("Carrier", 45_000)],
-    "Cutter": [("Carrier", 45_000)],
+    "Freighter": [("Carrier", 45_000), ("Argosy", 45_000)],
+    "Cutter": [("Carrier", 45_000), ("Frigate", 45_000)],
     "Carrier": [],
+    "Argosy": [],
+    "Frigate": [],
 }
 
 RANKS = [
@@ -1583,6 +1734,16 @@ RANKS = [
     # only promotes; it never demotes an existing career.
     (150_000, "Legend of the Frontier"),
 ]
+# What a rank is worth besides its title (review). A rank was a title, a
+# scene and a chat line: none unlocked a ship, a contract or a price, so the
+# ladder a career is measured by changed nothing a pilot could do. Each now
+# brings one thing, and all of them are about contracts, which is where a
+# rich pilot's turns had the least to offer: room for a fourth and a fifth at
+# once, and a premium on every one. Ranks are retained, so a perk never lapses.
+RANK_CONTRACT_SLOTS = (3, 4, 4, 5, 5)
+RANK_CONTRACT_BONUS = (0, 0, 50, 50, 100)  # percent on every contract's reward
+RANK_PERKS = ("", "a fourth contract slot", "half as much again on every contract",
+              "a fifth contract slot", "double pay on every contract")
 
 SYSTEM_NAMES = [
     "Aldrin's Reach", "Bastion", "Calyx", "Draven's Drift", "Erebus Point",
@@ -1605,6 +1766,23 @@ PIRATE_NAMES = [
     "Rust Wraith", "Ashclaw", "Blacktide", "Hollow Fang", "Grimwire",
     "Static Ghost", "Void Jackal", "Cinder Raider", "Nullshade", "Ravage",
 ]
+# Elite raiders (review). The strongest raider was tier 4, and a finished
+# ship with a full crew beats tier 4 nearly every time: the last third of a
+# career had no fight left in it. Danger 5 -- less than one system a galaxy --
+# now also sends elites: a fifth tier, flown by a handful of named captains in
+# a pattern of their own, two volleys back to back and then a recovery. One
+# Guard covers one volley, so the second has to be slipped, mended through or
+# taken. They fly alone, never in a squadron, and are met nowhere else. An
+# elite is known by its name, as every raider's pattern and hull are: nothing
+# is saved to say so. Fights begun before tactical ruleset 6 finish under the
+# ruleset they started with, and none of them has an elite in it.
+ELITE_NAMES = ["Pale Admiral", "Red Marshal", "Widowmaker", "Black Regent", "Iron Saint", "Last Word"]
+ELITE_TIER = 5
+ELITE_DANGER = 5          # the only danger rating that sends one
+ELITE_CHANCE = 0.35       # of a lone raider met there
+ELITE_SCRAP = 3           # an elite's scrap, against what its tier would fetch
+ELITE_HULL = 60           # hull on top of what its tier would have
+RAIDER_TIER_MOST = ELITE_TIER
 
 # What kind of random travel encounter fires, once the overall "does
 # anything happen at all" roll already succeeds (screen_travel's own
@@ -1797,25 +1975,41 @@ class Mission:
     deadline_turn: int | None = None
     pirate_tier: int | None = None
     opening_assignment: bool = False
+    # A later leg of a chain (see `chain_offer`): which leg, 2 or 3, and the
+    # number of the contract the chain began with, which names its client.
+    leg: int = 0
+    chain: int = 0
+    # The faction whose own work this is (see `faction_offer`).
+    faction: str | None = None
 
     def to_dict(self) -> dict:
         data = dataclasses.asdict(self)
         if self.opening_assignment is False:
             del data["opening_assignment"]
+        for name in ("leg", "chain", "faction"):
+            if not data[name]:
+                del data[name]
         return data
 
     @classmethod
     def from_dict(cls, d: dict) -> "Mission":
-        return cls(**{f.name: d[f.name] for f in dataclasses.fields(cls) if f.name in d})
+        mission = cls(**{f.name: d[f.name] for f in dataclasses.fields(cls) if f.name in d})
+        if "leg" not in d and "faction" not in d and isinstance(mission.description, str):
+            # A contract posted before these were fields said both in how its
+            # description begins, and is read that way once.
+            mission.leg = next((leg for leg in (2, 3) if mission.description.startswith(CHAIN_LEGS[leg])), 0)
+            mission.faction = next((faction for faction, tag in FACTION_CONTRACT_TAGS.items()
+                                    if mission.description.startswith(tag)), None)
+        return mission
 
 
 @dataclass
 class FuturesContract:
-    """Prepaid goods for station pickup after maturity.
+    """Prepaid goods for station pickup after maturity, as earlier builds sold them.
 
-    Every order names the station it is collected at, what the goods themselves
-    cost and how much stock it reserved. Orders that predate any of those three
-    were remote-delivery contracts under the retired schema (issue #421).
+    The futures exchange is closed (see `close_futures_desk`). This is the
+    shape of an order in a save one of those builds wrote, kept so that such a
+    save is read and its orders refunded.
     """
     id: int
     commodity: str
@@ -1850,6 +2044,12 @@ class ResumeError(Exception):
     """An interrupted career must be preserved, never reset automatically."""
 
 
+#: Top-level keys of a save from a build that sold futures and ran economy
+#: events. A futures order is read and refunded (`close_futures_desk`); a
+#: running event is simply over (see `SEASON_SWING`). Neither is written again.
+RETIRED_SAVE_FIELDS = {"active_futures", "next_futures_id", "active_event"}
+
+
 def _reject_unknown_save_fields(value, fields: set[str], label: str) -> None:
     if isinstance(value, dict) and set(value) - fields:
         raise UnsupportedSave(f"The saved {label} contains unsupported fields.")
@@ -1879,6 +2079,13 @@ def _validate_combat_mission_snapshot(data: dict, kind: str) -> None:
     for number in (mission.quantity, mission.deadline_turn):
         if number is not None and (type(number) is not int or number < 0):
             raise ValueError("invalid mission quantity or deadline")
+    if (type(mission.leg) is not int or mission.leg not in (0, 2, 3) or (mission.leg and kind != "delivery")
+            or type(mission.chain) is not int or mission.chain < 0 or (mission.chain and not mission.leg)):
+        raise ValueError("invalid mission chain")
+    if mission.faction is not None and (
+            mission.leg or mission.opening_assignment
+            or {FACTION_CONCORD: "bounty", FACTION_BLACKWAKE: "delivery"}.get(mission.faction) != kind):
+        raise ValueError("invalid mission faction")
 
 
 def _validate_versioned(value, fields: set[str], label: str, *, supported=(1,), unsupported: str) -> None:
@@ -1898,13 +2105,29 @@ def _validate_versioned(value, fields: set[str], label: str, *, supported=(1,), 
 
 
 def _validate_tactics(value: dict) -> None:
-    _validate_versioned(value, {"version", "profile", "step", "brace_ready"}, "tactical combat",
+    fields = {"version", "profile", "step", "brace_ready"}
+    stations = (isinstance(value, dict) and type(value.get("version")) is int
+                and value["version"] >= CREW_STATION_RULESET_VERSION)
+    if stations:
+        fields |= {"spent"}  # which crew stations this fight has used
+    _validate_versioned(value, fields, "tactical combat",
                         supported=tuple(TACTICAL_THREAT_BONUS_BY_VERSION),
                         unsupported="This fight uses an unsupported tactical ruleset.")
-    if (type(value.get("profile")) is not str or value["profile"] not in TACTICAL_PROFILES
+    if (type(value.get("profile")) is not str or value["profile"] not in ALL_PROFILES
             or type(value.get("step")) is not int or not 0 <= value["step"] < 3
-            or type(value.get("brace_ready")) is not bool):
+            or type(value.get("brace_ready")) is not bool
+            # An elite's pattern came with ruleset 6: no older fight can be flying it.
+            or (value["profile"] in ELITE_PROFILES and value["version"] < ELITE_RULESET_VERSION)):
         raise ValueError("invalid tactical state")
+    if stations:
+        spent = value.get("spent")
+        # From ruleset 7 a warship may have called on a station twice, and on no
+        # more of them than the best warship can.
+        twice = [key for key in set(spent) if spent.count(key) > 1] if type(spent) is str else []
+        allowed = max(HULL_ENCORES.values()) if value["version"] >= ENCORE_RULESET_VERSION else 0
+        if (type(spent) is not str or not set(spent) <= set(CREW_STATIONS) or len(twice) > allowed
+                or any(spent.count(key) > 2 for key in twice)):
+            raise ValueError("invalid crew stations")
 
 
 def _validate_warrant(value: dict) -> None:
@@ -1955,7 +2178,7 @@ def _load_pending_travel(value: dict | None) -> dict | None:
             raise ValueError("invalid inspection")
         if "done" in state and not isinstance(state["done"], bool):
             raise ValueError("invalid completion")
-        if "kind" in state and state["kind"] not in ("none", "pirate", "derelict", "distress", "tip"):
+        if "kind" in state and state["kind"] not in ("none", "pirate", "derelict", "distress", "tip", "waved"):
             raise ValueError("invalid encounter")
         pirates = []
         if "pirates" in state:
@@ -1971,7 +2194,9 @@ def _load_pending_travel(value: dict | None) -> dict | None:
                 pirates.append(state[key])
         if "combat" in state:
             combat = state["combat"]
-            _reject_unknown_save_fields(combat, {"pirate", "outcome", "lines", "tactics", "hull_before"}, "combat")
+            _reject_unknown_save_fields(combat, {"pirate", "outcome", "lines", "tactics", "hull_before", "prize"}, "combat")
+            if "prize" in combat and (combat["prize"] not in ("open", *PRIZE_KEYS) or combat["outcome"] != "won"):
+                raise ValueError("invalid prize")
             _validate_tactics(combat["tactics"])
             if type(combat["hull_before"]) is not int or combat["hull_before"] <= 0:
                 raise ValueError("invalid combat")
@@ -1984,7 +2209,7 @@ def _load_pending_travel(value: dict | None) -> dict | None:
             _reject_unknown_save_fields(data, {f.name for f in dataclasses.fields(Pirate)}, "opponent")
             pirate = Pirate(**data)
             if (any(type(data[key]) is not int for key in ("tier", "hp", "hp_max"))
-                    or not isinstance(pirate.name, str) or not 0 <= pirate.tier <= 4
+                    or not isinstance(pirate.name, str) or not 0 <= pirate.tier <= RAIDER_TIER_MOST
                     or not 0 <= pirate.hp <= pirate.hp_max or pirate.hp_max <= 0):
                 raise ValueError("invalid opponent")
         if "result" in state and (not isinstance(state["result"], list)
@@ -2024,17 +2249,10 @@ class SaveData:
     active_missions: list[Mission]
     next_mission_id: int
     flags: dict[str, bool]
-    # At most one galaxy-wide economy event active at a time (see
-    # tick_economy_event) -- a plain dict rather than its own dataclass,
-    # matching `flags`'s own precedent for simple additive save state.
-    # Additive field, safe default via from_dict's own .get() below --
-    # no SCHEMA_VERSION bump needed.
-    active_event: dict | None = None
-    # Outstanding futures contracts (see FuturesContract/settle_futures_
-    # contracts) -- additive field, safe default via from_dict's own
-    # .get() below -- no SCHEMA_VERSION bump needed.
-    active_futures: list[FuturesContract] = field(default_factory=list)
-    next_futures_id: int = 1
+    # Futures orders in a save an earlier build wrote. The exchange is closed:
+    # they are refunded when the career is opened (`close_futures_desk`) and
+    # never written again.
+    closed_futures: list[FuturesContract] = field(default_factory=list)
     # Additive state: old careers start docked, with a fresh event RNG.
     # The galaxy generator has its own independent, unchanged RNG.
     pending_travel: dict | None = None
@@ -2063,6 +2281,26 @@ class SaveData:
     # Absent until something is earned or counted, so a save with none of it
     # is the document it always was.
     accolades: dict = field(default_factory=dict)
+    # Raiders with a score open against this career; see `remember_rival`.
+    # Absent until there is one.
+    rivals: list[dict] = field(default_factory=list)
+    # How many parts of each sector's story this career has heard; see
+    # `sector_tale`. Absent until there is one.
+    tales: dict[str, int] = field(default_factory=dict)
+    # The flight allowance as it last stood: the node's calendar day it was
+    # reckoned on and the jumps left then; see `flight_left`. Absent until a
+    # jump is flown on a board that rations them.
+    flight: dict = field(default_factory=dict)
+    # The charter this career is flown on, chosen when it was launched and
+    # fixed from then on; see `CHARTERS`. Written only when it is not standard.
+    charter: str = "standard"
+    # The month whose Regatta this career is flown in, `2026-11`; empty for a
+    # caller's own career. Its galaxy is that month's and its file is kept apart
+    # from the caller's own career; see `regatta_dir`.
+    regatta: str = ""
+    # Raiders this career let limp home, each owing one favour; see `take_prize`.
+    # Absent until there is one.
+    favours: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -2081,9 +2319,6 @@ class SaveData:
             "active_missions": [m.to_dict() for m in self.active_missions],
             "next_mission_id": self.next_mission_id,
             "flags": self.flags,
-            "active_event": self.active_event,
-            "active_futures": [f.to_dict() for f in self.active_futures],
-            "next_futures_id": self.next_futures_id,
             "pending_travel": self.pending_travel,
             "event_rng_state": self.event_rng_state,
             "mission_boards": {str(k): v for k, v in self.mission_boards.items()},
@@ -2099,6 +2334,12 @@ class SaveData:
             **({"faction_stories": self.faction_stories} if self.faction_stories else {}),
             **({"retired_careers": self.retired_careers} if self.retired_careers else {}),
             **({"accolades": self.accolades} if self.accolades else {}),
+            **({"rivals": self.rivals} if self.rivals else {}),
+            **({"tales": self.tales} if self.tales else {}),
+            **({"flight": self.flight} if self.flight else {}),
+            **({"charter": self.charter} if self.charter != "standard" else {}),
+            **({"regatta": self.regatta} if self.regatta else {}),
+            **({"favours": self.favours} if self.favours else {}),
         }
 
     @classmethod
@@ -2123,9 +2364,7 @@ class SaveData:
             active_missions=[Mission.from_dict(m) for m in d.get("active_missions", [])],
             next_mission_id=d.get("next_mission_id", 1),
             flags=dict(d.get("flags", {})),
-            active_event=d.get("active_event"),
-            active_futures=[FuturesContract.from_dict(f) for f in d.get("active_futures", [])],
-            next_futures_id=d.get("next_futures_id", 1),
+            closed_futures=[FuturesContract.from_dict(f) for f in d.get("active_futures", [])],
             pending_travel=_load_pending_travel(d.get("pending_travel")),
             event_rng_state=d.get("event_rng_state"),
             mission_boards=_validate_mission_boards(d.get("mission_boards", {})),
@@ -2142,6 +2381,12 @@ class SaveData:
             faction_stories={faction: dict(story) for faction, story in d.get("faction_stories", {}).items()},
             retired_careers=[dict(item, highlights=list(item["highlights"])) for item in d.get("retired_careers", [])],
             accolades=_copy_accolades(d.get("accolades", {})),
+            rivals=[dict(item) for item in d.get("rivals", [])],
+            tales=dict(d.get("tales", {})),
+            flight=dict(d.get("flight", {})),
+            charter=d.get("charter", "standard"),
+            regatta=d.get("regatta", ""),
+            favours=[dict(item) for item in d.get("favours", [])],
         )
 
 
@@ -2171,6 +2416,10 @@ def _validate_save_document(data: dict) -> None:
     def record(value, cls, field):
         require(isinstance(value, dict), field)
         known = {f.name for f in dataclasses.fields(cls)}
+        if cls is SaveData:
+            # What an earlier build wrote and this one reads once; and what this
+            # one keeps in memory only and never writes.
+            known = (known - {"closed_futures"}) | RETIRED_SAVE_FIELDS
         if set(value) - known:
             raise UnsupportedSave(f"The saved {field} contains unsupported fields.")
         for f in dataclasses.fields(cls):
@@ -2292,7 +2541,7 @@ def _validate_save_document(data: dict) -> None:
             _reject_unknown_save_fields(pool, {"day", "stock", "demand"}, "station stock")
             require(set(pool) == {"day", "stock", "demand"}, "station stock")
             integer(pool["day"], "stock day", maximum=data["turn"])
-            caps = market_depth_limits(economies[sid], commodity)
+            caps = market_depth_limits(economies[sid], commodity, HULL_REACH_MOST)
             integer(pool["stock"], "station stock", maximum=caps["stock"])
             integer(pool["demand"], "station demand", maximum=caps["demand"])
     memory = data.get("market_memory", {})
@@ -2312,7 +2561,7 @@ def _validate_save_document(data: dict) -> None:
             require(("stock" in quote) == ("demand" in quote), "remembered quantities")
             if "stock" in quote:
                 economies = economies or galaxy_economies(data["seed"])
-                caps = market_depth_limits(economies[sid], commodity)
+                caps = market_depth_limits(economies[sid], commodity, HULL_REACH_MOST)
                 for quantity in ("stock", "demand"):
                     integer(quote[quantity], "remembered " + quantity, maximum=caps[quantity])
             integer(quote["day"], "quote observation day", maximum=data["turn"])
@@ -2346,7 +2595,13 @@ def _validate_save_document(data: dict) -> None:
     require(isinstance(stories, dict) and set(stories) <= set(FACTIONS), "faction stories")
     for faction, story in stories.items():
         require(isinstance(story, dict), "faction story")
-        _reject_unknown_save_fields(story, {"version", "stage", "choice"}, "faction story")
+        _reject_unknown_save_fields(story, {"version", "stage", "choice", "day", "epilogue"}, "faction story")
+        # When a case closed, and whether word of what came of it has reached the
+        # pilot. Both are a closed case's alone; a case closed before this has neither.
+        if "day" in story:
+            integer(story["day"], "faction story day", maximum=data["turn"])
+        require(story.get("epilogue", True) is True, "faction story epilogue")
+        require(story.get("stage") == "complete" or not ({"day", "epilogue"} & set(story)), "faction story epilogue")
         if type(story.get("version")) is int and story["version"] != 1:
             raise UnsupportedSave("The saved faction story uses an unsupported version.")
         require(type(story.get("version")) is int and story["version"] == 1, "faction story version")
@@ -2359,6 +2614,34 @@ def _validate_save_document(data: dict) -> None:
         else: require("choice" not in story, "premature faction story choice")
     if "accolades" in data:
         _validate_accolades(data["accolades"], pilot.get("retirements", 0))
+    rivals = data.get("rivals", [])
+    require(isinstance(rivals, list) and len(rivals) <= RIVAL_MAX, "rivals")
+    for item in rivals:
+        require(isinstance(item, dict) and set(item) == {"name", "tier", "day", "how"}, "rival")
+        require(isinstance(item["name"], str) and 0 < len(item["name"]) <= 40, "rival name")
+        integer(item["tier"], "rival tier", maximum=RAIDER_TIER_MOST)
+        integer(item["day"], "rival day", maximum=data["turn"])
+        require(item["how"] in RIVAL_HOW, "rival history")
+    require(len({item["name"] for item in rivals}) == len(rivals), "rivals")
+    require(data.get("charter", "standard") in CHARTERS, "charter")
+    regatta = data.get("regatta", "")
+    require(isinstance(regatta, str) and (not regatta or (
+        regatta_month_valid(regatta) and data["seed"] == regatta_seed(regatta))), "regatta career")
+    flight = data.get("flight", {})
+    require(isinstance(flight, dict) and (not flight or set(flight) == {"day", "left"}), "flight allowance")
+    if flight:
+        integer(flight["day"], "flight day", maximum=10_000_000)
+        integer(flight["left"], "flight allowance", maximum=FLIGHT_MOST * FLIGHT_BANK_DAYS)
+    tales = data.get("tales", {})
+    require(isinstance(tales, dict) and set(tales) <= set(SECTOR_NAMES), "sector stories")
+    for told in tales.values():
+        integer(told, "sector story", minimum=1, maximum=len(SECTOR_STORY_AT))
+    favours = data.get("favours", [])
+    require(isinstance(favours, list) and len(favours) <= FAVOUR_MAX, "favours")
+    for item in favours:
+        require(isinstance(item, dict) and set(item) == {"name", "day"}, "favour")
+        require(isinstance(item["name"], str) and 0 < len(item["name"]) <= 40, "favour name")
+        integer(item["day"], "favour day", maximum=data["turn"])
     dossiers = data.get("retired_careers", [])
     require(isinstance(dossiers, list) and len(dossiers) <= MAX_RETIRED_CAREERS, "retired careers")
     previous_number = 0
@@ -2368,6 +2651,13 @@ def _validate_save_document(data: dict) -> None:
         if type(dossier.get("version")) is int and dossier["version"] != 1:
             raise UnsupportedSave("The retired career uses an unsupported dossier version.")
         optional_fields = {"failed", "expired"}  # Recorded from #403 onward; earlier dossiers lack both.
+        # A career flown on a hard charter says so; a standard one says nothing.
+        require(dossier.get("charter", "hard") == "hard", "dossier charter")
+        legacy = dossier.get("legacy", "stake")
+        require(isinstance(legacy, str) and (
+            legacy == "stake" or legacy in {f"veteran:{role}" for role in CREW_ROLES}
+            or legacy in {f"name:{faction}" for faction in FACTIONS}), "dossier legacy")
+        dossier = {key: value for key, value in dossier.items() if key not in ("charter", "legacy")}
         _reject_unknown_save_fields(dossier, dossier_fields | optional_fields, "career dossier")
         require(dossier_fields <= set(dossier) and (set(dossier) & optional_fields) in (set(), optional_fields), "career dossier fields")
         for key in optional_fields & set(dossier): integer(dossier[key], "dossier " + key)
@@ -2451,26 +2741,6 @@ def _validate_save_document(data: dict) -> None:
     require(not (flags.get("archive_v1_public") and flags.get("archive_v1_private")), "archive ending")
     if flags.get("archive_v1_public") or flags.get("archive_v1_private"):
         require(flags.get("archive_v1_recovered") is True, "archive completion")
-    event = data.get("active_event")
-    if event is not None:
-        event_fields = {"economy", "commodity", "direction", "turns_remaining", "description", "system_ids"}
-        require(isinstance(event, dict), "economy event")
-        if set(event) - event_fields:
-            raise UnsupportedSave("The saved economy event contains unsupported fields.")
-        # An event with no region was economy-wide under the retired schema (#421).
-        require(event_fields <= set(event), "economy event")
-        require(event["economy"] in ECONOMIES and event["commodity"] in COMMODITIES and
-                event["direction"] in ("boom", "crash"), "economy event")
-        integer(event["turns_remaining"], "event duration", minimum=1, maximum=ECONOMY_EVENT_MAX_TURNS)
-        text(event["description"], "economy news")
-        ids = event["system_ids"]
-        require(isinstance(ids, list) and 1 <= len(ids) <= 3, "event region")
-        for sid in ids:
-            system(sid, "event station")
-        require(len(set(ids)) == len(ids), "event region")
-        economies = economies or galaxy_economies(data["seed"])
-        hops = galaxy_hops(data["seed"], ids[0])
-        require(all(economies[sid] == event["economy"] and 0 <= hops[sid] <= 2 for sid in ids), "event region")
 
 
 class World:
@@ -2484,6 +2754,31 @@ class World:
         # Told what each saved commit earned; bound by the executable, after
         # the launch checkpoint. Like the storage binding, a reset keeps it.
         self.reporter: Callable[[World, list[str], list[Accolade]], None] | None = None
+        # The calendar the daily dispatch reads, bound by the executable like
+        # the reporter. None, as in every domain-only world, is no dispatch.
+        self.dispatch_clock: Callable[[], int | None] | None = None
+        # The calendar and the figure the flight allowance reads, bound by the
+        # executable the same way. No clock, or a figure of zero, is no limit:
+        # every domain-only world, and a board whose SysOp switched it off.
+        self.flight_clock: Callable[[], int] | None = None
+        self.flight_per_day: int = 0
+        # The caller's other career's flight record, where they have two (their
+        # own and the month's Regatta): the allowance is the caller's, so it is
+        # whichever record says fewer. A callable, because a record is replaced
+        # each time a jump is spent.
+        self.flight_sibling: Callable[[], dict] | None = None
+        # What this session did that the board's wire should carry; written
+        # into the pilot's own score record by the save that follows. Live only
+        # once the executable says so, after the launch tick: a career first
+        # opened by this build catches up on old achievements there, and those
+        # are history, not news (the rule NetBBS's game events follow, #25).
+        self.wire_events: list[dict] = []
+        self.wire_live = False
+        # The board's wire as the deck reads it, bound by the executable to the
+        # score records; None, as in every domain-only world, is no wire.
+        self.wire_source: Callable[[], list[dict]] | None = None
+        self.wire_user: int | None = None  # whose news the deck leaves out: the caller's own
+        self._wire_read: tuple[float, list[dict]] | None = None
         self.reset(save)
 
     def advance_station_state(self) -> None:
@@ -2515,8 +2810,10 @@ class World:
         this market's stock and price move.
         """
         self.sync_discovered()
+        check_dispatch(self)  # before the rank and the accolades its reward may earn
         promoted = check_rank_up(self)
         earned = unlock_accolades(self.save)
+        self.wire_earned([promoted] if promoted else [], earned)
         remember_local_market(self)  # no-op mid-journey; `remember_local_market` checks
         if tracked_mission(self) is None:
             # A contract that ended mid-journey must not leave a dangling id in
@@ -2534,6 +2831,30 @@ class World:
             self.pending_promotions.append(promoted)
         self.pending_accolades.extend(earned)
         self.report_earned([promoted] if promoted else [], earned)
+
+    def wire(self, kind: str, text: str) -> None:
+        """Note something the board's wire should carry about this pilot: a
+        predicate that reads after their callsign (`reached Merchant Captain`)."""
+        if self.wire_live:
+            self.wire_events.append({"at": int(time.time()), "kind": kind, "text": text[:WIRE_TEXT_MAX]})
+
+    def wire_earned(self, promotions: list[str], accolades: list[Accolade]) -> None:
+        """Promotions and silver or gold achievements, as the wire words them."""
+        for title in promotions:
+            self.wire("rank", f"reached {title}")
+        for accolade in accolades:
+            if accolade.tier >= EVENT_ACCOLADE_TIER and accolade.metric != "rank":
+                self.wire("award", f"earned {accolade.name}")
+
+    def board_wire(self) -> list[dict]:
+        """The board's wire, newest first, read at most once a minute: the deck
+        is drawn after every action and the wire is other people's news."""
+        if self.wire_source is None:
+            return []
+        now = time.monotonic()
+        if self._wire_read is None or now - self._wire_read[0] > WIRE_REFRESH_SECONDS:
+            self._wire_read = (now, self.wire_source())
+        return self._wire_read[1]
 
     def report_earned(self, promotions: list[str], accolades: list[Accolade]) -> None:
         """Tell the bound reporter (NetBBS game events) what a saved action earned."""
@@ -2575,6 +2896,9 @@ class World:
             if sid in self.by_id:
                 self.by_id[sid].discovered = True
         self.landmark: dict = generate_landmark(save.seed, self.galaxy)
+        self.far_site: dict = generate_far_site(save.seed, self.galaxy, self.landmark)
+        self.last_site: dict = generate_last_site(save.seed, self.galaxy, self.landmark, self.far_site)
+        self.traits: dict[int, dict] = system_traits(save.seed, self.galaxy)
         self.event_rng = random.Random()
         if save.event_rng_state is not None:
             try:
@@ -2587,6 +2911,16 @@ class World:
         self.ship_destroyed_this_hop = bool(
             save.pending_travel and save.pending_travel["destroyed"]
         )
+        # What the crew's talk compares a hop against: the kills it began with,
+        # and what was done on it (a station used, a raider run from, a score settled).
+        self.hop_kills = save.pilot.kills
+        self.hop_events: set[str] = set()
+        # The daily dispatch watches what a commit changed: this session's
+        # sales, and the counters as the last commit left them.
+        self.dispatch_sales: list[tuple[str, int, int, str]] = []
+        self.dispatch_marks = _dispatch_marks(self)
+        # What the first deck says of orders an earlier build's save still held.
+        self.futures_refund: str | None = close_futures_desk(self)
 
     @property
     def here(self) -> GalaxySystem:
@@ -2806,6 +3140,35 @@ LANDMARK_FLAVORS = [
 ]
 
 
+# The last site (review). The first site's record leads to a second, and there
+# it stopped: a pilot with a finished ship had no place left to go to. The
+# second site's record now carries one more bearing, to a place that is not one
+# of the four: a beacon past the charted lanes, in the most dangerous system the
+# galaxy has that is not already a site. It is worth going to in the ship a
+# career ends in and not before. Its record is the last, and says so.
+LAST_SITE = {
+    "label": "the Last Beacon",
+    "flavor": "A relay buoy far past the last charted lane, its lamp still turning. No station claims it and no "
+              "ledger pays for it. The service hatch has been opened recently, and closed again with care.",
+    "reward_credits": 15000,
+}
+
+
+def generate_last_site(seed: int, galaxy: list[GalaxySystem], first: dict, far: dict) -> dict:
+    """The third site of a galaxy: its own `random.Random`, like the others',
+    so neither the galaxy's nor the event RNG's sequence is touched. Never
+    home and never either earlier site's system; the most dangerous system
+    left, in a sector neither earlier site is in where there is one."""
+    rng = random.Random((seed ^ _LANDMARK_SEED_OFFSET) + 0x4C415354)  # ASCII "LAST"
+    by_id = {system.id: system for system in galaxy}
+    taken = (0, first["system_id"], far["system_id"])
+    elsewhere = [system for system in galaxy if system.id not in taken]
+    sectors = {sector_for(by_id[first["system_id"]]), sector_for(by_id[far["system_id"]])}
+    candidates = [system for system in elsewhere if sector_for(system) not in sectors] or elsewhere
+    worst = max(system.danger for system in candidates)
+    return {"system_id": rng.choice(sorted(system.id for system in candidates if system.danger == worst)), **LAST_SITE}
+
+
 def generate_landmark(seed: int, galaxy: list[GalaxySystem]) -> dict:
     """Picks one fixed system per galaxy to be a landmark -- a ruin or
     derelict station carrying a one-time lore payoff, per the #179
@@ -2822,6 +3185,30 @@ def generate_landmark(seed: int, galaxy: list[GalaxySystem]) -> dict:
     system_id = rng.choice(candidates)
     flavor = rng.choice(LANDMARK_FLAVORS)
     return {"system_id": system_id, **flavor}
+
+
+# The far site (review). A galaxy had one landmark, found by chance or by
+# Mara's errand, and once its salvage was claimed exploration had nothing left
+# that was a place. The first site's record now carries a bearing to a second:
+# another of the four, in another sector, worth more. It is not there to be
+# stumbled on -- without the bearing a pilot docking in that system finds
+# nothing -- so the first find is what opens the second, and the route planner
+# takes the bearing whether or not the system is charted.
+FAR_SITE_REWARD = 8000
+
+
+def generate_far_site(seed: int, galaxy: list[GalaxySystem], first: dict) -> dict:
+    """The second site of a galaxy: its own `random.Random`, like the first's,
+    so neither the galaxy's nor the event RNG's sequence is touched. Never home,
+    never the first site's system, in another sector where there is one, and
+    never the same kind of place as the first."""
+    rng = random.Random((seed ^ _LANDMARK_SEED_OFFSET) + 0x46415253)  # ASCII "FARS"
+    by_id = {system.id: system for system in galaxy}
+    elsewhere = [s.id for s in galaxy if s.id not in (0, first["system_id"])]
+    sector = sector_for(by_id[first["system_id"]])
+    candidates = [sid for sid in elsewhere if sector_for(by_id[sid]) != sector] or elsewhere
+    flavor = rng.choice([flavor for flavor in LANDMARK_FLAVORS if flavor["label"] != first["label"]])
+    return {"system_id": rng.choice(candidates), **flavor, "reward_credits": FAR_SITE_REWARD}
 
 
 # A purely positional grouping of the galaxy's own 100x50 coordinate
@@ -2846,6 +3233,235 @@ def sector_for(system: GalaxySystem) -> str:
     return SECTOR_NAMES[row * SECTOR_COLS + col]
 
 
+# A rule for each sector (review). A sector was a name, a filter on the star
+# map, a season and, since the sector stories, something its docks say about
+# themselves. Nothing was different about flying in one. Each now has one rule
+# of its own, taken from its story, that changes what is worth doing there:
+#
+#   Auroral Span     the lights turn before a season does: seasons swing
+#                    twice as far.
+#   Farrider's Edge  as far as the names go: a survey into the sector pays
+#                    double, and its yards, a long way from their suppliers,
+#                    charge half as much again for repairs.
+#   Hollow Reach     mined hollow and lived in: its yards repair at half
+#                    price, and raw ore and refined metals are always in glut.
+#   Coreward Verge   still keeping the core's hours: raiders are half as
+#                    common, customs twice as strict, and a contract finished
+#                    there earns one more Concord standing.
+#   The Long Dark    the lamp: every jump into the sector burns one more fuel,
+#                    and every dock there tops the tank up by a jump's worth.
+#   Outer Fringe     nobody's: no customs anywhere, and raiders a tier stronger.
+#
+# A rule is the sector's and not a station's, so it is learned once: the docks
+# say it with the first part of the sector's story, the sector file keeps it,
+# and wherever it moves a figure the page that shows the figure says why.
+# Nothing is saved for it: a system's position gives its sector.
+SECTOR_RULES: dict[str, tuple[str, str]] = {
+    "Coreward Verge": ("Patrolled", "Raiders are half as common here, customs twice as strict, and a contract finished "
+                                    "here earns one more Concord standing."),
+    "Auroral Span": ("Restless seasons", "Seasons swing twice as far here."),
+    "Farrider's Edge": ("Far out", "A survey into this sector pays double, and its yards charge half as much again "
+                                   "for repairs."),
+    "Hollow Reach": ("Old workings", "Yards here repair at half price, and raw ore and refined metals are always in glut."),
+    "The Long Dark": ("The lamp", "Every jump into this sector burns one more fuel, and every dock here tops the tank up "
+                                  "by a jump's worth, free."),
+    "Outer Fringe": ("Lawless", "No customs anywhere in this sector, and its raiders are a tier stronger."),
+}
+SPAN_SEASON_SWING = 2             # times the swing a season has elsewhere
+EDGE_SURVEY_PAY = 2               # times a survey's reward
+EDGE_REPAIR_PERCENT = 150         # of the yard's price for a hull point
+REACH_REPAIR_PERCENT = 50
+REACH_GLUT = ("ore", "metals")    # always in glut at every station of the Reach
+REACH_GLUT_PRICE = 0.7            # what a standing glut does to a price anywhere
+VERGE_RAIDERS = 2                 # one raider in this many that would have come does
+VERGE_CUSTOMS = 2                 # times the chance of an inspection
+VERGE_STANDING = 1                # more Concord standing for a contract finished there
+DARK_FUEL = 1                     # more fuel for a jump into the sector
+FRINGE_RAIDER_TIERS = 1           # added to a raider's tier, up to the top one a system rolls
+
+
+def sector_raider_tiers(system: "GalaxySystem | None") -> int:
+    """Tiers a sector adds to the raiders its systems send."""
+    return FRINGE_RAIDER_TIERS if system is not None and sector_for(system) == "Outer Fringe" else 0
+
+
+def encounter_kinds(system: "GalaxySystem") -> tuple[list[str], list[float]]:
+    """What a jump's encounter may be, and how likely each is, at this
+    destination. In the Verge half the raiders never come: the same one draw
+    decides it, so the event sequence is the length it always was."""
+    kinds, weights = list(TRAVEL_ENCOUNTER_WEIGHTS), [float(weight) for weight in TRAVEL_ENCOUNTER_WEIGHTS.values()]
+    if sector_for(system) == "Coreward Verge":
+        kept = weights[kinds.index("pirate")] / VERGE_RAIDERS
+        weights[kinds.index("pirate")] = kept
+        kinds.append("none")
+        weights.append(TRAVEL_ENCOUNTER_WEIGHTS["pirate"] - kept)
+    return kinds, weights
+
+
+def lamp_top_up(world: "World") -> list[str]:
+    """The Long Dark's lamp: a dock there puts a jump's worth of fuel in the
+    tank, free, as far as the tank has room. Returns the line that says so."""
+    here, ship = world.here, world.save.ship
+    if sector_for(here) != "The Long Dark" or not here.connections:
+        return []
+    worth = min(fuel_cost_for_jump(here, world.by_id[sid], ship) for sid in here.connections)
+    given = min(worth, fuel_capacity(ship) - ship.fuel)
+    if given <= 0:
+        return []
+    ship.fuel += given
+    return [f"The Long Dark keeps its lamp lit: {plural(given, 'unit')} of fuel on the dock, no charge."]
+
+
+def sector_rule_line(sector: str) -> str | None:
+    """`Hollow Reach, old workings: Yards here repair at half price...`, or None."""
+    if sector not in SECTOR_RULES:
+        return None
+    name, text = SECTOR_RULES[sector]
+    return f"{sector}, {name.lower()}: {text}"
+
+
+def sector_season_swing(sector: str) -> float:
+    """How far a season swings a price in this sector, either way."""
+    return SEASON_SWING * (SPAN_SEASON_SWING if sector == "Auroral Span" else 1)
+
+
+def sector_price_factor(system: GalaxySystem, commodity: str) -> float:
+    """What a sector's own rule does to a good's price at every one of its stations."""
+    return REACH_GLUT_PRICE if sector_for(system) == "Hollow Reach" and commodity in REACH_GLUT else 1.0
+
+
+def sector_repair_percent(system: GalaxySystem) -> int:
+    """What a yard in this sector charges for a hull point, against the usual price."""
+    return {"Hollow Reach": REACH_REPAIR_PERCENT, "Farrider's Edge": EDGE_REPAIR_PERCENT}.get(sector_for(system), 100)
+
+
+# Sector stories (review). A sector was a name on the star map and a filter on
+# it: six of them, and nothing about any one that was not true of the rest.
+# Each now has a story its docks tell about themselves, in three parts, written
+# and not generated. A part is heard on docking -- the first at a pilot's first
+# station in the sector, the second at their third, the last at their fifth, or
+# sooner where a sector has fewer stations than that -- one part a docking, in
+# order. It is the same six stories in every career; which stations a sector
+# has, and so where each part is heard, is the galaxy's. The whole of a
+# sector's story is an achievement, and a pilot who has it knows the sector:
+# what its markets are known for goes on the chart, as dock talk would have
+# put it there one station at a time. Mara Venn keeps what has been heard, in
+# the Archive's sector files. A career's progress is a field of the save
+# (`tales`), absent until a first part is heard.
+SECTOR_STORY_AT = (1, 3, 5)
+SECTOR_NUMERALS = ("I", "II", "III")
+SECTOR_STORIES: dict[str, tuple[str, tuple[str, str, str]]] = {
+    "Coreward Verge": (
+        "Nearest the old core, and still keeping its hours.",
+        ("They still set the dock clocks by the core here. Nobody has had a time signal from it in forty years.",
+         "Every station on the Verge keeps a berth empty for the core packet. The dockers repaint its number each spring.",
+         "The packet did come once, the old hands say. It carried no cargo and no crew, only forty years of mail.")),
+    "Auroral Span": (
+        "Where the sky is never the same color twice.",
+        ("Pilots on the Span steer by the lights when the beacons drop out. The lights have not been wrong yet.",
+         "A survey crew came to measure the aurora and stayed. Their instruments are in a bar now, still running.",
+         "Traders on the Span swear the lights go green before a season turns. Nobody at the exchange laughs at them.")),
+    "Farrider's Edge": (
+        "Named for the long-haul crews who mapped it, and did not all come back.",
+        ("The Farriders flew out past the last beacon with a year of air. This sector is as far as their names go.",
+         "Each Farrider left a marker where they turned back. Dockers will tell you which is nearest. Nobody moves them.",
+         "One marker is not a turning point. It says only: kept going, air is good. The date on it is not that old.")),
+    "Hollow Reach": (
+        "Mined out a century ago, and lived in ever since.",
+        ("The Reach was mined hollow and left. The crews who stayed moved into the workings and called them streets.",
+         "Children in the Reach learn the old shaft numbers before their letters. It is how you find your way home.",
+         "The company never struck the claim off. On paper the Reach is still a mine, and everyone in it is on shift.")),
+    "The Long Dark": (
+        "Few stars, long jumps, and a lamp kept burning at every dock.",
+        ("Every dock in the Long Dark keeps a lamp lit on its outer arm. It is the oldest rule out here, and unwritten.",
+         "The lamps are for ships that jump short and come out between stations. It happens less than it used to.",
+         "A lamp went out once, for one night. Three stations sent ships to ask why before the keeper had found a match.")),
+    "Outer Fringe": (
+        "Past the patrols, where people go to be somebody else.",
+        ("Nobody on the Fringe asks where you flew before. They ask what you would like to be called, and they use it.",
+         "The Fringe keeps no records it can be asked for. What it remembers, it remembers in who gets served first.",
+         "Half the Fringe's harbormasters were raiders once. The other half, they will tell you, were customs.")),
+}
+
+
+def sector_stations(world: World, sector: str) -> list[GalaxySystem]:
+    return [system for system in world.galaxy if sector_for(system) == sector]
+
+
+def sector_docked(world: World, sector: str) -> int:
+    """Stations of a sector the pilot has docked at."""
+    return sum(1 for system in sector_stations(world, sector) if system_visited(world, system.id))
+
+
+def sector_story_marks(world: World, sector: str) -> tuple[int, ...]:
+    """How many of a sector's stations a pilot has docked at when each part of
+    its story is heard: the first, the third and the fifth, or as many as there are."""
+    size = len(sector_stations(world, sector))
+    return tuple(min(at, size) for at in SECTOR_STORY_AT)
+
+
+def sector_tale(world: World) -> list[str]:
+    """The next part of this sector's story, if the docking now happening earns
+    it: one part a docking, in order. The last brings what a pilot who knows a
+    sector knows -- the reputations of its markets, on the chart."""
+    save, here = world.save, world.here
+    sector = sector_for(here)
+    told = save.tales.get(sector, 0)
+    if told >= len(SECTOR_STORY_AT):
+        return []
+    docked = sector_docked(world, sector) + (0 if system_visited(world, here.id) else 1)
+    if docked < sector_story_marks(world, sector)[told]:
+        return []
+    save.tales[sector] = told + 1
+    lines = [f"{sector}, {SECTOR_NUMERALS[told]}: {SECTOR_STORIES[sector][1][told]}"]
+    if told == 0 and (rule := sector_rule_line(sector)) is not None:
+        lines.append(rule)  # with the first part of its story: what is different about flying here
+    if told + 1 == len(SECTOR_STORY_AT):
+        bump_accolade(save, "sector_tales")
+        save.pilot.highlight(f"Heard the whole story of {sector}.")
+        known = 0
+        for system in sector_stations(world, sector):
+            if (system.id != here.id and system.id in world.traits and not system_visited(world, system.id)
+                    and not save.flags.get(f"rumour_{system.id}")):
+                save.flags[f"rumour_{system.id}"] = True
+                known += 1
+        lines.append(f"{sector}: that is its story whole, and it is in the Archive."
+                     + (f" You know this sector now: {plural(known, 'market')} marked on your chart by reputation."
+                        if known else ""))
+    return lines
+
+
+def sector_file_lines(world: World) -> list[str]:
+    """The Archive's sector files: what the pilot has heard, sector by sector,
+    and how the rest is come by."""
+    p = pal()
+    lines = ["Mara keeps a file on every sector: what its docks say of themselves, which no ledger records. "
+             "A file fills as you dock at more of a sector's stations."]
+    for sector in SECTOR_NAMES:
+        size = len(sector_stations(world, sector))
+        if not size:
+            continue
+        told, docked = world.save.tales.get(sector, 0), sector_docked(world, sector)
+        whole = told >= len(SECTOR_STORY_AT)
+        lines.append(section(f"{sector.upper()}  {told}/{len(SECTOR_STORY_AT)}"))
+        if not told and not docked:
+            lines.append(f"{p.slate}No dock in this sector yet.{RESET}")
+            continue
+        character, parts = SECTOR_STORIES[sector]
+        lines.append(f"{p.hull}{character}{RESET}")
+        if sector in SECTOR_RULES:
+            name, text = SECTOR_RULES[sector]
+            lines.append(f"{p.gold}{name}.{RESET} {p.ink}{text}{RESET}")
+        lines += [f"{SECTOR_NUMERALS[index]}. {parts[index]}" for index in range(told)]
+        if not whole:
+            more = sector_story_marks(world, sector)[told] - docked
+            lines.append(f"{p.slate}{SECTOR_NUMERALS[told]}. "
+                         + ("Heard at your next dock in this sector." if more <= 0 else
+                            f"Heard once you have docked at {plural(more, 'more station')} here "
+                            f"({docked} of {size} so far).") + RESET)
+    return lines
+
+
 def bfs_hops(by_id: dict[int, GalaxySystem], start_id: int) -> dict[int, int]:
     dist = {start_id: 0}
     q = collections.deque([start_id])
@@ -2866,6 +3482,47 @@ def crew_identity(world: World, role: str) -> int:
 
 def crew_name(world: World, role: str) -> str:
     return CREW_CANDIDATES[role][crew_identity(world, role)][0]
+
+
+def crew_voice(world: World, *, new_system: bool, kills_before: int, wrecked: bool = False) -> str | None:
+    """What a specialist aboard says about the hop that just ended, if anything:
+    one line, the first of these moments that someone aboard speaks to.
+    `wrecked` is the hop that ended under tow: the engineer's moment and nobody else's.
+
+    No draw from the event RNG -- which line, and whether a common moment is
+    spoken at all, follow from the day -- so a crew's talk changes no encounter."""
+    ship, here, day = world.save.ship, world.here, world.save.turn
+    events = world.hop_events
+    moments = []
+    if wrecked:
+        moments.append("wreck")
+    if "settled" in events:
+        moments.append("settled")
+    if world.save.pilot.kills > kills_before:
+        moments += ["called", "kill"] if "called" in events else ["kill"]
+    if ship.hull_hp * 3 <= hull_hp_max(ship) and not wrecked:
+        moments.append("hull")
+        if not ship.has_engineer:
+            moments.append("hull:gunner")  # with no engineer aboard, the gunner has a view
+    moments += [moment for moment in ("mend", "slip", "ran") if moment in events]
+    if (not wrecked and not system_visited(world, here.id) and sector_for(here) != sector_for(world.by_id[0])
+            and not sector_docked(world, sector_for(here))):
+        moments.append("sector")  # the first dock in a sector the ship has never been in; a career begins in Freeport's
+    if new_system:
+        moments.append("market" if here.id in world.traits else "chart")
+    if here.danger >= 4 and not wrecked:
+        moments.append("danger")
+    if ship.fuel <= CREW_LOW_FUEL and not wrecked:
+        moments.append("fuel")
+    for moment in moments:
+        moment, _, role = moment.partition(":")
+        role = role or CREW_VOICE_ROLE[moment]
+        if not getattr(ship, f"has_{role}"):
+            continue
+        lines = CREW_VOICES.get(crew_name(world, role), {}).get(moment)
+        if lines and (moment in CREW_VOICE_ALWAYS or day % 2 == 0):
+            return f'{crew_name(world, role)}: "{lines[(day // 2) % len(lines)]}"'
+    return None
 
 
 def crew_level(ship: Ship, role: str) -> int:
@@ -2891,12 +3548,14 @@ REPAIR_COST_PER_HP = 4
 FUEL_PRICE = 6
 
 
-def repair_cost_per_hp(ship: Ship) -> int:
-    """Yard repair price per hull point; an engineer aboard cuts it by their service level.
+def repair_cost_per_hp(ship: Ship, system: "GalaxySystem | None" = None) -> int:
+    """Yard repair price per hull point; an engineer aboard cuts it by their
+    service level, and the yard's sector may halve it or raise it by half.
 
     Fuel savings alone were worth well under a credit per jump because most
     adjacent jumps cost one unit (issue #409); repairs are where the role pays."""
-    return REPAIR_COST_PER_HP - (1 + crew_level(ship, "engineer") // 2 if ship.has_engineer else 0)
+    price = REPAIR_COST_PER_HP - (1 + crew_level(ship, "engineer") // 2 if ship.has_engineer else 0)
+    return price if system is None else max(1, price * sector_repair_percent(system) // 100)
 
 
 def navigator_bonus(ship: Ship) -> int:
@@ -2910,10 +3569,12 @@ def crew_effect(role: str, level: int) -> str:
 
 
 def fuel_cost_for_jump(a: GalaxySystem, b: GalaxySystem, ship: Ship | None = None) -> int:
+    """Fuel a jump from `a` to `b` burns: by distance, less an engineer's
+    share, and one more into the Long Dark, which no engineer saves."""
     cost = max(1, round(_distance(a, b) / 6))
     if ship is not None and ship.has_engineer:
         cost = max(1, cost - (cost * engineer_discount(ship) + 99) // 100)
-    return cost
+    return cost + (DARK_FUEL if sector_for(b) == "The Long Dark" else 0)
 
 
 def bfs_path(by_id: dict[int, GalaxySystem], start_id: int, dest_id: int) -> list[int]:
@@ -2950,16 +3611,381 @@ def bfs_path(by_id: dict[int, GalaxySystem], start_id: int, dest_id: int) -> lis
 # ---------------------------------------------------------------------------
 
 
-def price_for(world: World, system_id: int, commodity: str) -> int:
+# ---------------------------------------------------------------------------
+# A system's own market (review). A price was the commodity's base and
+# the economy's two multipliers and nothing else, so forty-eight systems were
+# five price tables: a pilot who had seen one Tech station had seen them all,
+# and charting a system told them nothing a trader could use.
+#
+# About three systems in five now have one thing of their own: a standing
+# surplus of one good, sold 30% under its usual price there, or a standing
+# shortage, bought 40% over it. Always a good that economy neither makes nor
+# wants, so a trait is a second source or a second buyer for something -- a
+# Mining world with Medicine to spare, a Tech world short of Textiles -- and
+# never a better deal than the trade the economy already defines. Routes get
+# geography; income does not get inflated.
+#
+# A trait is drawn from the galaxy seed and the system's number with an RNG of
+# its own, so galaxy generation keeps its seed's call sequence and nothing is
+# saved. It is found by docking: a chart or a scan names a system's economy
+# and danger, and its market stays a question mark until the pilot has stood
+# in it.
+# ---------------------------------------------------------------------------
+TRAIT_CHANCE = {"surplus": 0.3, "shortage": 0.3}
+TRAIT_PRICE = {"surplus": 0.7, "shortage": 1.4}
+
+# Danger pays (review). A system's danger was a cost and nothing else: more
+# raiders, of higher tiers, for the same prices and the same contract pay as
+# calm space. So the right way to play was to stay out of it, and the handful
+# of dangerous systems in a galaxy -- about four of forty-eight -- were places
+# a career went only by accident. They now pay. Whatever a danger-4 or danger-5
+# station does not make itself it asks and pays more for, since fewer ships
+# bring it; and a contract that ends in one carries hazard pay on top of its
+# reward. Both are said where the decision is made: the price's own reasons
+# name `dangerous space`, and a contract's sheet has a HAZARD row. Calm space
+# is exactly what it was.
+HAZARD_PRICE = {4: 1.25, 5: 1.5}   # what a dangerous station asks and pays for a good it does not make
+HAZARD_PAY = {4: 25, 5: 50}        # per cent on a contract that ends there
+
+
+def hazard_price_factor(system: GalaxySystem, commodity: str) -> float:
+    """How much dearer an import is at a dangerous station; 1.0 anywhere calm, and for what a station makes."""
+    if economy_price_factor(system.economy, commodity) < 1.0:
+        return 1.0
+    return HAZARD_PRICE.get(system.danger, 1.0)
+
+
+def hazard_pay(world: World, target_system: int, reward: int) -> int:
+    """A contract's reward with the hazard pay its destination carries."""
+    return reward * (100 + HAZARD_PAY.get(world.by_id[target_system].danger, 0)) // 100
+
+
+def sector_pay(world: World, mission: "Mission") -> int:
+    """A contract's reward with what its destination's sector adds: a survey
+    into Farrider's Edge pays double."""
+    doubled = mission.kind == "scan" and sector_for(world.by_id[mission.target_system]) == "Farrider's Edge"
+    return mission.reward * (EDGE_SURVEY_PAY if doubled else 1)
+
+
+def system_traits(seed: int, galaxy: list[GalaxySystem]) -> dict[int, dict]:
+    """Each system's own market trait, by system id; a system without one is absent.
+    Home has none: every career starts from the same plain Freeport."""
+    traits: dict[int, dict] = {}
+    for system in galaxy:
+        if system.id == 0:
+            continue
+        rng = random.Random(f"trait:{seed}:{system.id}")
+        roll = rng.random()
+        kind = ("surplus" if roll < TRAIT_CHANCE["surplus"]
+                else "shortage" if roll < TRAIT_CHANCE["surplus"] + TRAIT_CHANCE["shortage"] else None)
+        neutral = [commodity for commodity in LEGAL_COMMODITIES
+                   if commodity not in ECONOMY_PRODUCES[system.economy] and commodity not in ECONOMY_DEMANDS[system.economy]]
+        if kind is not None and neutral:
+            traits[system.id] = {"kind": kind, "commodity": rng.choice(neutral)}
+    return traits
+
+
+def system_visited(world: World, system_id: int) -> bool:
+    """Whether the pilot has docked here. A docked market is remembered with its
+    stock; a quote a passing trader's data burst gave is not."""
+    return any("stock" in quote for quote in world.save.market_memory.get(system_id, {}).values())
+
+
+def known_trait(world: World, system_id: int) -> dict | None:
+    """The system's trait, once the pilot has docked there; None for a system
+    that has none and for one whose market is still unseen."""
+    return world.traits.get(system_id) if system_visited(world, system_id) else None
+
+
+def trait_label(trait: dict) -> str:
+    """A trait in the market's own two words: `Medicine cheap`, `Textiles dear`."""
+    return f"{COMMODITIES[trait['commodity']]['label']} {'cheap' if trait['kind'] == 'surplus' else 'dear'}"
+
+
+def trait_sentence(trait: dict) -> str:
+    label = COMMODITIES[trait["commodity"]]["label"]
+    if trait["kind"] == "surplus":
+        return f"a standing surplus of {label}, sold about {round((1 - TRAIT_PRICE['surplus']) * 100)}% under its usual price"
+    return f"a standing shortage of {label}, bought about {round((TRAIT_PRICE['shortage'] - 1) * 100)}% over its usual price"
+
+
+# Dockside talk (review). A trait is found by docking, and until then the
+# chart says `?` for every system alike, so the only way to look for one was to
+# go everywhere. About one docking in three, somebody on the dock now says
+# where one is: a system one jump out, or two by way of a charted one, that
+# the pilot has not docked at, and whether it has too much of something or too
+# little -- never what. The talk is always true. It is written on the chart,
+# where that system's MARKET says `cheap ?` or `dear ?` until the pilot has
+# been and seen. Who is talking depends on the station; which docking, and
+# which system, follow from the seed and the day and draw nothing from the
+# event RNG. What is heard is kept as a flag, so older builds load the save.
+RUMOUR_ONE_IN = 3
+RUMOUR_VOICES: dict[str, tuple[str, str]] = {
+    "Agricultural": ("A grain factor says", "Talk at the scales:"),
+    "Industrial": ("A foreman swears", "Word on the gantry:"),
+    "Mining": ("An ore pilot says", "Chalked on the assay door:"),
+    "Tech": ("A broker's feed, half heard:", "A courier says"),
+    "Haven": ("Somebody who should not know says", "Paid for with a drink:"),
+}
+RUMOUR_WHAT = {"surplus": "has a glut of something", "shortage": "is short of something"}
+
+
+# Dock voices (review). An arrival reported what it cost and what it paid.
+# Unless a crew member spoke, a rumour was going round or the sector had a part
+# of its story to tell, a station said nothing, and one Industrial dock was the
+# next Industrial dock. On about one quiet arrival in three a pilot now gets a
+# line of what the dock is like: eight for each kind of economy, written and
+# not generated. It is said only when nothing else was, so it never crowds out
+# something a pilot can act on, and it draws nothing from the event generator:
+# whether a dock speaks and what it says follow from the seed, the day and the
+# station.
+DOCK_VOICE_ONE_IN = 3
+DOCK_VOICES: dict[str, tuple[str, ...]] = {
+    "Agricultural": (
+        "The pad smells of cut stalks. Somebody is hosing chaff out of a hauler's intakes.",
+        "A weighbridge clerk waves you past without looking up from her tally.",
+        "Seed pallets are stacked three high along the apron, each chalked with a farm's mark.",
+        "The dock's dog inspects your landing gear and finds it acceptable.",
+        "Two growers are arguing about rainfall on a world that has never had weather.",
+        "Harvest crews sleep in the shade of the grain elevators, boots off, hats over their faces.",
+        "A child is selling fruit from a crate by the fuel line. It is good fruit.",
+        "The air scrubbers here leak a little. Everything smells faintly of green.",
+    ),
+    "Industrial": (
+        "A gantry swings a hull plate overhead and nobody looks up.",
+        "The shift horn goes as you set down. The dock empties and fills again inside a minute.",
+        "Welders work the next berth with their visors down, sparks falling through the grating.",
+        "A foreman checks your berth number against a clipboard that has outlived three stations.",
+        "Everything here is painted the same yellow, including, by accident, a cat.",
+        "The fuel crew couples your line in eleven seconds. One of them is timing it.",
+        "The noise from the foundry deck comes up through your boots before you hear it.",
+        "Someone has welded a bench out of scrap by the airlock. It is the best seat on the station.",
+    ),
+    "Mining": (
+        "Ore dust has settled on everything, the dockmaster included.",
+        "A hauler twice your size backs into the next berth by feel.",
+        "The assay office has a queue out of the door and a sign: no samples after the bell.",
+        "Rock crews come off shift grey to the eyebrows and walk straight to the water tap.",
+        "A drill head the size of your cockpit sits on the apron with a ribbon tied to it.",
+        "The dock lights flicker when the crushers start. Nobody remarks on it.",
+        "Somebody has scratched a tally into the berth wall. It goes all the way round.",
+        "The canteen's one window looks out on the tailings, and it is always full.",
+    ),
+    "Tech": (
+        "The berth tells you your landing was within tolerance.",
+        "A courier drone holds the airlock for you, which it is not supposed to do.",
+        "Everything on this dock is clean enough to make your ship look worse.",
+        "Three engineers are watching a fourth fail to fix the coffee machine.",
+        "The dock's status board lists your arrival before you have finished arriving.",
+        "A technician asks what your scanner is, listens to the answer, and is kind about it.",
+        "The floor lights lead you to customs whether you were going there or not.",
+        "Someone has left a prototype in the corridor with a note: works, do not ask how.",
+    ),
+    "Haven": (
+        "Nobody meets you at the berth. Somebody is watching it, all the same.",
+        "The dock fee is cash and the receipt is a nod.",
+        "A card game at the airlock pauses while you pass and resumes one seat different.",
+        "The berth numbers have been painted over more than once. Yours has two.",
+        "A stall sells fuel filters, hot food and no questions, in that order.",
+        "Half the ships on this dock have no registry. The other half have several.",
+        "Someone offers to watch your ship. Someone else offers to watch them.",
+        "The lights are low here on purpose. It is not to save power.",
+    ),
+}
+
+
+def dock_voice(world: World) -> str | None:
+    """A line of what this dock is like, on about one arrival in three; None
+    otherwise. For an arrival where nothing else was said."""
+    here, day, seed = world.here, world.save.turn, world.save.seed
+    if zlib.crc32(f"dock-voice:{seed}:{day}:{here.id}".encode("utf-8")) % DOCK_VOICE_ONE_IN:
+        return None
+    lines = DOCK_VOICES[here.economy]
+    return lines[zlib.crc32(f"dock-line:{seed}:{day}".encode("utf-8")) % len(lines)]
+
+
+def rumoured_trait(world: World, system_id: int) -> str | None:
+    """`surplus` or `shortage` for a system the pilot has heard about and not
+    yet docked at; None otherwise. The good is not part of what was heard."""
+    if not world.save.flags.get(f"rumour_{system_id}") or system_visited(world, system_id):
+        return None
+    trait = world.traits.get(system_id)
+    return trait["kind"] if trait else None
+
+
+def rumour_candidates(world: World) -> list[tuple[int, int | None]]:
+    """Systems the dock could talk about, nearest first, each with the charted
+    system it is reached by way of (None for the next jump out)."""
+    here = world.here
+
+    def fresh(system_id: int) -> bool:
+        return (system_id != here.id and system_id in world.traits and not system_visited(world, system_id)
+                and not world.save.flags.get(f"rumour_{system_id}"))
+
+    found: dict[int, int | None] = {sid: None for sid in sorted(here.connections) if fresh(sid)}
+    for first in sorted(here.connections):
+        if world.by_id[first].discovered:
+            for second in sorted(world.by_id[first].connections):
+                if fresh(second) and second not in found:
+                    found[second] = first
+    return sorted(found.items(), key=lambda item: (item[1] is not None, item[0]))
+
+
+def dock_rumour(world: World, *, sure: bool = False) -> str | None:
+    """What the dock says on this arrival, if anything, and note it on the chart.
+    `sure` is a day spent among the dockers: they talk if there is anything to say."""
+    here, day = world.here, world.save.turn
+    if not sure and zlib.crc32(f"rumour:{world.save.seed}:{day}:{here.id}".encode("utf-8")) % RUMOUR_ONE_IN:
+        return None
+    candidates = rumour_candidates(world)
+    if not candidates:
+        return None
+    nearest = [item for item in candidates if (item[1] is None) == (candidates[0][1] is None)]
+    system_id, via = nearest[zlib.crc32(f"rumour-pick:{world.save.seed}:{day}".encode("utf-8")) % len(nearest)]
     system = world.by_id[system_id]
-    base = COMMODITIES[commodity]["base"]
-    mult = 1.0
-    if commodity in ECONOMY_PRODUCES[system.economy]:
-        mult *= 0.6
-    if commodity in ECONOMY_DEMANDS[system.economy]:
-        mult *= 1.6
+    name = system.name if system.discovered else f"the bearing at {system.x},{system.y}"
+    where = "the next jump out" if via is None else f"two jumps out via {world.by_id[via].name}"
+    voices = RUMOUR_VOICES[here.economy]
+    voice = voices[zlib.crc32(f"rumour-voice:{world.save.seed}:{day}".encode("utf-8")) % len(voices)]
+    world.save.flags[f"rumour_{system_id}"] = True
+    return f"{voice} {name}, {where}, {RUMOUR_WHAT[world.traits[system_id]['kind']]}."
+
+
+# Seasons (review). A price was its economy's, its trait's and whatever
+# the pilot's own trading and the rare event had done to it: nothing moved that
+# a pilot could see coming, and the trade loop had nothing left to read once
+# its lanes were learned. Every legal good now has a season in each
+# sector: a slow swing of about an eighth either way, over 24 to 40 days, the
+# same for every station in the sector. It is the same every time for a
+# career's seed, starts level on day zero, and is shown: the market says
+# whether a price is rising or falling and for how many more days. Nothing is
+# saved for it; the day and the seed give it.
+SEASON_SWING = 0.12
+SEASON_PERIODS = (24, 40)
+
+
+@functools.lru_cache(maxsize=None)
+def _season_of(seed: int, sector: str, commodity: str) -> tuple[int, int]:
+    """A good's season in a sector: its length in days, and which way it starts."""
+    rng = random.Random(f"season:{seed}:{sector}:{commodity}")
+    return rng.randint(*SEASON_PERIODS), rng.choice((1, -1))
+
+
+def season_factor(world: World, system_id: int, commodity: str, day: int | None = None) -> float:
+    """What the season does to a good's price at a station on `day` (today)."""
+    if not SEASON_SWING or not COMMODITIES[commodity]["legal"]:
+        return 1.0
+    sector = sector_for(world.by_id[system_id])
+    period, sign = _season_of(world.save.seed, sector, commodity)
+    day = world.save.turn if day is None else day
+    return 1.0 + sector_season_swing(sector) * sign * math.sin(2 * math.pi * day / period)
+
+
+def season_trend(world: World, system_id: int, commodity: str) -> tuple[bool, int] | None:
+    """Whether the season is carrying this price up, and how many more days it
+    will: (rising, days). None for a good without a season."""
+    if not SEASON_SWING or not COMMODITIES[commodity]["legal"]:
+        return None
+    today = world.save.turn
+
+    def step(day: int) -> bool:
+        return season_factor(world, system_id, commodity, day + 1) > season_factor(world, system_id, commodity, day)
+
+    rising = step(today)
+    days = next(ahead for ahead in range(1, SEASON_PERIODS[1] + 1) if step(today + ahead) != rising)
+    return rising, days
+
+
+def _market_rest(world: World, system_id: int, commodity: str) -> float:
+    """The drift a quote rests at with the pilot's own trading taken out of it.
+    It was an economy event's level while one ran; there are none now."""
+    return 1.0
+
+
+def _quote(world: World, system_id: int, commodity: str, *, selling: bool) -> int:
+    """A unit's price before the spread, for the side of the counter asked for.
+
+    A station's drift moves with what the pilot trades there: up as they buy,
+    down as they sell. Each side of the counter only ever sees the half of that
+    movement that goes against the pilot. Buying raises what the station asks
+    and never what it pays; selling lowers what it pays and never what it asks.
+    One shared price let a pilot walk it: every order moved the quote by up to
+    5% however small it was, and a whole lot traded at the price before it, so
+    five five-unit purchases and one sale of the lot paid a profit without
+    leaving the dock (review). An economy event moves both sides, since
+    that is the market and not the pilot.
+    """
+    system = world.by_id[system_id]
+    mult = economy_price_factor(system.economy, commodity)
+    trait = world.traits.get(system_id)
+    if trait is not None and trait["commodity"] == commodity:
+        mult *= TRAIT_PRICE[trait["kind"]]
+    mult *= season_factor(world, system_id, commodity)
+    mult *= hazard_price_factor(system, commodity)
+    mult *= sector_price_factor(system, commodity)
     drift = world.save.market_drift.get(system_id, {}).get(commodity, 1.0)
-    return max(1, round(base * mult * drift))
+    rest = _market_rest(world, system_id, commodity)
+    drift = min(drift, rest) if selling else max(drift, rest)
+    return max(1, round(COMMODITIES[commodity]["base"] * mult * drift))
+
+
+def price_for(world: World, system_id: int, commodity: str) -> int:
+    """What a station asks for a unit."""
+    return _quote(world, system_id, commodity, selling=False)
+
+
+# Why a price is what it is (review). A price is a good's usual price moved by
+# up to four things -- what this kind of station makes or wants, a standing
+# glut or shortage of its own, the sector's season, and the pilot's own buying
+# -- and the market showed only their product, with a word (`cheap`, `dear`)
+# for where it fell. A newcomer could not tell a bargain that will last from
+# one the season is about to take away. The commodity's own page now names each
+# thing that is moving the price and by how much, in the order `_quote`
+# applies them, and nothing that is not moving it.
+def price_reasons(world: World, system_id: int, commodity: str) -> list[tuple[str, float]]:
+    """What moves the asking price of a good here away from its usual price, as
+    (words, factor) in the order they apply. Their product, times the usual
+    price, is the quote. A factor of exactly one is left out."""
+    system = world.by_id[system_id]
+    reasons = []
+    economy = economy_price_factor(system.economy, commodity)
+    if economy != 1.0:
+        reasons.append((f"{system.economy} stations {'make' if economy < 1 else 'want'} it", economy))
+    trait = world.traits.get(system_id)
+    if trait is not None and trait["commodity"] == commodity:
+        reasons.append((f"a standing {'glut' if trait['kind'] == 'surplus' else 'shortage'} here", TRAIT_PRICE[trait["kind"]]))
+    season = season_factor(world, system_id, commodity)
+    if round(season, 3) != 1.0:
+        reasons.append(("the season", season))
+    hazard = hazard_price_factor(system, commodity)
+    if hazard != 1.0:
+        reasons.append(("dangerous space", hazard))
+    workings = sector_price_factor(system, commodity)
+    if workings != 1.0:
+        reasons.append((f"{sector_for(system)}'s old workings", workings))
+    drift = max(world.save.market_drift.get(system_id, {}).get(commodity, 1.0), _market_rest(world, system_id, commodity))
+    if round(drift, 3) != 1.0:
+        reasons.append(("your own buying", drift))
+    return reasons
+
+
+def price_reason_line(world: World, system_id: int, commodity: str) -> str:
+    """`Why 48cr: usually 65cr; Industrial stations make it -28%; the season +3%.`"""
+    p = pal()
+    usual = COMMODITIES[commodity]["base"]
+    quote = price_for(world, system_id, commodity)
+    reasons = price_reasons(world, system_id, commodity)
+    if not reasons:
+        return f"{p.slate}Why {quote}cr: its usual price; nothing here is moving it.{RESET}"
+    parts = [f"{p.slate}{words}{RESET} {p.tone('good' if factor < 1 else 'caution')}{round((factor - 1) * 100):+d}%{RESET}"
+             for words, factor in reasons]
+    return (f"{p.slate}Why{RESET} {p.ink}{quote}cr{RESET}{p.slate}: usually {usual}cr;{RESET} "
+            + f"{p.slate};{RESET} ".join(parts) + f"{p.slate}.{RESET}")
+
+
+def sell_price_for(world: World, system_id: int, commodity: str) -> int:
+    """What a station pays for a unit: its own side of the quote, less the spread."""
+    return round(_quote(world, system_id, commodity, selling=True) * SELL_SPREAD)
 
 
 def _nudge_drift(world: World, system_id: int, commodity: str, delta: float) -> None:
@@ -2968,17 +3994,101 @@ def _nudge_drift(world: World, system_id: int, commodity: str, delta: float) -> 
     table[commodity] = max(0.6, min(1.6, current + delta))
 
 
-def market_depth_limits(economy: str, commodity: str) -> dict[str, int]:
-    """Public spot-market ceilings and replenishment per game day."""
+# ---------------------------------------------------------------------------
+# Station stakes (review). By about day 45 of a trading career every
+# upgrade and both refits are bought, and the top rank is another seventy-five
+# jumps of the same runs with nothing to work toward (the #405 note above
+# `RANKS` says as much). A stake is something to own: a share in a station's
+# yards, bought in three steps at up to three stations, 315,000cr in all.
+#
+# What it buys is the one thing that throttles a route flown again and again:
+# a station's stock and demand come back two, three and four times as fast for
+# a pilot who holds one, two or three steps there. A pair of staked stations
+# is a lane that keeps paying; it does not out-earn touring the galaxy, it is
+# another way to fly. Big hulls, which the pools used to cap, have a use for it.
+#
+# Nothing new is saved. A step bought is a flag (`stake_<system>_<step>`), and
+# a career's flags are a set of names an older build keeps whole. The pools
+# themselves keep their ceilings -- only how fast they refill changes -- so
+# every stored figure stays inside what any build will load.
+# ---------------------------------------------------------------------------
+STAKE_COSTS = (15_000, 30_000, 60_000)
+STAKE_MAX_STATIONS = 3
+
+
+def stake_level(save: SaveData, system_id: int) -> int:
+    """Steps of stake a career holds at a station: 0 to 3."""
+    return sum(1 for step in range(1, len(STAKE_COSTS) + 1) if save.flags.get(f"stake_{system_id}_{step}"))
+
+
+def stakes(save: SaveData) -> dict[int, int]:
+    """Every station the career holds a stake at, by system id, with its level."""
+    held: dict[int, int] = {}
+    for name, bought in save.flags.items():
+        parts = name.split("_")
+        if bought and len(parts) == 3 and parts[0] == "stake" and parts[1].isdecimal() and parts[2].isdecimal():
+            held[int(parts[1])] = stake_level(save, int(parts[1]))
+    return {system_id: level for system_id, level in sorted(held.items()) if level}
+
+
+def stake_blocker(world: World) -> str | None:
+    """Why the next step cannot be bought here, or None when it can."""
+    here, save = world.here.id, world.save
+    level = stake_level(save, here)
+    if save.pending_travel is not None:
+        return "Finish the journey before investing."
+    if level >= len(STAKE_COSTS):
+        return "You hold every step this station offers."
+    if not level and len(stakes(save)) >= STAKE_MAX_STATIONS:
+        return f"A pilot may hold stakes at {STAKE_MAX_STATIONS} stations."
+    if save.pilot.credits < STAKE_COSTS[level]:
+        return f"The next step costs {STAKE_COSTS[level]:,}cr."
+    return None
+
+
+def buy_stake(world: World) -> str:
+    """Buy the next step of stake at this station."""
+    blocker = stake_blocker(world)
+    if blocker is not None:
+        raise TradeError(blocker)
+    here = world.here
+    level = stake_level(world.save, here.id) + 1
+    world.save.pilot.credits -= STAKE_COSTS[level - 1]
+    world.save.flags[f"stake_{here.id}_{level}"] = True
+    world.save.pilot.highlight(f"Bought a stake in {here.station_name}." if level == 1
+                               else f"Raised the stake in {here.station_name} to step {level}.")
+    world.save.pilot.note(f"Stake in {here.station_name}, step {level}: -{STAKE_COSTS[level - 1]}cr.")
+    world.wire("stake", f"bought into {here.station_name}" if level == 1 else f"raised a stake in {here.station_name}")
+    return (f"Stake in {here.station_name}, step {level} of {len(STAKE_COSTS)}: "
+            f"its stock and demand return {level + 1} times as fast for you.")
+
+
+def market_depth_limits(economy: str, commodity: str, reach: int = 100) -> dict[str, int]:
+    """Spot-market ceilings and replenishment per game day: the public floor,
+    or what a hull with `reach` per cent of it is dealt (`hull_reach`). The
+    rates are the station's own, so a deeper pool takes longer to refill."""
     stock_rate = 6 if commodity in ECONOMY_PRODUCES[economy] else 3
     demand_rate = 6 if commodity in ECONOMY_DEMANDS[economy] else 3
-    return {"stock": stock_rate * 16, "demand": demand_rate * 16,
+    return {"stock": stock_rate * 16 * reach // 100, "demand": demand_rate * 16 * reach // 100,
             "stock_rate": stock_rate, "demand_rate": demand_rate}
+
+
+#: The largest pool any hull is dealt: what a saved pool is checked against, since
+#: a pool is the hull's that filled it and a save may since have changed hull.
+HULL_REACH_MOST = max(HULL_REACH.values())
+
+
+def station_depth_limits(world: World, system_id: int, commodity: str) -> dict[str, int]:
+    """A station's ceilings and rates for the ship this pilot flies."""
+    return market_depth_limits(world.by_id[system_id].economy, commodity, hull_reach(world.save.ship))
 
 
 def market_depth_quote(world: World, system_id: int, commodity: str) -> dict[str, int]:
     """Read-only lazy replenishment; neither browsing nor restart creates stock."""
-    limits = market_depth_limits(world.by_id[system_id].economy, commodity)
+    limits = station_depth_limits(world, system_id, commodity)
+    # A stake brings stock and demand back faster; the ceilings are the station's.
+    faster = 1 + stake_level(world.save, system_id)
+    limits.update(stock_rate=limits["stock_rate"] * faster, demand_rate=limits["demand_rate"] * faster)
     stored = world.save.market_depth.get(system_id, {}).get(commodity)
     elapsed = world.save.turn - stored["day"] if stored is not None else 0
     return {**limits, "day": world.save.turn,
@@ -2992,7 +4102,7 @@ def _consume_market_depth(world: World, commodity: str, quantity: int, *, buying
         pool["stock"] -= quantity
     else:
         pool["demand"] -= quantity
-        pool["stock"] = min(market_depth_limits(world.here.economy, commodity)["stock"], pool["stock"] + quantity)
+        pool["stock"] = min(station_depth_limits(world, world.here.id, commodity)["stock"], pool["stock"] + quantity)
     world.save.market_depth.setdefault(world.here.id, {})[commodity] = {
         key: pool[key] for key in ("day", "stock", "demand")}
 
@@ -3000,7 +4110,7 @@ def _consume_market_depth(world: World, commodity: str, quantity: int, *, buying
 def _release_market_depth(world: World, system_id: int, commodity: str, quantity: int) -> None:
     """Return reserved units to a station's stock pool, bounded by its ceiling."""
     pool = market_depth_quote(world, system_id, commodity)
-    pool["stock"] = min(market_depth_limits(world.by_id[system_id].economy, commodity)["stock"], pool["stock"] + quantity)
+    pool["stock"] = min(station_depth_limits(world, system_id, commodity)["stock"], pool["stock"] + quantity)
     world.save.market_depth.setdefault(system_id, {})[commodity] = {
         key: pool[key] for key in ("day", "stock", "demand")}
 
@@ -3009,6 +4119,11 @@ def remember_local_market(world: World) -> None:
     """Observe only docked, locally visible quotes, without consuming RNG."""
     if world.save.pending_travel is not None:
         return
+    here = world.here.id
+    if not system_visited(world, here) and here in world.traits:
+        # The first time a pilot stands in this market: what it is known for is
+        # news, and it is the reason to have come.
+        report_hop(world, [f"Local market: {world.here.name} has {trait_sentence(world.traits[here])}."])
     for commodity in COMMODITIES:
         legal = COMMODITIES[commodity]["legal"]
         if not legal and world.here.economy != "Haven" and not world.save.cargo.get(commodity, 0):
@@ -3018,7 +4133,7 @@ def remember_local_market(world: World) -> None:
 
 
 def _remember_market_quote(world: World, system_id: int, commodity: str, unit: int, *, depth: dict | None = None) -> dict:
-    quote = {"day": world.save.turn, "sell": round(unit * SELL_SPREAD),
+    quote = {"day": world.save.turn, "sell": sell_price_for(world, system_id, commodity),
              "buy": unit if COMMODITIES[commodity]["legal"] or world.by_id[system_id].economy == "Haven" else None}
     if depth is not None:
         quote.update(stock=depth["stock"], demand=depth["demand"])
@@ -3113,87 +4228,17 @@ def tick_price_reversion(world: World) -> None:
             table[commodity] = max(0.6, min(1.6, reverted))
 
 
-# At most one galaxy-wide economy event active at a time. Deliberately
-# a fixed drift *level* re-asserted every turn while active (see
-# tick_economy_event), not a one-time nudge -- a one-time nudge would
-# just be erased by tick_price_reversion's own per-turn pull toward 1.0
-# within a couple of turns, defeating "temporary but real for a while."
-ECONOMY_EVENT_CHANCE_PER_TURN = 0.05
-ECONOMY_EVENT_MIN_TURNS = 8
-ECONOMY_EVENT_MAX_TURNS = 15
-ECONOMY_EVENT_CRASH_LEVEL = 0.7
-ECONOMY_EVENT_BOOM_LEVEL = 1.3
-
-
-def economy_event_system_ids(world: World, event: dict) -> list[int]:
-    """The stations an active event actually reaches; always recorded (issue #421)."""
-    return list(event["system_ids"])
-
-
-def _regional_economy_ids(world: World, economy: str, commodity: str, direction: str) -> list[int]:
-    candidates = [s.id for s in world.galaxy if s.economy == economy]
-    if not candidates:
-        return []
-    key = f"regional:{world.save.seed}:{world.save.turn}:{economy}:{commodity}:{direction}"
-    anchor = candidates[zlib.crc32(key.encode("utf-8")) % len(candidates)]
-    hops = bfs_hops(world.by_id, anchor)
-    return sorted((sid for sid in candidates if hops[sid] <= 2), key=lambda sid: (hops[sid], sid))[:3]
-
-
-def tick_economy_event(world: World) -> str | None:
-    """Called once per turn, right after `tick_price_reversion` -- ages
-    and ends an already-active event, or (only when none is active)
-    rolls a small chance to start a new one. Returns a narrative line
-    on the turn an event starts or ends, else None (most turns, most
-    careers -- this is meant to be a rare, notable happening, not
-    background noise)."""
-    event = world.save.active_event
-    if event is not None:
-        level = ECONOMY_EVENT_CRASH_LEVEL if event["direction"] == "crash" else ECONOMY_EVENT_BOOM_LEVEL
-        for sid in economy_event_system_ids(world, event):
-            table = world.save.market_drift.setdefault(sid, {})
-            table[event["commodity"]] = level
-        event["turns_remaining"] -= 1
-        if event["turns_remaining"] <= 0:
-            world.save.active_event = None
-            return f"Galaxy news: the {event['description']} has ended -- prices normalize."
-        return None
-
-    if world.event_rng.random() >= ECONOMY_EVENT_CHANCE_PER_TURN:
-        return None
-    economy = world.event_rng.choice(ECONOMIES)
-    commodities = sorted(set(ECONOMY_PRODUCES[economy]) | set(ECONOMY_DEMANDS[economy]))
-    if not commodities:
-        return None
-    commodity = world.event_rng.choice(commodities)
-    direction = world.event_rng.choice(["crash", "boom"])
-    turns = world.event_rng.randint(ECONOMY_EVENT_MIN_TURNS, ECONOMY_EVENT_MAX_TURNS)
-    ids = _regional_economy_ids(world, economy, commodity, direction)
-    if not ids:
-        # Keep the event lifecycle and RNG schedule when an industry is absent.
-        economy = world.here.economy
-        commodity = sorted(set(ECONOMY_PRODUCES[economy]) | set(ECONOMY_DEMANDS[economy]))[0]
-        ids = _regional_economy_ids(world, economy, commodity, direction)
-    label = COMMODITIES[commodity]["label"]
-    verb = "crash" if direction == "crash" else "spike"
-    description = f"{label} prices {verb} near {world.by_id[ids[0]].name} ({len(ids)} {economy} stations)"
-    world.save.active_event = {
-        "economy": economy, "commodity": commodity, "direction": direction,
-        "turns_remaining": turns, "description": description, "system_ids": ids,
-    }
-    level = ECONOMY_EVENT_CRASH_LEVEL if direction == "crash" else ECONOMY_EVENT_BOOM_LEVEL
-    for sid in ids:
-        table = world.save.market_drift.setdefault(sid, {})
-        table[commodity] = level
-    return f"Galaxy news: {description} (roughly {turns} turns)."
-
-
-# New orders preserve a goods principal separately from their nonrefundable fee.
-FUTURES_FEE_PERCENT = 8
-FUTURES_DURATIONS = (5, 10, 20)
-MAX_FUTURES_CONTRACTS = 8
-
-
+# Economy events are folded into seasons (review). An event was a boom or a
+# crash in one good at up to three stations of one economy, 30% either way for
+# eight to fifteen days, with about one running a third of the time. It was the
+# fourth thing moving a price -- after the economy, a system's own trait and
+# the season -- and the only one a pilot could not see coming or plan for; a
+# price that was simply wrong for a fortnight with a badge on it. Switched off
+# in the simulator it moved no pilot's median by more than 1.4%. Seasons do
+# the same job on a calendar a pilot can read, so the event is gone and the
+# ledger's bulletin, which reported the event, reports the seasons of the
+# sector the pilot is in. A save with an event running simply has none; the
+# prices it held drift back to rest like any other.
 class TradeError(ValueError):
     """Rejected economy actions leave the career unchanged."""
 
@@ -3284,7 +4329,8 @@ def trade_cargo(world: World, commodity: str, quantity: int, *, buying: bool) ->
         raise TradeError("You do not have that much cargo.")
     if quantity > depth["demand"]:
         raise TradeError(f"Station can buy {depth['demand']} units; demand replenishes {depth['demand_rate']}/day.")
-    total = quantity * round(unit * SELL_SPREAD)
+    total = quantity * sell_price_for(world, world.here.id, commodity)
+    world.dispatch_sales.append((commodity, quantity, total, world.here.economy))
     _consume_market_depth(world, commodity, quantity, buying=False)
     world.save.pilot.credits += total
     _dispose_cargo(world, commodity, quantity, proceeds=total, kind="sale")
@@ -3293,84 +4339,36 @@ def trade_cargo(world: World, commodity: str, quantity: int, *, buying: bool) ->
     return f"Sold {quantity}x {label} for {total}cr."
 
 
-def futures_quote(world: World, commodity: str, quantity: int) -> tuple[int, int]:
-    if commodity not in COMMODITIES or type(quantity) is not int or quantity < 1:
-        raise TradeError("Choose a valid commodity and positive whole quantity.")
-    unit = price_for(world, world.save.current_system, commodity)
-    return unit * quantity, max(1, (unit * FUTURES_FEE_PERCENT + 99) // 100) * quantity
-
-
-def buy_futures_contract(world: World, commodity: str, quantity: int, duration: int) -> str:
-    if world.save.pending_travel is not None:
-        raise TradeError("Finish the journey before placing an order.")
-    if type(duration) is not int or duration not in FUTURES_DURATIONS:
-        raise TradeError("Choose a 5, 10 or 20 day term.")
-    principal, fee = futures_quote(world, commodity, quantity)
-    if not COMMODITIES[commodity]["legal"] and world.here.economy != "Haven":
-        raise TradeError("This station does not sell contraband futures.")
-    if quantity > cargo_capacity(world.save.ship):
-        raise TradeError("Order quantity exceeds your ship's cargo capacity.")
-    if len(world.save.active_futures) >= MAX_FUTURES_CONTRACTS:
-        raise TradeError(f"At most {MAX_FUTURES_CONTRACTS} outstanding orders; collect or cancel one first.")
-    total = principal + fee
-    if total > world.save.pilot.credits:
-        raise TradeError(f"Need {total}cr including the nonrefundable {fee}cr fee.")
-    depth = market_depth_quote(world, world.here.id, commodity)
-    if quantity > depth["stock"]:
-        raise TradeError(f"Only {depth['stock']} units in station stock; orders reserve from it and it "
-                         f"replenishes {depth['stock_rate']}/day.")
-    contract = FuturesContract(
-        id=world.save.next_futures_id, commodity=commodity, quantity=quantity,
-        locked_price=total, settle_turn=world.save.turn + duration,
-        origin_system=world.save.current_system, principal=principal, reserved=quantity,
-    )
-    _consume_market_depth(world, commodity, quantity, buying=True)
-    _nudge_drift(world, world.here.id, commodity, min(0.05, quantity * 0.01))
-    world.save.pilot.credits -= total
-    record_contraband_trade(world, commodity, -total)
-    world.save.active_futures.append(contract)
-    world.save.next_futures_id += 1
-    label = COMMODITIES[commodity]["label"]
-    msg = (f"Futures contract: {quantity}x {label}, goods {principal}cr + fee {fee}cr. "
-           f"Pickup at {world.here.name} from day {contract.settle_turn}; {quantity} units reserved from station stock.")
-    world.save.pilot.note(msg)
-    return msg
-
-
-def cancel_futures_contract(world: World, contract_id: int) -> str:
-    if world.save.pending_travel is not None:
-        raise TradeError("Finish the journey before cancelling an order.")
-    contract = next((c for c in world.save.active_futures if c.id == contract_id), None)
-    if contract is None:
-        raise TradeError("That pickup order is no longer active.")
-    world.save.active_futures.remove(contract)
-    world.save.pilot.credits += contract.principal
-    _release_market_depth(world, contract.origin_system, contract.commodity, contract.reserved)
-    record_contraband_trade(world, contract.commodity, contract.principal)
-    fee = contract.locked_price - contract.principal
-    _ledger(world).cancelled_fees += fee
-    msg = (f"Order cancelled: {contract.principal}cr refunded; {fee}cr brokerage fee retained. "
-           f"{contract.reserved} units returned to {world.by_id[contract.origin_system].name} stock.")
-    world.save.pilot.note(msg)
-    return msg
-
-
-def settle_futures_contracts(world: World) -> list[str]:
-    """Deliver ready pickup orders at the station that holds them."""
-    messages = []
-    for contract in list(world.save.active_futures):
-        if world.save.turn < contract.settle_turn or world.save.current_system != contract.origin_system:
-            continue
-        room = cargo_capacity(world.save.ship) - sum(world.save.cargo.values())
-        if room < contract.quantity:
-            continue  # Ready goods wait; no automatic refund or lost fee.
-        world.save.active_futures.remove(contract)
-        label = COMMODITIES[contract.commodity]["label"]
-        _acquire_cargo(world, contract.commodity, contract.quantity, contract.locked_price)
-        msg = f"Futures contract settled: {contract.quantity}x {label} delivered to your hold."
-        world.save.pilot.note(msg)
-        messages.append(msg)
-    return messages
+# The futures exchange is closed (review). A futures order held today's price
+# for an 8% fee, to be collected at the same station days later. Seasons were
+# added partly to give it a point: a price that could be seen to rise. Flown
+# through the simulator with pilots that placed an order whenever the season
+# promised more than the fee, every pilot ended poorer -- the careful one by
+# 2.6% -- because a price swings an eighth either way, the fee takes most of
+# that, fewer than half the orders were ever collected, and the credits an
+# order ties up are not trading. It was four screens, a row of the deck's
+# alerts and a line of every recap for something that cost its user money, so
+# it is gone. An order in a save from an earlier build is refunded in full,
+# fee and all, when the career is opened, and its reserved stock goes back to
+# the station.
+def close_futures_desk(world: World) -> str | None:
+    """Refund every futures order an earlier build's save still held, and say so."""
+    save = world.save
+    orders, save.closed_futures = save.closed_futures, []
+    if not orders:
+        return None
+    refund = 0
+    for order in orders:
+        refund += order.locked_price
+        _release_market_depth(world, order.origin_system, order.commodity, order.reserved)
+        if not COMMODITIES[order.commodity]["legal"]:
+            # The purchase was booked against the contraband balance; so is its undoing.
+            save.contraband_trade_balance += order.locked_price
+    save.pilot.credits += refund
+    message = (f"The futures exchange has closed. Your {plural(len(orders), 'open order')} "
+               f"{'was' if len(orders) == 1 else 'were'} refunded in full: +{refund:,}cr.")
+    save.pilot.note(message)
+    return message
 
 
 # ---------------------------------------------------------------------------
@@ -3380,6 +4378,16 @@ def settle_futures_contracts(world: World) -> list[str]:
 
 MISSION_BOARD_DAYS = 3
 MAX_ACTIVE_MISSIONS = 3
+# What a contract pays (review). Every figure here is twice what it was.
+# Whole careers flown by `tools/career_sim.py` put a pilot who lives off the
+# board at about half the worth of one who trades, from the first week on: a
+# hold's margin grows with the hold and a contract's sum did not grow at all.
+# At these, with the rank's premium, the board is worth about three quarters of
+# trade -- still the slower road, and one with standing, kills and a record on it.
+DELIVERY_PAY = (1.0, 0.3, 100)   # of the goods' base value: at the origin, more for each jump; and a flat sum
+SURVEY_PAY = (400, 160)          # a flat sum, and more for each jump out
+BOUNTY_PAY = (600, 500)          # a flat sum, and more for each tier of the raider
+ESCORT_PAY = (500, 300, 300)     # a flat sum, more for each jump, more for each tier
 
 
 class MissionError(ValueError):
@@ -3425,6 +4433,167 @@ def _advance_mission_ids(save: SaveData) -> None:
     save.next_mission_id = max([save.next_mission_id, 1] + [value + 1 for value in ids])
 
 
+# Contract chains (review). Every contract was a single errand: taken,
+# flown, paid, forgotten, and the next one had nothing to do with it. One
+# delivery in three now turns out to be the first of three: on the dock where
+# it is handed over, the client posts a second leg on that station's board, and
+# after the second a final one. A leg goes one or two jumps on, carries
+# something this station makes where it makes anything, and pays a quarter more
+# than a delivery of its size, then half as much again. It is an offer like any
+# other -- it wants a free slot, it can be left, it goes when the board turns
+# over -- and carrying all three is an achievement.
+#
+# A leg is a field of the contract (`Mission.leg`), and so is the contract the
+# chain began with (`Mission.chain`). The first build of this knew a leg by how
+# its description began, which kept the save's shape and gave the game nothing
+# to hold on to; with the chain's first contract on record, the chain has a
+# client. Each is a freight house with a name, the same one on all three legs:
+# it is who has more work, who is on the contract's sheet, and who remembers
+# the ship that carried all three.
+CHAIN_ONE_IN = 3
+CHAIN_LEGS = ("", "", "Second leg: ", "Final leg: ")
+CHAIN_PREMIUM = {2: 1.25, 3: 1.5}
+CHAIN_CLIENTS = (
+    "Ostrander & Vale", "Halloran Freight", "the Tamsin Line", "Kessler Brothers", "Meridian Forwarding",
+    "the Yarrow Combine", "Dace & Daughters", "Northlight Haulage", "the Brandt Agency", "Coppergate Shipping",
+    "Lindqvist Cargo", "the Ashby Concern", "Farrow & Pell", "Threshold Lines", "the Okonjo Exchange",
+    "Marlow Consolidated",
+)
+
+
+def chain_leg(mission: Mission) -> int:
+    """Which leg of a chain a delivery is: 1 for an ordinary one, 2 or 3 for a posted follow-up."""
+    return mission.leg or 1
+
+
+def chain_client(world: World, mission: Mission) -> str:
+    """The freight house a chain is flown for: by the career's seed and the
+    number of the chain's first contract, so all three legs name the same one."""
+    first = mission.chain or mission.id
+    return CHAIN_CLIENTS[zlib.crc32(f"client:{world.save.seed}:{first}".encode("utf-8")) % len(CHAIN_CLIENTS)]
+
+
+def chain_continues(world: World, mission: Mission) -> bool:
+    """Whether the client of a delivery just handed over has another leg. The
+    first leg is one delivery in `CHAIN_ONE_IN`, by the career's seed and the
+    contract's number; a second leg always has a final one."""
+    if mission.kind != "delivery" or mission.opening_assignment or faction_contract(mission):
+        return False
+    leg = chain_leg(mission)
+    if leg == 2:
+        return True
+    return leg == 1 and zlib.crc32(f"chain:{world.save.seed}:{mission.id}".encode("utf-8")) % CHAIN_ONE_IN == 0
+
+
+def chain_offer(world: World, system_id: int, leg: int, after: int, first: int = 0) -> Mission | None:
+    """The leg a client posts at `system_id` after contract number `after`, of
+    the chain that began with contract number `first`: its own draw, so the
+    board's ordinary offers are what they would have been."""
+    rng = random.Random(f"voidrunner-chain-v1:{world.save.seed}:{system_id}:{after}:{leg}")
+    station = world.by_id[system_id]
+    hops = bfs_hops(world.by_id, system_id)
+    candidates = sorted(sid for sid, away in hops.items() if 1 <= away <= 2)
+    if not candidates:
+        return None
+    target = rng.choice(candidates)
+    made_here = [c for c in LEGAL_COMMODITIES if c in ECONOMY_PRODUCES[station.economy]]
+    commodity = rng.choice(made_here or LEGAL_COMMODITIES)
+    ceiling = delivery_contract_ceiling(world.save.ship)
+    quantity = rng.randint(max(3, ceiling // 2), ceiling)
+    at_origin, per_jump, flat = DELIVERY_PAY
+    reward = round((quantity * COMMODITIES[commodity]["base"] * (at_origin + per_jump * hops[target]) + flat)
+                   * CHAIN_PREMIUM[leg])
+    description = (f"{CHAIN_LEGS[leg]}deliver {quantity}x {COMMODITIES[commodity]['label']} "
+                   f"to {world.by_id[target].name}")
+    return Mission(id=world.save.next_mission_id, kind="delivery", description=description, reward=reward,
+                   origin_system=system_id, target_system=target, commodity=commodity, quantity=quantity,
+                   deadline_turn=world.save.turn + 10 + 4 * hops[target], leg=leg, chain=first or after)
+
+
+def post_chain_legs(world: World, board: dict) -> None:
+    """Put the legs clients promised at this station on its board, once each.
+    A full board gives up its last ordinary offer for one."""
+    here = world.save.current_system
+    prefix = f"chain_{here}_"
+    for key in sorted(key for key in world.save.flags if key.startswith(prefix)):
+        del world.save.flags[key]
+        # Leg, the contract just handed over and the chain's first; a promise
+        # made before a chain kept its first contract has only the first two.
+        leg, after, *first = (int(part) for part in key[len(prefix):].split("_"))
+        offer = chain_offer(world, here, leg, after, *first)
+        if offer is None:
+            continue
+        offer.reward = hazard_pay(world, offer.target_system, offer.reward)
+        offer.reward = sector_pay(world, offer)
+        ordinary = [item for item in board["offers"] if chain_leg(Mission.from_dict(item)) == 1]
+        if len(board["offers"]) >= 4 and ordinary:
+            board["offers"].remove(ordinary[-1])
+        if len(board["offers"]) < 4:
+            board["offers"].append(offer.to_dict())
+            world.save.next_mission_id += 1
+
+
+# Faction contracts (review). Joining a faction gave a perk and a
+# story, and after the story nothing: membership never again put anything in
+# front of a pilot. A member in good standing now finds the faction's own work
+# on about one board in two. The Concord Navy posts warrants -- a bounty, at the
+# usual pay, on a raider of at least tier 1 near a charted system -- wherever
+# its writ runs, which is every station but a Haven. The Blackwake Cartel posts
+# runs at Havens, where its goods are sold: contraband, to a station that is
+# not a Haven, past its customs, for half as much again as a delivery of that
+# value. Each pays standing with its own faction where ordinary work pays
+# little or none, and a cartel run pays none with Concord. Whose work a
+# contract is is a field of the contract (`Mission.faction`).
+FACTION_CONTRACT_ONE_IN = 2
+FACTION_CONTRACT_STANDING = 3
+FACTION_CONTRACT_TAGS = {FACTION_CONCORD: "Concord warrant: ", FACTION_BLACKWAKE: "Cartel run: "}
+CARTEL_RUN_PREMIUM = 1.5
+
+
+def faction_contract(mission: Mission) -> str | None:
+    """The faction whose own work this contract is, or None for the board's ordinary offers."""
+    return mission.faction
+
+
+def faction_offer(world: World, system_id: int) -> Mission | None:
+    """The work a faction posts for a member on this board, on the day the board
+    is prepared: its own draw, so the ordinary offers are what they would have been."""
+    save, station = world.save, world.by_id[system_id]
+    faction = FACTION_BLACKWAKE if station.economy == "Haven" else FACTION_CONCORD
+    if not perk_active(save, faction):
+        return None
+    rng = random.Random(f"voidrunner-faction-v1:{save.seed}:{system_id}:{save.turn}")
+    if rng.randrange(FACTION_CONTRACT_ONE_IN):
+        return None
+    hops = bfs_hops(world.by_id, system_id)
+    tag = FACTION_CONTRACT_TAGS[faction]
+    if faction == FACTION_CONCORD:
+        candidates = sorted(sid for sid, away in hops.items() if 1 <= away <= 3 and world.by_id[sid].discovered)
+        if not candidates:
+            return None
+        target = rng.choice(candidates)
+        tier = max(1, min(4, world.by_id[target].danger + rng.randint(0, 1)))
+        return Mission(id=save.next_mission_id, kind="bounty", reward=BOUNTY_PAY[0] + tier * BOUNTY_PAY[1],
+                       description=f"{tag}hunt down a raider reported near {world.by_id[target].name}",
+                       origin_system=system_id, target_system=target, pirate_tier=tier,
+                       deadline_turn=save.turn + rng.randint(15, 30), faction=faction)
+    # Two jumps at least: the goods are handed over before the far station's
+    # customs look, so it is the harbors on the way that make it a run.
+    candidates = sorted(sid for sid, away in hops.items() if 2 <= away <= 4 and world.by_id[sid].economy != "Haven")
+    if not candidates:
+        return None
+    target = rng.choice(candidates)
+    commodity = rng.choice(sorted(c for c, info in COMMODITIES.items() if not info["legal"]))
+    quantity = rng.randint(3, delivery_contract_ceiling(save.ship))
+    at_origin, per_jump, flat = DELIVERY_PAY
+    reward = round((quantity * COMMODITIES[commodity]["base"] * (at_origin + per_jump * hops[target]) + flat)
+                   * CARTEL_RUN_PREMIUM)
+    return Mission(id=save.next_mission_id, kind="delivery", reward=reward,
+                   description=f"{tag}deliver {quantity}x {COMMODITIES[commodity]['label']} to {world.by_id[target].name}",
+                   origin_system=system_id, target_system=target, commodity=commodity, quantity=quantity,
+                   deadline_turn=save.turn + rng.randint(15, 30), faction=faction)
+
+
 def generate_mission_board(world: World) -> list[Mission]:
     """Stable posted offers: browsing/acceptance never replenishes the board."""
     sid = world.save.current_system
@@ -3437,10 +4606,20 @@ def generate_mission_board(world: World) -> list[Mission]:
         for kind in rng.sample(["delivery", "delivery", "bounty", "scan", "escort"], k=rng.randint(3, 4)):
             mission = _generate_mission(world, kind, hops, rng=rng)
             if mission is not None:
+                mission.reward = hazard_pay(world, mission.target_system, mission.reward)
+                mission.reward = sector_pay(world, mission)
                 offers.append(mission.to_dict())
                 world.save.next_mission_id += 1
+        special = faction_offer(world, sid)
+        if special is not None:
+            special.reward = hazard_pay(world, special.target_system, special.reward)
+            special.reward = sector_pay(world, special)
+            del offers[3:]  # a full board gives up its last place
+            offers.append(special.to_dict())
+            world.save.next_mission_id += 1
         cached = {"refresh_turn": world.save.turn + MISSION_BOARD_DAYS, "offers": offers}
         world.save.mission_boards[sid] = cached
+    post_chain_legs(world, cached)
     return posted_mission_offers(world)
 
 
@@ -3477,7 +4656,8 @@ def _generate_mission(world: World, kind: str, hops: dict[int, int], *, rng=None
         target = rng.choice(candidates)
         commodity = rng.choice(LEGAL_COMMODITIES)
         qty = rng.randint(3, delivery_contract_ceiling(world.save.ship))
-        reward = round(qty * COMMODITIES[commodity]["base"] * (0.9 + 0.15 * hops[target])) + 50
+        at_origin, per_jump, flat = DELIVERY_PAY
+        reward = round(qty * COMMODITIES[commodity]["base"] * (at_origin + per_jump * hops[target])) + flat
         desc = f"Deliver {qty}x {COMMODITIES[commodity]['label']} to {world.by_id[target].name}"
         return Mission(id=world.save.next_mission_id, kind=kind, description=desc, reward=reward,
                         origin_system=origin, target_system=target, commodity=commodity, quantity=qty,
@@ -3488,7 +4668,7 @@ def _generate_mission(world: World, kind: str, hops: dict[int, int], *, rng=None
             return None
         target = rng.choice(candidates)
         tier = max(0, min(4, world.by_id[target].danger + rng.randint(-1, 1)))
-        reward = 300 + tier * 250
+        reward = BOUNTY_PAY[0] + tier * BOUNTY_PAY[1]
         desc = f"Hunt down a raider reported near {world.by_id[target].name}"
         return Mission(id=world.save.next_mission_id, kind=kind, description=desc, reward=reward,
                         origin_system=origin, target_system=target, pirate_tier=tier,
@@ -3498,7 +4678,7 @@ def _generate_mission(world: World, kind: str, hops: dict[int, int], *, rng=None
         if not candidates:
             return None
         target = rng.choice(candidates)
-        reward = 200 + hops[target] * 80
+        reward = SURVEY_PAY[0] + hops[target] * SURVEY_PAY[1]
         desc = f"Survey the uncharted system {hops[target]} jump(s) out (bearing logged)"
         return Mission(id=world.save.next_mission_id, kind=kind, description=desc, reward=reward,
                         origin_system=origin, target_system=target, deadline_turn=None)
@@ -3513,7 +4693,7 @@ def _generate_mission(world: World, kind: str, hops: dict[int, int], *, rng=None
             return None
         target = rng.choice(candidates)
         tier = max(0, min(4, world.by_id[target].danger + rng.randint(-1, 1)))
-        reward = 250 + hops[target] * 150 + tier * 150
+        reward = ESCORT_PAY[0] + hops[target] * ESCORT_PAY[1] + tier * ESCORT_PAY[2]
         desc = (f"Escort a supply convoy to {world.by_id[target].name} "
                  f"({hops[target]} jump(s), raider activity expected)")
         return Mission(id=world.save.next_mission_id, kind=kind, description=desc, reward=reward,
@@ -3525,8 +4705,8 @@ def _generate_mission(world: World, kind: str, hops: dict[int, int], *, rng=None
 def accept_mission(world: World, mission: Mission) -> None:
     if mission.opening_assignment:
         raise MissionError("Accept First Flight from the Pilot Guide.")
-    if len(world.save.active_missions) >= MAX_ACTIVE_MISSIONS:
-        raise MissionError(f"You can carry at most {MAX_ACTIVE_MISSIONS} active contracts. Finish a contract first.")
+    if len(world.save.active_missions) >= contract_slots(world.save):
+        raise MissionError(f"You can carry at most {contract_slots(world.save)} active contracts. Finish a contract first.")
     if mission_expired(world, mission):
         raise MissionError("That contract has expired.")
     if any(m.id == mission.id for m in world.save.active_missions):
@@ -3588,8 +4768,8 @@ def accept_opening_assignment(world: World, expected: Mission) -> None:
     offer = opening_assignment_offer(world)
     if offer is None or offer.to_dict() != expected.to_dict():
         raise MissionError("The opening assignment changed or is unavailable. Reopen the guide.")
-    if len(world.save.active_missions) >= MAX_ACTIVE_MISSIONS:
-        raise MissionError(f"You can carry at most {MAX_ACTIVE_MISSIONS} active contracts.")
+    if len(world.save.active_missions) >= contract_slots(world.save):
+        raise MissionError(f"You can carry at most {contract_slots(world.save)} active contracts.")
     world.save.active_missions.append(offer)
     world.save.next_mission_id = offer.id + 1
     world.save.flags["opening_assignment_taken"] = True
@@ -3643,17 +4823,28 @@ def check_mission_completions(world: World, *, just_discovered: int | None = Non
     still_active: list[Mission] = []
     for m in world.save.active_missions:
         done = False
+        # The one payout rule, here too: what a contract's screens quoted is
+        # what it pays, a rank's premium included.
+        full = mission_reward_for(world.save, m.kind, m.reward)
         if m.kind == "delivery" and world.save.current_system == m.target_system:
             have = world.save.cargo.get(m.commodity, 0)
             if have >= m.quantity:
-                _dispose_cargo(world, m.commodity, m.quantity, proceeds=m.reward, kind="delivery")
+                _dispose_cargo(world, m.commodity, m.quantity, proceeds=full, kind="delivery")
                 done = True
         elif m.kind == "scan" and just_discovered == m.target_system:
             done = True
         if done:
-            paid = remote_survey_payout(m.reward) if remote and m.kind == "scan" else m.reward
+            paid = remote_survey_payout(full) if remote and m.kind == "scan" else full
             world.save.pilot.credits += paid
-            adjust_reputation(world, FACTION_CONCORD, CONCORD_STANDING_PER_CONTRACT)
+            # A cartel run is the Cartel's work: its standing, and none with Concord.
+            cartel = faction_contract(m) == FACTION_BLACKWAKE
+            # The Verge is Concord's own ground: its work finished there counts for one more.
+            concord = CONCORD_STANDING_PER_CONTRACT + (
+                VERGE_STANDING if sector_for(world.by_id[m.target_system]) == "Coreward Verge" else 0)
+            standing = (f"+{FACTION_CONTRACT_STANDING} Blackwake standing" if cartel
+                        else f"+{concord} Concord standing")
+            adjust_reputation(world, FACTION_BLACKWAKE if cartel else FACTION_CONCORD,
+                              FACTION_CONTRACT_STANDING if cartel else concord)
             if m.opening_assignment:
                 world.save.flags["opening_assignment_completed"] = True
             if world.save.pilot.missions_completed == 0:
@@ -3661,10 +4852,18 @@ def check_mission_completions(world: World, *, just_discovered: int | None = Non
             world.save.pilot.missions_completed += 1
             bump_accolade(world.save, "deliveries" if m.kind == "delivery" else "surveys")
             msg = (f"Mission complete: {m.description} (+{paid}cr"
-                   + (", scanner survey at half pay" if paid != m.reward else "")
-                   + f", +{CONCORD_STANDING_PER_CONTRACT} Concord standing)")
+                   + (", scanner survey at half pay" if paid != full else "")
+                   + f", {standing})")
             world.save.pilot.note(msg)
             msgs.append(msg)
+            if chain_continues(world, m):
+                leg, client = chain_leg(m) + 1, chain_client(world, m)
+                world.save.flags[f"chain_{m.target_system}_{leg}_{m.id}_{m.chain or m.id}"] = True
+                msgs.append(f"{client[0].upper()}{client[1:]} has more work: a {'second' if leg == 2 else 'final'} leg "
+                            "is on this station's board.")
+            elif m.kind == "delivery" and chain_leg(m) == 3:
+                bump_accolade(world.save, "chains")
+                msgs.append(f"All three legs carried: {chain_client(world, m)} will remember this ship.")
         else:
             still_active.append(m)
     world.save.active_missions = still_active
@@ -3686,12 +4885,260 @@ class Pirate:
     hp_max: int
 
 
-def generate_pirate(world: World, tier: int | None = None, *, danger: int | None = None) -> Pirate:
+def raider_hull(tier: int) -> int:
+    """The hull a raider of this tier flies."""
+    return 20 + tier * 15 + (ELITE_HULL if tier >= ELITE_TIER else 0)
+
+
+def generate_pirate(world: World, tier: int | None = None, *, danger: int | None = None, alone: bool = True,
+                    system: "GalaxySystem | None" = None) -> Pirate:
+    """A raider for a system of this danger; `tier` fixes its tier, as a bounty
+    does. A lone raider met by chance in the most dangerous space may be an
+    elite: that is one more draw, taken only there, so every other encounter
+    is on the random sequence it always had. `system` is where it is met, for
+    the sector that sends stronger raiders."""
     rng = world.event_rng
     danger = world.here.danger if danger is None else danger
-    t = tier if tier is not None else max(0, min(4, danger + rng.randint(-1, 1)))
-    hp = 20 + t * 15
-    return Pirate(name=rng.choice(PIRATE_NAMES), tier=t, hp=hp, hp_max=hp)
+    t = tier if tier is not None else min(4, harder_tier(world, max(0, min(4, danger + rng.randint(-1, 1))))
+                                          + sector_raider_tiers(system))
+    names = PIRATE_NAMES
+    if tier is None and alone and danger >= ELITE_DANGER and rng.random() < ELITE_CHANCE:
+        t, names = ELITE_TIER, ELITE_NAMES
+    hp = raider_hull(t)
+    return Pirate(name=rng.choice(names), tier=t, hp=hp, hp_max=hp)
+
+
+# Rivals (review). A raider was a name from a list of ten, a tier and a hull:
+# met, dealt with, gone, and the next one owed nothing to the last. A raider
+# that got the better of the pilot -- one they ran from, one they paid off, one
+# that broke their ship -- now remembers. Inside forty days it may be the next
+# raider the pilot meets, a tier stronger for what it took, and it says so.
+# Destroying it settles the score: its salvage twice over, an achievement, a
+# line on the board's wire, and it does not come back. A career keeps three
+# scores open at most, the newest; an old one is forgotten.
+RIVAL_MAX = 3
+RIVAL_MEMORY_DAYS = 40
+RIVAL_REST_DAYS = 2          # a raider is not back the day after
+RIVAL_RETURN_ONE_IN = 2      # of the raider contacts in that time, how many are the rival
+RIVAL_HOW = {"ran": "you ran from it", "paid": "it took your credits", "wreck": "it broke your ship"}
+RIVAL_GREETING = {"ran": "It has not forgotten the ship that ran.",
+                  "paid": "It was paid once and has come for more.",
+                  "wreck": "This is the ship that broke yours."}
+
+
+def rival(save: SaveData, name: str) -> dict | None:
+    """The score open against a raider of this name, if there is one."""
+    return next((item for item in save.rivals if item["name"] == name), None)
+
+
+def remember_rival(world: World, pirate: Pirate, how: str) -> None:
+    """Open a score against a raider, or add to the one already open: it keeps
+    its highest tier and the latest thing it did."""
+    save = world.save
+    known = rival(save, pirate.name)
+    tier = max(pirate.tier, known["tier"]) if known else pirate.tier
+    save.rivals = [item for item in save.rivals if item["name"] != pirate.name]
+    save.rivals.append({"name": pirate.name, "tier": tier, "day": save.turn, "how": how})
+    del save.rivals[:-RIVAL_MAX]
+    save.pilot.note(f"The {pirate.name} will know this ship again: {RIVAL_HOW[how]}.")
+    if how == "ran":
+        world.hop_events.add("ran")
+
+
+def returning_rival(world: World) -> dict | None:
+    """The rival that turns up as the raider the pilot has just met, if one
+    does: rested, not yet forgotten, and one contact in two. By the seed and
+    the day, so the event RNG's sequence is what it was."""
+    save = world.save
+    save.rivals = [item for item in save.rivals if save.turn - item["day"] <= RIVAL_MEMORY_DAYS]
+    due = [item for item in save.rivals if save.turn - item["day"] >= RIVAL_REST_DAYS]
+    if not due or zlib.crc32(f"rival:{save.seed}:{save.turn}".encode("utf-8")) % RIVAL_RETURN_ONE_IN:
+        return None
+    return min(due, key=lambda item: (item["day"], item["name"]))
+
+
+def rival_ship(item: dict) -> Pirate:
+    """The rival as it comes back: a tier stronger, up to the strongest there is."""
+    tier = min(ELITE_TIER if item["name"] in ELITE_NAMES else 4, item["tier"] + 1)  # an elite is already the strongest
+    hull = raider_hull(tier)
+    return Pirate(name=item["name"], tier=tier, hp=hull, hp_max=hull)
+
+
+def settle_rival(world: World, pirate: Pirate) -> list[str]:
+    """Close the score against a raider just destroyed: its salvage over again."""
+    save = world.save
+    save.rivals = [item for item in save.rivals if item["name"] != pirate.name]
+    bonus = prize_loot(pirate)
+    save.pilot.credits += bonus
+    bump_accolade(save, "scores")
+    world.hop_events.add("settled")
+    save.pilot.highlight(f"Settled a score with the {pirate.name}.")
+    world.wire("score", f"settled a score with the {pirate.name}")
+    return [f"A score settled: the {pirate.name} will not be back. Its hold was full of other people's cargo: +{bonus}cr."]
+
+
+# The prize (review). Winning a fight ended it: the raider blew up, a sum of
+# credits appeared, and the one moment in a fight when the pilot holds every
+# card had nothing in it to decide. A beaten raider is now dead in space, and
+# what becomes of it is the pilot's choice, each paid in a different coin:
+#
+#   strip it        the scrap's credits, as a kill always paid;
+#   take its cargo  what it was carrying instead -- worth two and a half times
+#                   the scrap at usual prices, if there is hold for it and a
+#                   market to sell it in, and one hold in five is contraband;
+#   hand it over    marked for the Navy: no credits, Concord standing in place
+#                   of a kill's token, and a point of notoriety forgiven;
+#   let it go       it limps home owing a favour: Blackwake standing, and the
+#                   next raiders the pilot meets are waved off without a shot.
+#
+# A trader with a full hold strips it; one with room takes the cargo and
+# carries the risk; a pilot working toward the commission or shedding a wanted
+# flag hands it over; one hauling something precious through bad space buys
+# the next passage. A bounty's target cannot be let go or handed over twice --
+# the warrant is the handing over -- so it is stripped or emptied. A squadron's
+# first ship is stripped as it always was: its wingman is still shooting. A
+# patrol is no prize at all.
+#
+# The choice is part of the fight's saved record (`prize`), so a dropped
+# connection comes back to the question and never to a second answer. Favours
+# are a field of the save (`favours`): three at most, kept forty days.
+PRIZE_KEYS = ("S", "C", "H", "L")
+PRIZE_CARGO_WORTH = 2.5        # a raider's hold against its scrap, at usual prices
+PRIZE_CONCORD_STANDING = 5     # for a wreck handed over; a kill is worth 2
+PRIZE_BLACKWAKE_STANDING = 3   # for a raider let go; a kill costs 1
+FAVOUR_MAX = 3
+FAVOUR_MEMORY_DAYS = 40
+
+
+def prize_loot(pirate: Pirate) -> int:
+    """What a beaten raider's scrap is worth; an elite's is worth three of its tier's."""
+    return (40 + pirate.tier * 60) * (ELITE_SCRAP if pirate.tier >= ELITE_TIER else 1)
+
+
+def prize_cargo(world: World, pirate: Pirate) -> tuple[str, int]:
+    """What a beaten raider was carrying: one good, by the seed, the day and
+    its name, and as many units as come to `PRIZE_CARGO_WORTH` times its scrap
+    at the good's usual price. Nothing is drawn from the event RNG."""
+    goods = sorted(COMMODITIES)
+    commodity = goods[zlib.crc32(f"prize:{world.save.seed}:{world.save.turn}:{pirate.name}".encode("utf-8")) % len(goods)]
+    return commodity, max(1, round(prize_loot(pirate) * PRIZE_CARGO_WORTH / COMMODITIES[commodity]["base"]))
+
+
+def prize_actions(world: World, pirate: Pirate, *, bounty: bool = False) -> str:
+    """The choices a beaten raider leaves, as the keys that make them."""
+    free = cargo_capacity(world.save.ship) - sum(world.save.cargo.values())
+    keys = ["S"] + (["C"] if free > 0 else []) + ([] if bounty else ["H", "L"])
+    return "/".join(keys)
+
+
+PRIZE_LABELS = {"S": "Strip it", "C": "Take cargo", "H": "Hand over", "L": "Let go"}
+
+
+def prize_terms(world: World, pirate: Pirate, actions: str) -> list[str]:
+    """The prize page: one row a choice, what it pays and what it costs, laid
+    out and colored like a fight's own options."""
+    p = pal()
+    save = world.save
+    offered = actions.split("/")
+    free = cargo_capacity(save.ship) - sum(save.cargo.values())
+    commodity, quantity = prize_cargo(world, pirate)
+    info = COMMODITIES[commodity]
+    hold = f"{quantity} {info['label']}"
+    worth = f"about {quantity * info['base']:,}cr"
+    rows = [[key_label("S", PRIZE_LABELS["S"]), gain(f"+{prize_loot(pirate)}cr"), f"{p.slate}its scrap{RESET}"]]
+    if "C" in offered:
+        room = (f"{p.slate}{worth}; hold has {free} free{RESET}" if free >= quantity
+                else f"{p.slate}{worth}; room for{RESET} {harm(str(free))}")
+        rows.append([key_label("C", PRIZE_LABELS["C"]), gain(hold),
+                     room + ("" if info["legal"] else f" {badge('Illegal', 'danger')}")])
+    else:
+        rows.append([f"{p.slate}{PRIZE_LABELS['C']}{RESET}", f"{p.slate}{hold}{RESET}", harm("no room in the hold")])
+    if "H" in offered:
+        forgiven = "; notoriety -1" if save.pilot.notoriety else ""
+        rows.append([key_label("H", PRIZE_LABELS["H"]), gain(f"Concord +{PRIZE_CONCORD_STANDING}"),
+                     f"{p.slate}to the Navy; no credits{forgiven}{RESET}"])
+        rows.append([key_label("L", PRIZE_LABELS["L"]), gain("a favour owed"),
+                     f"{p.slate}next raiders waved off; Blackwake +{PRIZE_BLACKWAKE_STANDING}{RESET}"])
+    owed = f" {p.deep}{glyph('dot')}{RESET} {p.slate}{plural(len(save.favours), 'favour')} owed to you{RESET}" if save.favours else ""
+    lines = [f"{p.ink}{BOLD}The {_mission_plain(pirate.name)} is dead in space{RESET} {p.deep}{glyph('dot')}{RESET} "
+             f"{p.slate}tier {pirate.tier} {tactical_profile(pirate.name)}{RESET}{owed}",
+             section("WHAT BECOMES OF IT")]
+    lines += _option_table(rows)
+    if "H" not in offered:
+        lines.append(f"{p.slate}A warrant's target is the Navy's already: it is stripped or emptied.{RESET}")
+    return lines
+
+
+def prize_action_bar(actions: str) -> str:
+    """Every choice named, as a fight's bar names its verbs. There is no Back: the wreck is waiting."""
+    return "".join(f"[{key}] {PRIZE_LABELS[key]} " for key in actions.split("/")) + "[<>] Page: "
+
+
+def prize_choice(p: Palette, world: World, pirate: Pirate, actions: str) -> str:
+    """Show the prize page until one of its choices is made."""
+    page = 0
+    while True:
+        action, page, count = _draw_service_page(p, f"Prize {world.save.pilot.credits:,}cr", prize_terms(world, pirate, actions),
+                                                 prize_action_bar(actions), page)
+        if (moved := page_step(action, page, count)) is not None:
+            page = moved
+        elif action in actions.split("/"):
+            return action
+
+
+def take_prize(world: World, pirate: Pirate, choice: str) -> list[str]:
+    """Do what the pilot chose with a beaten raider. Every choice but letting
+    it go is a kill as a kill always was: Concord +2, Blackwake -1."""
+    save = world.save
+    if choice not in PRIZE_KEYS:
+        raise ValueError("No such thing to do with a wreck.")
+    if choice == "L":
+        adjust_reputation(world, FACTION_BLACKWAKE, PRIZE_BLACKWAKE_STANDING)
+        save.favours = [item for item in save.favours if item["name"] != pirate.name]
+        save.favours.append({"name": pirate.name, "day": save.turn})
+        del save.favours[:-FAVOUR_MAX]
+        bump_accolade(save, "spared")
+        save.pilot.note(f"Let the {pirate.name} limp home. It owes a favour.")
+        return [f"The {pirate.name} limps home. It owes you one: the next raiders you meet will be waved off."]
+    adjust_reputation(world, FACTION_BLACKWAKE, -1)
+    if choice == "H":
+        adjust_reputation(world, FACTION_CONCORD, PRIZE_CONCORD_STANDING)
+        forgiven = save.pilot.notoriety > 0
+        save.pilot.notoriety = max(0, save.pilot.notoriety - 1)
+        save.pilot.note(f"Marked the wreck of the {pirate.name} for the Navy.")
+        return [f"The wreck is marked for the Navy: Concord standing +{PRIZE_CONCORD_STANDING}"
+                + (", notoriety -1." if forgiven else ".")]
+    adjust_reputation(world, FACTION_CONCORD, 2)
+    if choice == "C":
+        commodity, quantity = prize_cargo(world, pirate)
+        taken = min(quantity, cargo_capacity(save.ship) - sum(save.cargo.values()))
+        if taken <= 0:
+            raise ValueError("No room in the hold.")
+        _acquire_cargo(world, commodity, taken, 0)
+        label = COMMODITIES[commodity]["label"]
+        save.pilot.note(f"Took {taken} {label} from the {pirate.name}.")
+        return [f"Taken from the {pirate.name}'s hold: {taken} {label}"
+                + (f" of {quantity}; the rest would not fit." if taken < quantity else ".")]
+    loot = prize_loot(pirate)
+    save.pilot.credits += loot
+    return [f"Salvage recovered: {loot}cr."]
+
+
+def favour_owed(world: World) -> dict | None:
+    """The oldest favour a raider still owes this career, forgetting those too old to call in."""
+    save = world.save
+    save.favours = [item for item in save.favours if save.turn - item["day"] <= FAVOUR_MEMORY_DAYS]
+    return min(save.favours, key=lambda item: (item["day"], item["name"])) if save.favours else None
+
+
+def repay_favour(world: World, owed: dict, ships: int) -> str:
+    """A raider the pilot let go is with the raiders now closing: they are waved off."""
+    world.save.favours = [item for item in world.save.favours if item is not owed]
+    bump_accolade(world.save, "favours")
+    world.save.pilot.note(f"The {owed['name']} repaid its favour: raiders waved off.")
+    pack = f"A squadron of {ships} closes in" if ships > 1 else "A raider closes in"
+    return (f"{pack}, and the {owed['name']} is with it. It knows this ship. "
+            "They peel away without a shot: a favour repaid.")
 
 
 # Squadron fights: only at the two highest danger tiers, and even then
@@ -3714,8 +5161,8 @@ def generate_pirate_squadron(world: World, dest: GalaxySystem) -> list[Pirate]:
     stored opponents retain their stats; ships fight sequentially without healing.
     """
     if dest.danger >= SQUADRON_MIN_DANGER and world.event_rng.random() < SQUADRON_CHANCE:
-        return [generate_pirate(world, danger=dest.danger) for _ in range(SQUADRON_SIZE)]
-    return [generate_pirate(world, danger=dest.danger)]
+        return [generate_pirate(world, danger=dest.danger, alone=False, system=dest) for _ in range(SQUADRON_SIZE)]
+    return [generate_pirate(world, danger=dest.danger, system=dest)]
 
 
 def generate_concord_patrol(world: World) -> Pirate:
@@ -3742,8 +5189,19 @@ def cargo_load_fraction(world: World, *, cargo_units: int | None = None) -> floa
 TACTICAL_PROFILES = {
     "Raider": ("attack", "volley", "recover"),
     "Bulwark": ("cover", "volley", "recover"),
-    "Skirmisher": ("harry", "attack", "volley"),
+    # Harry, then the volley, then it has to recover like the others. Until
+    # ruleset 4 a Skirmisher went harry > attack > volley and never recovered:
+    # a tier-3 one beat a starting Shuttle 98 times in 100 where the other two
+    # patterns lost 95, and which pattern a raider flies is a hash of its name.
+    "Skirmisher": ("harry", "volley", "recover"),
 }
+#: An elite's pattern, from ruleset 6: the volley, the volley again, then the
+#: recovery. Kept apart from the three a raider's name draws from, which are
+#: the ones any ship may meet.
+ELITE_PROFILES = {"Ace": ("volley", "volley", "recover")}
+ALL_PROFILES = {**TACTICAL_PROFILES, **ELITE_PROFILES}
+#: The patterns a fight saved before ruleset 4 keeps to its end.
+TACTICAL_PROFILES_BEFORE_4 = dict(TACTICAL_PROFILES, Skirmisher=("harry", "attack", "volley"))
 # Outgoing/incoming percentages; the displayed intent uses this same calculation.
 TACTICAL_INTENTS = {"attack": (100, 100), "volley": (100, 160),
                     "recover": (125, 35), "cover": (65, 65), "harry": (80, 75)}
@@ -3762,17 +5220,87 @@ TACTICAL_INTENTS = {"attack": (100, 100), "volley": (100, 160),
 # full hull) is after the cargo, not the wreck: dumping half the hold breaks
 # contact three times in four, and Evade has a floor. Escape costs a trader what
 # they came for; it no longer costs the ship as a matter of course.
-TACTICAL_THREAT_BONUS_BY_VERSION = {1: (0, 3, 6, 20, 55), 2: (0, 3, 6, 8, 34), 3: (0, 3, 6, 8, 34)}
-TACTICAL_RULESET_VERSION = 3
+#
+# Version 4 (review) keeps version 3's damage and takes away a certainty.
+# A contact's pattern, its next move and that move's exact damage were all on
+# the panel, so one rule solved every fight: Guard on a volley, otherwise Fire.
+# From tier 2 a contact may *jump its pattern*: the panel shows the move it is
+# set up for and how surely the pilot reads it, and the rest of the time it
+# makes the move after that one instead -- an attack that turns out a volley, a
+# volley that turns out a recovery with the Guard spent on it. Tiers 0 and 1
+# are read perfectly, so the first fights of a career teach the pattern as they
+# did. Each Long-Range Scanner tier reads a tenth more, which gives the scanner
+# something to do in a fight.
+#
+# Version 5 keeps version 4's damage and puts the crew in the fight. A fight was
+# one resource and two verbs: Guard the volley, Fire the rest, and a specialist
+# was three points of damage or nothing at all. Each specialist aboard now has a
+# station, used once a fight, and when to spend it is the fight's other
+# question. The gunner's called shot is a Fire at half as much again that cover
+# and harrying cannot blunt: best into a recovery, or held to finish. The
+# engineer's patch gives back a quarter of the hull and costs the turn's shot,
+# with the contact still firing: best while it recovers, worst into a volley.
+# The navigator's slip is a Fire at full strength that the contact's own move
+# only grazes: a quarter of it lands. It wants spending on the volley, and a
+# contact that jumps its pattern can make a pilot spend it on a recovery
+# instead -- which is what a better read is worth. A ship without crew fights
+# as it did, and the wages buy something a pilot can feel.
+#
+# The sizes are from fights flown with the door's own functions, a sensible
+# pilot at the keys. A starting Shuttle against tier 3 wins 56 in 100 alone, 98
+# with a gunner, 96 with a navigator. A Shuttle with a tier of weapons, shields
+# and hull against tier 4 wins 19 alone, 64 with a gunner, 57 with a navigator
+# and 97 with all three aboard, and still loses over half its hull doing it. At
+# double strength and a clean miss the same full crew won every time and lost a
+# third: tier 4 has to stay a fight.
+#
+# Version 6 keeps version 5 and adds the fifth tier (`ELITE_TIER`) and the Ace
+# pattern for it. Nothing about tiers 0 to 4 changes.
+#
+# Version 7 keeps version 6 and lets a warship call on a crew station a second
+# time (`HULL_ENCORES`): a fight under it may list a station twice among those
+# it has spent. Damage is unchanged, and a ship that is not a warship fights as
+# it did.
+TACTICAL_THREAT_BONUS_BY_VERSION = {1: (0, 3, 6, 20, 55), 2: (0, 3, 6, 8, 34), 3: (0, 3, 6, 8, 34),
+                                    4: (0, 3, 6, 8, 34), 5: (0, 3, 6, 8, 34), 6: (0, 3, 6, 8, 34, 90),
+                                    7: (0, 3, 6, 8, 34, 90)}
+TACTICAL_RULESET_VERSION = 7
+ELITE_RULESET_VERSION = 6
+ENCORE_RULESET_VERSION = 7
+CREW_STATION_RULESET_VERSION = 5
+#: A station's key in a fight: whose it is, and the verb the action bar names.
+CREW_STATIONS = {"C": ("gunner", "Called shot"), "M": ("engineer", "Mend"), "N": ("navigator", "Slip")}
+CALLED_SHOT_PERCENT = 150
+SLIP_TAKEN_PERCENT = 25    # what a slipped move still lands, of what it would have
+MEND_SHARE = 4       # a patch gives back this share of the hull's maximum,
+MEND_LEAST = 8       # and never less than this
+READ_RULESET_VERSION = 4
+READ_FIRST_TIER = 2                       # the lowest tier that may jump its pattern
+READ_PER_TIER, READ_PER_SCANNER = 0.1, 0.1
+READ_FLOOR = 0.5
+#: A move made by jumping the pattern is rushed: it lands at this share of its
+#: strength. Without that the rule only made fights harder.
+READ_JUMP_PERCENT = 85
 OUTCLASSED_RULESET_VERSION = 3
 OUTCLASSED_EVADE_FLOOR = 0.30
 OUTCLASSED_DUMP_CHANCE = 0.75
 
 
+#: From ruleset 4 a raider outclasses a hull that two volleys would leave with
+#: less than a twentieth. Two volleys had to *break* it, and a stock
+#: Freighter's 140 hull against a tier-4 raider's 138 was two points the wrong
+#: side: not outclassed, so no way out, and dead about as surely as the Shuttle
+#: the rule was written for. A twentieth, not more: a starting Shuttle against
+#: tier 3 (56 of 60) stays the fight it was.
+OUTCLASSED_SLIVER = 20
+
+
 def raider_outclasses(ship: "Ship", tier: int, version: int = TACTICAL_RULESET_VERSION) -> bool:
-    """Whether two unguarded volleys from this tier would break the ship's full hull."""
+    """Whether two unguarded volleys from this tier would break the ship's full
+    hull, or (from ruleset 4) leave it less than a twentieth."""
     worst = _tactical_incoming_damage(ship, tier, "volley", 9, {"version": version})
-    return worst * 2 >= hull_hp_max(ship)
+    hull = hull_hp_max(ship)
+    return worst * 2 >= (hull - hull // OUTCLASSED_SLIVER if version >= 4 else hull)
 
 
 def outclassed(world: "World", pirate: "Pirate", tactics: dict) -> bool:
@@ -3781,11 +5309,22 @@ def outclassed(world: "World", pirate: "Pirate", tactics: dict) -> bool:
             and raider_outclasses(world.save.ship, pirate.tier, tactics["version"]))
 
 
+#: The share of the hold a Dump jettisons against a raider the ship can fight.
+#: It was one unit whatever the hold held, for twenty points of escape over an
+#: Evade, so with cargo aboard Evade was never the right key (review).
+DUMP_HOLD_SHARE = 8
+
+
 def dump_units(world: "World", pirate: "Pirate", tactics: dict) -> int:
-    """Units a Dump gives up: one as a feint, half the hold to buy off a raider
-    the ship cannot fight."""
+    """Units a Dump gives up: an eighth of the hold as a feint (one unit at
+    least), half the hold to buy off a raider the ship cannot fight. A fight
+    begun under an older ruleset keeps its single unit."""
     used = sum(world.save.cargo.values())
-    return (used + 1) // 2 if outclassed(world, pirate, tactics) else min(1, used)
+    if outclassed(world, pirate, tactics):
+        return (used + 1) // 2
+    if tactics["version"] < READ_RULESET_VERSION:
+        return min(1, used)
+    return min(used, max(1, -(-used // DUMP_HOLD_SHARE)))
 TACTICAL_THREAT_BONUS = TACTICAL_THREAT_BONUS_BY_VERSION[TACTICAL_RULESET_VERSION]
 
 
@@ -3797,13 +5336,102 @@ def new_tactics(pirate: Pirate, version: int = TACTICAL_RULESET_VERSION) -> dict
     """Opening tactical state. A fight keeps the ruleset it started under, so
     resuming a checkpoint or switching squadron target inside one carries its
     saved `version` rather than adopting the current one (issue #406 review)."""
-    profile = list(TACTICAL_PROFILES)[sum(map(ord, pirate.name)) % len(TACTICAL_PROFILES)]
     # `brace_ready` is the saved field; the player-facing verb is Guard (#400).
-    return {"version": version, "profile": profile, "step": 0, "brace_ready": True}
+    state = {"version": version, "profile": tactical_profile(pirate.name), "step": 0, "brace_ready": True}
+    if version >= CREW_STATION_RULESET_VERSION:
+        state["spent"] = ""
+    return state
+
+
+def crew_stations(world: World, pirate: Pirate, tactics: dict) -> list[str]:
+    """The stations a pilot can still call on this turn, by key: one for each
+    specialist aboard who has not been used this fight, and on a warship one
+    who has, while it has a second call left. A patch is offered only to a
+    hull that has something to mend."""
+    if tactics["version"] < CREW_STATION_RULESET_VERSION:
+        return []
+    ship = world.save.ship
+    keys = [key for key, (role, _label) in CREW_STATIONS.items()
+            if getattr(ship, f"has_{role}") and station_calls_left(ship, tactics, key)]
+    if "M" in keys and ship.hull_hp >= hull_hp_max(ship):
+        keys.remove("M")
+    return keys
+
+
+def encores_left(ship: Ship, tactics: dict) -> int:
+    """Second calls this warship still has in this fight; none under a ruleset before 7."""
+    if tactics["version"] < ENCORE_RULESET_VERSION:
+        return 0
+    return max(0, station_encores(ship) - sum(1 for key in CREW_STATIONS if tactics["spent"].count(key) > 1))
+
+
+def station_calls_left(ship: Ship, tactics: dict, key: str) -> int:
+    """How many more times this station can be called on in this fight: 0, 1 or 2."""
+    used = tactics["spent"].count(key)
+    if used == 0:
+        return 2 if encores_left(ship, tactics) else 1
+    return 1 if used == 1 and encores_left(ship, tactics) else 0
+
+
+def station_calls_text(ship: Ship, tactics: dict, key: str) -> str:
+    """`once`, `once or twice`, `once more`: what the panel says of a station."""
+    left, used = station_calls_left(ship, tactics, key), tactics["spent"].count(key)
+    return "once more" if used else "once or twice" if left > 1 else "once"
+
+
+def mend_amount(ship: Ship) -> int:
+    """The hull an engineer's patch gives back, short of the maximum."""
+    return min(hull_hp_max(ship) - ship.hull_hp, max(MEND_LEAST, hull_hp_max(ship) // MEND_SHARE))
+
+
+def tactical_profile(name: str) -> str:
+    """The pattern a contact flies, from its name: the one draw the fight, the
+    panel and the picture of its hull all make."""
+    if name in ELITE_NAMES:
+        return "Ace"
+    return list(TACTICAL_PROFILES)[sum(map(ord, name)) % len(TACTICAL_PROFILES)]
+
+
+def tactical_steps(tactics: dict) -> tuple[str, ...]:
+    """The three moves a contact cycles through, under the ruleset its fight
+    started with: a Skirmisher's pattern changed at ruleset 4."""
+    table = ALL_PROFILES if tactics["version"] >= READ_RULESET_VERSION else TACTICAL_PROFILES_BEFORE_4
+    return table[tactics["profile"]]
 
 
 def tactical_intent(tactics: dict) -> str:
-    return TACTICAL_PROFILES[tactics["profile"]][tactics["step"]]
+    return tactical_steps(tactics)[tactics["step"]]
+
+
+def tactical_jump(tactics: dict) -> str:
+    """The move a contact makes when it jumps its pattern: the one after the
+    move it is set up for."""
+    return tactical_steps(tactics)[(tactics["step"] + 1) % 3]
+
+
+def tactical_read(ship: Ship, tier: int, tactics: dict) -> float:
+    """How surely the pilot reads the contact's next move: 1.0 is certain.
+
+    A fight keeps the ruleset it started under, so one saved before ruleset 4
+    is read perfectly to its end."""
+    if tactics["version"] < READ_RULESET_VERSION or tier < READ_FIRST_TIER:
+        return 1.0
+    return max(READ_FLOOR, min(1.0, 1.0 - READ_PER_TIER * tier + READ_PER_SCANNER * ship.scanner_tier))
+
+
+def _tactical_act(world: World, pirate: Pirate, tactics: dict) -> tuple[str, bool]:
+    """The move the contact makes this turn and whether it jumped its pattern
+    to make it; its cycle moves on past the move it made.
+
+    Rolled when the contact acts, never when the panel is drawn: the event
+    RNG's state is saved with the fight, so a resumed turn makes the move it
+    would have made. A contact read perfectly draws nothing, which keeps every
+    low-tier fight on the random sequence it always had."""
+    read = tactical_read(world.save.ship, pirate.tier, tactics)
+    jumped = read < 1.0 and world.event_rng.random() >= read
+    intent = tactical_jump(tactics) if jumped else tactical_intent(tactics)
+    tactics["step"] = (tactics["step"] + (2 if jumped else 1)) % 3
+    return intent, jumped
 
 
 def squadron_cover(world: World) -> int:
@@ -3841,41 +5469,99 @@ def squadron_terms(world: World) -> list[str]:
 
 
 def _tactical_incoming_damage(ship: Ship, tier: int, intent: str, roll: int, tactics: dict, *,
-                              braced: bool = False, cover: int = 0) -> int:
+                              braced: bool = False, cover: int = 0, jumped: bool = False) -> int:
     raw = roll + tactical_threat_bonus(tactics)[tier]
-    damage = max(1, (raw * TACTICAL_INTENTS[intent][1] + 99) // 100 - ship.shield_tier * 3)
+    strength = TACTICAL_INTENTS[intent][1] * (READ_JUMP_PERCENT if jumped else 100)
+    damage = max(1, (raw * strength + 9999) // 10000 - ship.shield_tier * 3)
     damage += cover
     return (damage + 3) // 4 if braced else damage
 
 
-def tactical_retaliation(world: World, pirate: Pirate, tactics: dict, *, braced: bool = False) -> tuple[int, list[str]]:
-    intent = tactical_intent(tactics)
+def _tactical_outgoing_damage(ship: Ship, intent: str, roll: int, *, guarded: bool = False,
+                              called: bool = False) -> int:
+    """The pilot's shot for a roll of 9-14: what a round deals and what the
+    combat panel quotes, so the two cannot disagree. A called shot is half as
+    much again, and the contact's cover or harrying does not blunt it."""
+    percent = TACTICAL_INTENTS[intent][0]
+    if called:
+        percent = max(100, percent) * CALLED_SHOT_PERCENT // 100
+    damage = max(1, (roll + ship.weapon_tier * 4 + gunner_bonus(ship)) * percent // 100)
+    return max(1, damage * 55 // 100) if guarded else damage
+
+
+def tactical_retaliation(world: World, pirate: Pirate, tactics: dict, *, braced: bool = False,
+                         act: tuple[str, bool] | None = None) -> tuple[int, list[str]]:
+    """The contact's move against the pilot. `act` is the move a round has
+    already drawn for it (the pilot's own shot depends on it too); without one
+    the contact acts here, as when an escape fails."""
+    intent, jumped = act if act is not None else _tactical_act(world, pirate, tactics)
     damage = _tactical_incoming_damage(world.save.ship, pirate.tier, intent, world.event_rng.randint(4, 9), tactics,
-                                       braced=braced, cover=squadron_cover(world))
+                                       braced=braced, cover=squadron_cover(world), jumped=jumped)
     world.save.ship.hull_hp = max(0, world.save.ship.hull_hp - damage)
-    tactics["step"] = (tactics["step"] + 1) % 3
+    if jumped:
+        return damage, [f"The {pirate.name} jumps its pattern to {intent} and hits you for {damage} damage."]
     return damage, [f"The {pirate.name} uses {intent} and hits you for {damage} damage."]
 
 
+def tactical_mend(world: World, pirate: Pirate, tactics: dict) -> tuple[int, int, list[str]]:
+    """The engineer's station: a quarter of the hull back for the turn's shot.
+    The contact still makes its move, and nothing is guarding against it."""
+    if "M" not in crew_stations(world, pirate, tactics):
+        raise ValueError("No patch to call on.")
+    if pirate.hp <= 0 or world.save.ship.hull_hp <= 0:
+        raise ValueError("This exchange is already over.")
+    ship = world.save.ship
+    gain = mend_amount(ship)
+    ship.hull_hp += gain
+    tactics["spent"] += "M"
+    world.hop_events.add("mend")
+    received, retaliation = tactical_retaliation(world, pirate, tactics)
+    return gain, received, [f"{crew_name(world, 'engineer')} patches the hull under fire: +{gain} hull."] + retaliation
+
+
 def tactical_round(world: World, pirate: Pirate, tactics: dict, action: str) -> tuple[int, int, list[str]]:
-    if action not in ("F", "G") or (action == "G" and not tactics["brace_ready"]):
+    if action == "C" and "C" not in crew_stations(world, pirate, tactics):
+        raise ValueError("No called shot to call on.")
+    if action == "N" and "N" not in crew_stations(world, pirate, tactics):
+        raise ValueError("No slip to call on.")
+    if action not in ("F", "G", "C", "N") or (action == "G" and not tactics["brace_ready"]):
         raise ValueError("Fire to recharge Guard before using it again.")
     if pirate.hp <= 0 or world.save.ship.hull_hp <= 0:
         raise ValueError("This exchange is already over.")
     ship = world.save.ship
-    intent = tactical_intent(tactics)
-    raw = world.event_rng.randint(9, 14) + ship.weapon_tier * 4 + gunner_bonus(ship)
-    damage = max(1, raw * TACTICAL_INTENTS[intent][0] // 100)
-    if action == "G": damage = max(1, damage * 55 // 100)
+    # The pilot's roll first, as always; then the move the contact makes this
+    # turn, which the shot is weighed against (cover blunts it, recovery opens
+    # the contact up) whether or not the contact lives to make it.
+    roll = world.event_rng.randint(9, 14)
+    act = _tactical_act(world, pirate, tactics)
+    damage = _tactical_outgoing_damage(ship, act[0], roll, guarded=action == "G", called=action == "C")
     pirate.hp = max(0, pirate.hp - damage)
-    tactics["brace_ready"] = action == "F"
-    lines = [f"You hit the {pirate.name} for {damage} damage." + (" Guarding; fire to recharge." if action == "G" else "")]
-    if pirate.hp > 0:
-        received, retaliation = tactical_retaliation(world, pirate, tactics, braced=action == "G")
+    tactics["brace_ready"] = action in ("F", "C", "N")
+    if action == "C":
+        tactics["spent"] += "C"
+        world.hop_events.add("called")
+        lines = [f"{crew_name(world, 'gunner')} calls the shot: you hit the {pirate.name} for {damage} damage."]
+    elif action == "N":
+        tactics["spent"] += "N"
+        world.hop_events.add("slip")
+        lines = [f"You hit the {pirate.name} for {damage} damage."]
+    else:
+        lines = [f"You hit the {pirate.name} for {damage} damage." + (" Guarding; fire to recharge." if action == "G" else "")]
+    if pirate.hp > 0 and action == "N":
+        # The contact makes its move and the ship is not where it was. Its
+        # roll is drawn as always, so a slipped fight stays on its sequence.
+        full = _tactical_incoming_damage(ship, pirate.tier, act[0], world.event_rng.randint(4, 9), tactics,
+                                         cover=squadron_cover(world), jumped=act[1])
+        received = full * SLIP_TAKEN_PERCENT // 100
+        ship.hull_hp = max(0, ship.hull_hp - received)
+        move = f"The {pirate.name} {'jumps its pattern to' if act[1] else 'uses'} {act[0]}"
+        lines.append(f"{move} and hits nothing: {crew_name(world, 'navigator')} had already moved the ship." if not received
+                     else f"{move} and only grazes you for {received}: {crew_name(world, 'navigator')} had already moved the ship.")
+    elif pirate.hp > 0:
+        received, retaliation = tactical_retaliation(world, pirate, tactics, braced=action == "G", act=act)
         lines += retaliation
     else:
         received = 0
-        tactics["step"] = (tactics["step"] + 1) % 3
         lines.append(f"The {pirate.name} is destroyed!")
     return damage, received, lines
 
@@ -4005,6 +5691,52 @@ FACTION_STORIES = {
 }
 
 
+# Epilogues (review). A faction's case ended on its closing line and was never
+# heard of again: the choice a pilot made between two people's needs had a
+# sentence of consequence and then nothing. Twelve days after a case closes,
+# word of what came of it reaches the pilot at whatever dock they are at, once,
+# and stays on the case's page. Each ending has its own, and none of them says
+# the pilot chose wrongly: each says what that choice cost and bought.
+EPILOGUE_DAYS = 12
+FACTION_EPILOGUES = {
+    FACTION_CONCORD: {
+        "who": "Edda Ro",
+        "hardline": "The official took a plea and named two more. The ledger stays sealed until the trials end. Far "
+                    "Lantern's clinic got its medicine in the end, eleven weeks late, from a carrier nobody will name.",
+        "aid": "Dr. Parn's clinic has not run short since. The inquiry is slower without the ledger sealed, and the "
+               "official still has a desk. Edda says she can live with slow. She has asked the carriers to keep flying.",
+    },
+    FACTION_BLACKWAKE: {
+        "who": "Rook Talan",
+        "hardline": "The false beacon is scrap and its captain is somebody's deckhand now. Crews on that corridor pay "
+                    "Rook's people instead, and less. Concord has a patrol sitting on the approach, counting hulls.",
+        "aid": "The public beacon has been knocked out twice and rebuilt twice, the second time by crews who never met "
+               "Oren. Nobody collects on that corridor now. Rook calls it bad business and has not touched it.",
+    },
+}
+
+
+def faction_epilogue(faction: str, choice: str) -> str:
+    """`Word from Edda Ro: ...`: what came of a case that ended this way."""
+    told = FACTION_EPILOGUES[faction]
+    return f"Word from {told['who']}: {told[choice]}"
+
+
+def faction_epilogues_due(world: World) -> list[str]:
+    """The epilogues that reach the pilot at this docking: each case closed at
+    least `EPILOGUE_DAYS` ago whose word has not come yet. Each comes once."""
+    lines = []
+    for faction in FACTIONS:
+        story = world.save.faction_stories.get(faction)
+        if (story is None or story["stage"] != "complete" or story.get("epilogue")
+                or world.save.turn < story.get("day", 0) + EPILOGUE_DAYS):
+            continue
+        story["epilogue"] = True
+        lines.append(faction_epilogue(faction, story["choice"]))
+        world.save.pilot.note(f"Word came of {FACTION_STORIES[faction]['title']}.")
+    return lines
+
+
 def faction_story_haven(world: World) -> int | None:
     candidates = sorted(system.id for system in world.galaxy if system.economy == "Haven")
     return random.Random(f"faction-stories-v1:{world.save.seed}").choice(candidates) if candidates else None
@@ -4073,6 +5805,7 @@ def faction_story_action(world: World, faction: str, action: str) -> str:
         for group, amount in ending["standing"].items(): adjust_reputation(world, group, amount)
         world.save.pilot.missions_completed += 1
         story["stage"] = "complete"
+        story["day"] = world.save.turn  # when it closed: word of what came of it follows
         result = f"Case complete: {info['title']}. +{ending['reward']:,}cr; {terms}."
         world.save.pilot.highlight(f"{info['title']}: {ending['label']}.")
     else: raise ValueError("That action is unavailable at this case stage; completed cases cannot pay again.")
@@ -4121,7 +5854,10 @@ def faction_story_lines(world: World, faction: str) -> list[str]:
     stage = story["stage"] if story is not None else None
     lines = [f"{p.ink}{BOLD}{info['title']}{RESET} {p.deep}{glyph('dot')}{RESET} {p.slate}{FACTION_LABEL[faction]}{RESET}"]
     if stage == "complete":
-        return lines + [info[story["choice"]]["closing"], "Case complete. Reward and recognition cannot be claimed again."]
+        lines += [info[story["choice"]]["closing"], "Case complete. Reward and recognition cannot be claimed again."]
+        if story.get("epilogue"):
+            lines += [section("SINCE THEN"), faction_epilogue(faction, story["choice"])]
+        return lines
     lines.append(info["intro"] if stage in (None, "accepted") else info["evidence"])
     target = world.by_id[faction_story_target(world, faction)]
     stages = {None: "open", "accepted": "accepted; evidence not yet found", "evidence": "evidence in hand; choose an ending",
@@ -4197,9 +5933,11 @@ def faction_standing_route(faction: str) -> str:
     rather than left for the player to infer from the numbers (issue #407)."""
     if faction == FACTION_CONCORD:
         return (f"Earning standing: +{CONCORD_STANDING_PER_CONTRACT} for every delivery, survey or escort contract "
-                "completed, and +2 for destroying a raider.")
+                f"completed, +2 for destroying a raider, and +{FACTION_CONTRACT_STANDING} for a warrant the Navy "
+                "posts for its own, once you hold its commission.")
     return (f"Earning standing: +1 for every new {CONTRABAND_STANDING_STEP}cr of net contraband trading gain; "
-            "purchases count against the gain.")
+            f"purchases count against the gain. Once you are made, +{FACTION_CONTRACT_STANDING} for each run the "
+            "Cartel posts at a Haven.")
 
 
 def faction_contact_lines(world: World, faction: str) -> list[str]:
@@ -4264,9 +6002,22 @@ def mission_reward_for(save: SaveData, kind: str, base_reward: int) -> int:
     The Concord commission is evaluated at payout, so the figure a contract
     quotes, the figure it pays and the figure retirement records as forfeited
     are the same number (issue #403 review)."""
+    reward = base_reward
     if kind in ("bounty", "escort") and perk_active(save, FACTION_CONCORD):
-        return round(base_reward * (1 + CONCORD_COMMISSION_BOUNTY_BONUS))
-    return base_reward
+        reward = round(reward * (1 + CONCORD_COMMISSION_BOUNTY_BONUS))
+    # A rank's premium is on top of the commission's, on every kind of contract.
+    return reward * (100 + RANK_CONTRACT_BONUS[career_rank_index(save.pilot)]) // 100
+
+
+def rank_perk_line(title: str) -> str:
+    """What a rank just reached brings, as the deck says it; "" for the first."""
+    index = next((number for number, (_, name) in enumerate(RANKS) if name == title), 0)
+    return f"{title} brings {RANK_PERKS[index]}." if RANK_PERKS[index] else ""
+
+
+def contract_slots(save: SaveData) -> int:
+    """Contracts a pilot may hold at once: three, and one more at each of two ranks."""
+    return RANK_CONTRACT_SLOTS[career_rank_index(save.pilot)]
 
 
 def bounty_reward_for(world: World, base_reward: int) -> int:
@@ -4277,13 +6028,59 @@ def bounty_reward_for(world: World, base_reward: int) -> int:
 SALVAGE_FEE_BASE = 200
 
 
+# The hard charter (review). The game is forgiving by design: a lost ship is a
+# fee and a tow, a broke pilot has the docks, and a raider is the system's
+# danger give or take a tier. That is right for a caller's first career and it
+# leaves a regular with nothing to prove. A career can now be launched on a
+# hard charter instead: raiders are a tier stronger wherever they are met,
+# Freeport's foreman has no shifts, and the tug charges double. It pays
+# nothing extra. What it earns is a table of its own in the Hall of Fame and
+# three achievements. It is chosen when the career is launched -- `H` at the
+# launch question, or on the Career Finale page for the career after this one
+# -- and cannot be changed afterwards. A stranded pilot is still rescued: the
+# charter is harder, not a way to lose a career.
+CHARTERS = ("standard", "hard")
+HARD_RAIDER_TIERS = 1     # added to every raider's tier, up to the top one
+HARD_TUG_FACTOR = 2       # what the salvage fee is multiplied by
+HARD_TERMS = (
+    "Raiders are a tier stronger, wherever you meet them.",
+    "Freeport's foreman has no shifts for you.",
+    "The salvage tug charges double.",
+    "No extra pay: its own Hall of Fame table and achievements.",
+    "It cannot be changed once the career is launched.",
+)
+
+
+def is_hard(save: "SaveData") -> bool:
+    """Whether this career is flown on the hard charter."""
+    return save.charter == "hard"
+
+
+def harder_tier(world: "World", tier: int) -> int:
+    """A raider's rolled tier as this pilot meets it: a tier up on the hard charter, to the top one."""
+    return min(4, tier + HARD_RAIDER_TIERS) if is_hard(world.save) else tier
+
+
+def raider_tier_span(world: "World", danger: int, system: "GalaxySystem | None" = None) -> tuple[int, int]:
+    """The weakest and the strongest raider a system of this danger sends this
+    pilot; `system` says which system, for the sector that sends stronger ones."""
+    more = sector_raider_tiers(system)
+    worst = ELITE_TIER if danger >= ELITE_DANGER else min(4, harder_tier(world, max(0, min(4, danger + 1))) + more)
+    return min(4, harder_tier(world, max(0, min(4, danger - 1))) + more), worst
+
+
+def tug_fee(world: "World") -> int:
+    """What the salvage tug charges this pilot for this ship."""
+    return salvage_fee(world.save.ship) * (HARD_TUG_FACTOR if is_hard(world.save) else 1)
+
+
 def salvage_fee(ship: Ship) -> int:
     """Always dearer than repairing before the fight: a full repair from zero
     costs four credits per hull point, so the fee is that plus a fixed base."""
     return SALVAGE_FEE_BASE + hull_hp_max(ship) * 4
 
 
-def salvage_hull(ship: Ship, paid: int, hull_before: int | None = None) -> int:
+def salvage_hull(ship: Ship, paid: int, hull_before: int | None = None, fee: int | None = None) -> int:
     """Hull after a tow: full only when the fee is paid in full; otherwise the
     flyable quarter of maximum plus the share of the rest that the paid fraction
     of the fee buys, which stays below maximum until the whole fee is paid
@@ -4295,7 +6092,7 @@ def salvage_hull(ship: Ship, paid: int, hull_before: int | None = None) -> int:
     the paid share still buys less hull than the same credits buy at the yard
     (issue #402 review round 3)."""
     maximum = hull_hp_max(ship)
-    fee = salvage_fee(ship)
+    fee = salvage_fee(ship) if fee is None else fee  # `tug_fee`, where a charter doubles it
     if paid >= fee:
         return maximum
     floor = max(1, maximum // 4)
@@ -4324,15 +6121,16 @@ def destroy_ship(world: World, *, patrol: bool = False, hull_before: int | None 
     the fight, so seeking destruction is never a free repair."""
     ship = world.save.ship
     lost_cargo = sum(world.save.cargo.values())
+    world.wire("lost", f"lost {a_or_an(ship.hull_class)} to {'a Concord patrol' if patrol else 'raiders'}")
     for commodity, quantity in list(world.save.cargo.items()):
         _dispose_cargo(world, commodity, quantity)
-    fee = salvage_fee(ship)
+    fee = tug_fee(world)
     fine = notoriety_fine_cost(world.save.pilot.notoriety) if patrol else 0
     due = fee + fine
     penalty = min(world.save.pilot.credits, due)
     world.save.pilot.credits -= penalty
     towards_fee = min(penalty, fee)
-    ship.hull_hp = salvage_hull(ship, towards_fee, hull_before)
+    ship.hull_hp = salvage_hull(ship, towards_fee, hull_before, fee)
     world.save.current_system = 0
     cleared = patrol and penalty >= due
     if cleared:
@@ -4346,11 +6144,17 @@ def destroy_ship(world: World, *, patrol: bool = False, hull_before: int | None 
             f"a {penalty}cr salvage fee charged. You wake up at Freeport Anchorage"
             + (f" with hull {ship.hull_hp}/{hull_hp_max(ship)}: the tug patched what {towards_fee}cr covers." if towards_fee < fee else ".")
             + ("" if not patrol else " Notoriety cleared." if cleared
-               else f" The {fine}cr fine went unpaid, so your notoriety stands."))
+               else f" The {fine}cr fine went unpaid, so your notoriety stands.")
+            + (" Freeport's docks have work for a pilot with nothing: [F] on the deck."
+               if world.save.pilot.credits < DOCK_WORK_BELOW and not is_hard(world.save) else ""))
 
 
 def customs_check_chance(system: GalaxySystem) -> float:
-    return max(0.0, 0.15 + (5 - system.danger) * 0.03)
+    """How likely contraband is inspected on arrival: likelier in safer space,
+    never in the Fringe, and twice as likely in the Verge."""
+    chance = max(0.0, 0.15 + (5 - system.danger) * 0.03)
+    sector = sector_for(system)
+    return 0.0 if sector == "Outer Fringe" else min(0.95, chance * VERGE_CUSTOMS) if sector == "Coreward Verge" else chance
 
 
 def customs_risk_for(world: World, system: GalaxySystem) -> float:
@@ -4430,6 +6234,93 @@ def rescue_stranded_pilot(world: World) -> str:
         msg = "The dockmaster spots your empty tank and tops you off enough to get moving again, no charge."
     world.save.pilot.note(msg)
     return msg
+
+
+# Dock work (review). Losing a ship was never a dead end, and for about one career
+# in a hundred it was the next thing to it: the tug takes the fee out of whatever is
+# on hand, so a pilot wakes at Freeport with nothing, a quarter of a hull and an
+# empty hold. Trading wants capital and a delivery wants its goods bought; what
+# is left is to fly a quarter-hull out for a survey or a bounty, lose it again,
+# and wake at Freeport with nothing. Flown through the simulator, seven careers
+# in eight hundred spent most of their hundred days in that loop.
+#
+# Freeport's foreman now has a shift for any pilot with less than the price of
+# a Shuttle's hold to their name. It costs a day -- contracts run down, prices
+# move -- and gives three things: a day's pay, a hull patched to half by the
+# yard hands, and what the dockers were saying, which is a rumour whenever there
+# is one to tell. Three shifts are a hold of cargo and a ship that can take a
+# hit, and a tip on where to carry it. It is a floor and not a wage: a day's
+# trading in a Shuttle pays several times as much, so nobody who can fly does
+# this instead, and it closes the moment a pilot has the credits to trade.
+DOCK_WORK_BELOW = 600   # credits under which the foreman has a shift
+DOCK_WORK_PAY = 200
+DOCK_WORK_HULL = 2      # the yard hands patch to one part in this many of a full hull
+DOCK_WORK_STORIES = (
+    "A day shifting ore crates for a foreman who never learns your name.",
+    "A day on the cranes. The dockers share their lunch and their opinion of raiders.",
+    "A day scraping a freighter's intakes. You find out why nobody else took the job.",
+    "A day checking manifests against holds. Two do not match, and you are told to stop counting.",
+    "A day hauling coolant line with a crew who all flew once, and tell you how they stopped.",
+    "A day in the bonded store, moving the same forty drums from one wall to the other.",
+    "A day running parts from the yard to the outer berths, which are a long way from the yard.",
+    "A day patching another pilot's hull. You look at your own differently afterwards.",
+)
+
+
+def dock_work_open(world: World) -> bool:
+    """Whether Freeport's foreman has a shift for this pilot today."""
+    save = world.save
+    # A shift is a day, and a day is a jump's worth of the allowance.
+    return (save.current_system == 0 and save.pending_travel is None and save.pilot.credits < DOCK_WORK_BELOW
+            and flight_left(world) != 0 and not is_hard(save))
+
+
+def dock_work_hull(ship: Ship) -> int:
+    """The hull the yard hands patch a working pilot's ship up to."""
+    return hull_hp_max(ship) // DOCK_WORK_HULL
+
+
+def work_dock_shift(world: World) -> list[str]:
+    """A day on Freeport's docks: the day passes as a day in port does, and the
+    pilot ends it paid, patched and told what the docks were saying."""
+    if not dock_work_open(world):
+        raise ValueError("The foreman has no shift for you today.")
+    save, ship = world.save, world.save.ship
+    save.turn += 1
+    spend_jump(world)
+    lines = expire_missions(world)
+    tick_price_reversion(world)
+    world.event_rng.random()  # the draw an economy event's chance took each day, kept: a quiet day's luck is what it was
+    save.pilot.credits += DOCK_WORK_PAY
+    patched = ship.hull_hp < dock_work_hull(ship)
+    ship.hull_hp = max(ship.hull_hp, dock_work_hull(ship))
+    bump_accolade(save, "shifts")
+    story = DOCK_WORK_STORIES[zlib.crc32(f"dock:{save.seed}:{save.turn}".encode("utf-8")) % len(DOCK_WORK_STORIES)]
+    lines.insert(0, f"{story} +{DOCK_WORK_PAY}cr"
+                 + (f"; the yard patched your hull to {ship.hull_hp}/{hull_hp_max(ship)}." if patched else "."))
+    rumour = dock_rumour(world, sure=True)
+    if rumour:
+        lines.append(rumour)
+    save.pilot.note(f"Worked a shift on Freeport's docks (+{DOCK_WORK_PAY}cr).")
+    world.advance_station_state()
+    return lines
+
+
+def dock_work_lines(world: World) -> list[str]:
+    ship = world.save.ship
+    half = dock_work_hull(ship)
+    return [
+        f"Freeport does not let a pilot starve. The foreman has a shift for anyone with less than {DOCK_WORK_BELOW}cr "
+        "to their name: a day on the docks, paid when it ends.",
+        section("A SHIFT"),
+        f"Pay: {DOCK_WORK_PAY}cr",
+        (f"Hull: the yard hands patch it to {half}/{hull_hp_max(ship)} while you work" if ship.hull_hp < half
+         else f"Hull: {ship.hull_hp}/{hull_hp_max(ship)}. The yard hands patch to half and no further"),
+        "Cost: one day. Contracts run down and prices move; no crew wages.",
+        "Talk: a shift ends with what the dockers said of the markets nearby.",
+        f"The foreman stops asking at {DOCK_WORK_BELOW}cr. That is a hold of cargo, and a pilot with one has better "
+        "things to do.",
+    ]
 
 
 def pay_crew_wages(world: World) -> list[str]:
@@ -4570,6 +6461,7 @@ def career_path_lines(save: SaveData, *, notes: bool = True) -> list[str]:
 
 def career_finale_blocker(save: SaveData, finale: str) -> str | None:
     if finale not in CAREER_FINALES: return "Choose a listed career conclusion."
+    if save.regatta: return "A Regatta career ends with its month; it does not retire."
     if save.pending_travel is not None: return "Finish the current journey first."
     if len(save.retired_careers) >= MAX_RETIRED_CAREERS:
         return f"Career archive full ({MAX_RETIRED_CAREERS} dossiers). Retirement is unavailable; this career can continue."
@@ -4578,7 +6470,79 @@ def career_finale_blocker(save: SaveData, finale: str) -> str | None:
     return None if ready else "Requires " + CAREER_FINALES[finale]["requirement"] + "."
 
 
-def finish_career(save: SaveData, finale: str) -> SaveData:
+# Legacy (review). Retiring began a new career that owed the old one a few
+# hundred credits and a module tier: everything a pilot had built was a line
+# in a dossier. A retiring pilot now passes one thing on, chosen on the finale
+# page, and the next career begins with it:
+#
+#   a stake    the first step of a stake at Freeport, where every career begins;
+#   a veteran  one specialist aboard signs on again, at the level they reached;
+#   a name     the faction that thought best of the pilot remembers: half that
+#              standing, up to 40. It opens no membership by itself.
+#
+# One thing, not all three, and none of it is credits: the new career still
+# starts in a Shuttle with a rookie's purse. What a career is worth is still
+# earned in it. The dossier records what was passed on (`legacy`).
+LEGACY_WORDS = {"stake": "a stake", "veteran": "a veteran", "name": "a name"}
+LEGACY_NAME_SHARE = 2      # the standing carried is the old standing over this
+LEGACY_NAME_MOST = 40
+LEGACY_NAME_LEAST = 20     # a faction that hardly knew the pilot has nothing to remember
+
+
+def legacy_options(save: SaveData) -> list[str]:
+    """What this career could pass on, as ids: `none`, `stake`, `veteran:<role>`
+    for each specialist aboard, `name:<faction>` for the faction that thinks
+    best of the pilot, if it thinks well enough."""
+    options = ["none", "stake"]
+    options += [f"veteran:{role}" for role in CREW_ROLES if getattr(save.ship, f"has_{role}")]
+    faction = max(FACTIONS, key=lambda name: save.pilot.reputation.get(name, 0))
+    if save.pilot.reputation.get(faction, 0) >= LEGACY_NAME_LEAST:
+        options.append(f"name:{faction}")
+    return options
+
+
+def legacy_standing(save: SaveData, faction: str) -> int:
+    """The standing a name carries into the next career."""
+    return min(LEGACY_NAME_MOST, max(0, save.pilot.reputation.get(faction, 0)) // LEGACY_NAME_SHARE)
+
+
+def legacy_text(save: SaveData, legacy: str) -> str:
+    """What a legacy is, said to the pilot choosing it."""
+    kind, _, detail = legacy.partition(":")
+    if kind == "stake":
+        return f"a stake: step one at {HOME_STATION_NAME}"
+    if kind == "veteran":
+        identity = save.ship.crew_records.get(detail, {}).get(
+            "identity", random.Random(f"crew-v1:{save.seed}:{detail}").randrange(len(CREW_CANDIDATES[detail])))
+        level = CREW_SERVICE_LEVELS[crew_level(save.ship, detail)][1]
+        return f"a veteran: {CREW_CANDIDATES[detail][identity][0]}, {CREW_ROLES[detail]['label'].lower()}, {level}"
+    if kind == "name":
+        return f"a name: +{legacy_standing(save, detail)} standing with the {FACTION_LABEL[detail]}"
+    return "nothing"
+
+
+def apply_legacy(old: SaveData, fresh: SaveData, legacy: str) -> str | None:
+    """Give the new career what the old one passed on; returns the line its log
+    opens with, or None for nothing."""
+    kind, _, detail = legacy.partition(":")
+    if kind == "stake":
+        fresh.flags["stake_0_1"] = True
+        return f"Passed on from your last career: a stake at {HOME_STATION_NAME}."
+    if kind == "veteran":
+        record = old.ship.crew_records.get(detail, {})
+        identity = record.get("identity", random.Random(f"crew-v1:{old.seed}:{detail}").randrange(len(CREW_CANDIDATES[detail])))
+        setattr(fresh.ship, f"has_{detail}", True)
+        # Who they are and how long they have served; an errand from the old galaxy stays there.
+        fresh.ship.crew_records[detail] = {"version": 1, "identity": identity, "paid_jumps": record.get("paid_jumps", 0)}
+        return f"Passed on from your last career: {CREW_CANDIDATES[detail][identity][0]} signs on again."
+    if kind == "name":
+        fresh.pilot.reputation[detail] = legacy_standing(old, detail)
+        return (f"Passed on from your last career: the {FACTION_LABEL[detail]} remembers your name, "
+                f"+{fresh.pilot.reputation[detail]} standing.")
+    return None
+
+
+def finish_career(save: SaveData, finale: str, charter: str = "standard", legacy: str = "none") -> SaveData:
     """Validate the deliberate ending; archive and reset share one saved payload.
 
     Contracts still active at retirement end unpaid, so the dossier counts them
@@ -4595,11 +6559,21 @@ def finish_career(save: SaveData, finale: str) -> SaveData:
                "failed":save.pilot.missions_failed + len(abandoned), "expired":save.pilot.missions_expired,
                "charted":len(save.discovered), "market_margin":career_accomplishments(save)["trader"],
                "highlights":list(save.pilot.highlights)}
+    if is_hard(save):
+        dossier["charter"] = "hard"
+    if legacy not in legacy_options(save):
+        legacy = "none"  # what cannot be passed on is not: a specialist who has since left, say
+    if legacy != "none":
+        dossier["legacy"] = legacy
     fresh = retire_pilot(save)
+    fresh.charter = charter if charter in CHARTERS else "standard"  # the next career's, chosen on the finale page
+    passed = apply_legacy(save, fresh, legacy)
     fresh.retired_careers = [dict(item, highlights=list(item["highlights"])) for item in save.retired_careers] + [dossier]
     info = CAREER_FINALES[finale]
     if info["tier"] is not None: setattr(fresh.ship, info["tier"] + "_tier", 1)
     fresh.pilot.log = [f"Retired as {info['label']} (retirement #{fresh.pilot.retirements}); a new career begins."]
+    if passed is not None:
+        fresh.pilot.note(passed)
     for entry in abandoned:
         fresh.pilot.note(entry)
     fresh.pilot.highlights = [info["closing"]]
@@ -4613,14 +6587,16 @@ def career_dossier_lines(save: SaveData) -> list[str]:
     for item in reversed(save.retired_careers):
         info = CAREER_FINALES[item["finale"]]
         lines += [f"Career #{item['number']}: {info['label']}. {show_date(item['started']) or 'Unknown start'} to {show_date(item['ended'])}.",
-                  f"Seed {item['seed']}; {item['days']} days; {RANKS[item['rank']][1]}; {item['ship']}.",
+                  f"Seed {item['seed']}; {item['days']} days; {RANKS[item['rank']][1]}; {item['ship']}"
+                  + ("; hard charter." if item.get("charter") == "hard" else ".")
+                  + (f" Passed on: {LEGACY_WORDS[item['legacy'].partition(':')[0]]}." if "legacy" in item else ""),
                   f"Final credits {item['credits']:,}cr; market margin {item['market_margin']:+,}cr; {item['charted']}/{GALAXY_SYSTEM_COUNT} charted; {item['kills']} victories; "
                   f"{item['missions']} missions completed" + (f", {item['failed']} failed, {item['expired']} expired." if "failed" in item else "."), info["closing"]]
         lines.extend("* " + entry for entry in item["highlights"])
     return lines
 
 
-def career_finale_lines(save: SaveData, selected: str) -> list[str]:
+def career_finale_lines(save: SaveData, selected: str, charter: str = "standard", legacy: str = "none") -> list[str]:
     p = pal()
     lines = [f"{p.plasma}{BOLD}{_mission_plain(save.pilot.handle)}{RESET}  "
              f"{p.slate}{career_rank(save.pilot)}{RESET}  {p.gold}{glyph('credits')} {save.pilot.credits:,}cr{RESET}  "
@@ -4647,10 +6623,15 @@ def career_finale_lines(save: SaveData, selected: str) -> list[str]:
     credits = STARTING_CREDITS + (save.pilot.retirements+1)*RETIREMENT_STARTING_CREDITS_BONUS
     gear = f"{info['tier'].title()} tier 1" if info["tier"] else "ordinary starting modules"
     lines += ["Selected ending: " + info["closing"],
+              # One row, whatever is chosen: the page is two pages at 80x24 and should stay two.
+              f"You pass on {p.ink}{BOLD}{legacy_text(save, legacy)}{RESET}. {key_label('L', 'change')}.",
+              (f"Next career's charter: {p.ink}{BOLD}{charter}{RESET}. {key_label('H', 'changes it')}."
+               + (" Hard: raiders a tier stronger, no dock work, a doubled tug fee; its own Hall of Fame table."
+                  if charter == "hard" else "")),
               f"New Game+: a fresh galaxy, Shuttle with {gear}, full starting hull/fuel and {credits:,}cr including the accumulated retirement bonus.",
               "Current cargo, contracts, faction/crew/story progress and career rank reset. Display style, lifetime score, retirement count and dossiers remain."
               + (f" {len(save.active_missions)} active contract(s) count as abandoned in the dossier." if save.active_missions else ""),
-              f"Archive space: {len(save.retired_careers)}/{MAX_RETIRED_CAREERS}. The full current dossier and new career save together before acknowledgement.",
+              f"Archive space: {len(save.retired_careers)}/{MAX_RETIRED_CAREERS}; the dossier and the new career save together.",
               "[S] Retire opens the final confirmation. [B] Back retains this career."]
     return lines
 
@@ -4686,10 +6667,11 @@ def check_rank_up(world: World) -> str | None:
 ACCOLADE_VERSION = 1
 # What only an accolade needs counted. Each is bumped beside the effect it
 # counts and committed with it, so a resumed hop cannot count it twice.
-ACCOLADE_COUNTERS = ("squadrons", "flawless", "giant_slayer", "close_calls", "escapes", "raider_bribes",
+ACCOLADE_COUNTERS = ("squadrons", "flawless", "giant_slayer", "close_calls", "escapes", "raider_bribes", "scores",
                      "patrol_kills", "wrong_bounties", "deliveries", "surveys", "bounties", "escorts",
-                     "distress", "derelicts", "ships_lost", "tows", "busts", "customs_bribes")
-ACCOLADE_GROUPS = ("Travel", "Exploration", "Combat", "Contracts", "Encounters", "Trading", "Wealth",
+                     "distress", "derelicts", "ships_lost", "tows", "shifts", "busts", "customs_bribes",
+                     "dispatches", "dispatch_best", "chains", "sector_tales", "spared", "favours", "elites")
+ACCOLADE_GROUPS = ("Travel", "Exploration", "Combat", "Contracts", "Dispatch", "Encounters", "Trading", "Wealth",
                    "Ranks", "Factions", "Ship", "Legacy", "Misfortune")
 # The id pattern a newer build's accolade may use; this build keeps those it
 # does not know rather than discarding what it cannot read.
@@ -4722,7 +6704,15 @@ ACCOLADES: tuple[Accolade, ...] = tuple([
     *_ladder("chart", "Exploration", "charted", ((10, "Cartographer", "Chart {n} systems in one career."),
                                                   (24, "Pathfinder", "Chart half the galaxy, {n} systems, in one career."),
                                                   (48, "Atlas Complete", "Chart all {n} systems in one career.")), ""),
+    *_ladder("harbor", "Exploration", "docked", ((12, "Port of Call", "Dock at {n} systems in one career."),
+                                                 (36, "Every Tide", "Dock at {n} systems in one career.")), ""),
     Accolade("landmark", "Exploration", "Into the Silence", "Investigate a landmark.", "landmark", tier=2),
+    Accolade("far_site", "Exploration", "Where the Record Led", "Follow a landmark's record to the second site.",
+             "far_site", tier=3),
+    Accolade("last_site", "Exploration", "Light Kept", "Follow the records to the last site.", "last_site", tier=3),
+    Accolade("tale", "Exploration", "Local Knowledge", "Hear the whole of a sector's story.", "sector_tales", tier=1),
+    Accolade("tales_all", "Exploration", "What the Ledgers Leave Out", "Hear the whole story of all six sectors.",
+             "sector_tales", len(SECTOR_NAMES), tier=3),
     *_ladder("kills", "Combat", "kills", ((1, "First Blood", "Win your first fight."),
                                           (10, "Raider Bane", "Win {n} fights."),
                                           (50, "Warden of the Lanes", "Win {n} fights."),
@@ -4730,6 +6720,13 @@ ACCOLADES: tuple[Accolade, ...] = tuple([
     Accolade("squadron", "Combat", "Two for One", "Destroy both ships of a raider squadron.", "squadrons", tier=2),
     Accolade("flawless", "Combat", "Untouched", "Win a fight without taking hull damage.", "flawless", tier=2),
     Accolade("giant_slayer", "Combat", "Giant Slayer", "Destroy a raider that outclassed your ship.", "giant_slayer"),
+    Accolade("elite_1", "Combat", "Ace Down", "Beat an elite raider.", "elites", tier=2),
+    Accolade("elite_5", "Combat", "Ace of Aces", "Beat 5 elite raiders.", "elites", 5),
+    Accolade("score", "Combat", "Unfinished Business", "Destroy a raider that got the better of you before.", "scores",
+             tier=2),
+    Accolade("mercy", "Combat", "Quarter Given", "Let a beaten raider limp home.", "spared", tier=1),
+    Accolade("favour", "Encounters", "A Debt Repaid", "Have raiders waved off by a ship you once spared.", "favours",
+             tier=2),
     Accolade("close_call", "Combat", "Hanging by a Thread", "Win a fight with under 5% of your hull left.", "close_calls"),
     Accolade("escapes_10", "Combat", "Slippery", "Break contact 10 times by evading or dumping cargo.",
              "escapes", 10, tier=2),
@@ -4743,8 +6740,16 @@ ACCOLADES: tuple[Accolade, ...] = tuple([
     Accolade("surveys_10", "Contracts", "Surveyor", "Complete 10 survey contracts.", "surveys", 10, tier=2),
     Accolade("bounties_10", "Contracts", "Bounty Hunter", "Complete 10 bounty contracts.", "bounties", 10, tier=2),
     Accolade("escorts_10", "Contracts", "Shepherd", "Complete 10 escort contracts.", "escorts", 10, tier=2),
+    Accolade("chain", "Contracts", "Chain of Custody", "Carry a contract through all three of its legs.", "chains",
+             tier=2),
     Accolade("wrong_bounty", "Contracts", "Wrong Guy", "Destroy the wrong bounty target.", "wrong_bounties",
              tier=1, hidden=True),
+    *_ladder("dispatch", "Dispatch", "dispatches", ((1, "On the Wire", "Fly a daily dispatch."),
+                                                     (10, "Regular", "Fly {n} daily dispatches."),
+                                                     (50, "Dispatch Rider", "Fly {n} daily dispatches.")), ""),
+    *_ladder("streak", "Dispatch", "dispatch_best", ((3, "Three in a Row", "Fly the daily dispatch {n} days running."),
+                                                     (7, "Full Week", "Fly the daily dispatch {n} days running."),
+                                                     (30, "Clockwork", "Fly the daily dispatch {n} days running.")), ""),
     Accolade("distress_1", "Encounters", "Good Samaritan", "Answer a distress call.", "distress", tier=1),
     Accolade("distress_10", "Encounters", "Guardian Angel", "Answer 10 distress calls.", "distress", 10),
     Accolade("derelicts_1", "Encounters", "Scavenger", "Salvage a derelict hulk.", "derelicts", tier=1),
@@ -4768,6 +6773,9 @@ ACCOLADES: tuple[Accolade, ...] = tuple([
     Accolade("story_concord", "Factions", "For the Concord", "Finish the Concord story.", "story_concord"),
     Accolade("story_blackwake", "Factions", "Family Business", "Finish the Blackwake story.", "story_blackwake"),
     Accolade("archive", "Factions", "Archivist", "Complete Mara Venn's archive assignment.", "archive", tier=2),
+    Accolade("stake_1", "Wealth", "Shareholder", "Buy a stake in a station.", "stake_steps", tier=2),
+    Accolade("stake_lane", "Wealth", "Lane Baron", "Hold every step of stake at three stations.", "stake_steps",
+             len(STAKE_COSTS) * STAKE_MAX_STATIONS),
     Accolade("module_max", "Ship", "Top of the Line", "Upgrade one ship module to its highest tier.", "modules_maxed", tier=2),
     Accolade("modules_all", "Ship", "No Expense Spared", "Upgrade every ship module to its highest tier.",
              "modules_maxed", len(UPGRADES)),
@@ -4780,10 +6788,15 @@ ACCOLADES: tuple[Accolade, ...] = tuple([
     Accolade("retire_5", "Legacy", "Legend Reborn", "Retire 5 careers.", "retirements", 5),
     *[Accolade(f"finale_{key}", "Legacy", info["label"], f"End a career as {info['label']}.", f"finale_{key}")
       for key, info in CAREER_FINALES.items()],
+    Accolade("hard_rank_2", "Legacy", "Hard Bargain", f"Reach {RANKS[2][1]} on a hard charter.", "hard_rank", 2, tier=1),
+    Accolade("hard_rank_4", "Legacy", "Iron Charter", f"Reach {RANKS[-1][1]} on a hard charter.", "hard_rank",
+             len(RANKS) - 1, tier=2),
+    Accolade("hard_retired", "Legacy", "Signed in Iron", "Retire a career flown on a hard charter.", "hard_retired"),
     Accolade("lost_1", "Misfortune", "Scrap Metal", "Lose your ship.", "ships_lost", tier=1, hidden=True),
     Accolade("lost_5", "Misfortune", "Tow Truck Regular", "Lose your ship 5 times.", "ships_lost", 5, tier=2, hidden=True),
     Accolade("towed", "Misfortune", "Running on Fumes", "Get towed home with an empty tank and empty pockets.",
              "tows", tier=1, hidden=True),
+    Accolade("dock_hand", "Misfortune", "Honest Work", "Work a shift on Freeport's docks.", "shifts", tier=1, hidden=True),
     Accolade("busted", "Misfortune", "Busted", "Have your contraband confiscated by customs.", "busts",
              tier=1, hidden=True),
 ])
@@ -4831,7 +6844,10 @@ def accolade_metrics(save: SaveData) -> dict[str, int]:
         rank=max([pilot.highest_rank_seen] + [d["rank"] for d in dossiers]),
         retirements=pilot.retirements,
         contraband=save.contraband_trade_milestones,
+        docked=docked_systems(save),
         landmark=int(bool(save.flags.get("landmark_investigated"))),
+        far_site=int(bool(save.flags.get("landmark2_investigated"))),
+        last_site=int(bool(save.flags.get("landmark3_investigated"))),
         concord=int(pilot.has_concord_commission),
         blackwake=int(pilot.has_blackwake_made),
         story_concord=int(stories.get(FACTION_CONCORD, {}).get("stage") == "complete"),
@@ -4840,8 +6856,12 @@ def accolade_metrics(save: SaveData) -> dict[str, int]:
         modules_maxed=sum(1 for key, upgrade in UPGRADES.items()
                           if getattr(save.ship, key + "_tier") >= upgrade["max_tier"]),
         full_crew=int(save.ship.has_gunner and save.ship.has_engineer and save.ship.has_navigator),
+        stake_steps=sum(stakes(save).values()),
         carrier=int("Carrier" in flown),
         hulls=len(flown & set(HULL_CLASSES)),
+        hard_rank=max([career_rank_index(pilot) if is_hard(save) else 0]
+                      + [d["rank"] for d in dossiers if d.get("charter") == "hard"]),
+        hard_retired=sum(1 for d in dossiers if d.get("charter") == "hard"),
         **{f"finale_{key}": int(key in finales) for key in CAREER_FINALES},
     )
     return metrics
@@ -4899,6 +6919,455 @@ def _validate_accolades(value, retirements: int) -> None:
     if len(set(hulls)) != len(hulls) or any(not isinstance(hull, str) or hull not in HULL_CLASSES
                                             for hull in hulls):
         raise ValueError("invalid accolade hulls")
+
+
+# ---------------------------------------------------------------------------
+# The daily dispatch (review). One order a real day, the same for every
+# pilot on every board, drawn from the date alone: sell this at that kind of
+# station, win a fight, finish a contract, chart a system. It is the one thing
+# two callers with two private galaxies can both be asked, and the first thing
+# in the game that is different tomorrow.
+#
+# A pilot does not accept it. Doing what it asks today, in the ordinary course
+# of play, flies it: the commit that saves the sale or the kill pays the reward
+# and extends the streak, so a resumed session cannot fly it twice.
+#
+# Nothing new is saved for it. The account's dispatch record -- the day last
+# flown, the streak, the best streak, when -- is five integers among the
+# accolade counters, which already ride through retirement and which an older
+# build keeps even where it does not know them. So the save format is the one
+# it was, and a board's score records carry the same five for the Hall.
+#
+# The door reads the calendar only for the date, and only where the executable
+# has bound a clock (`World.dispatch_clock`): a domain-only world has no
+# dispatch, which is what keeps every other test the same on every day of the
+# year. `DOOR_DISPATCH=0` switches it off for a board; `DOOR_DISPATCH=2026-11-22`
+# pins the day, for a gallery whose panels have to compare.
+# ---------------------------------------------------------------------------
+
+DISPATCH_HAUL_UNITS = 12          # fits a starting Shuttle's hold twice over
+DISPATCH_SALE_VALUE = 2000        # a Shuttle's hold of Machinery where it is wanted
+# What an order pays, by rank (review). It paid 600cr and 400cr more a rank,
+# which was a fraction of one jump: a simulated career earns about 1,800cr a
+# jump in its first ten days and about 4,000cr from day twenty on. While a
+# caller could fly any number of jumps in a real day that did not matter. With
+# twelve, an order that takes a jump out of the way has to pay for the jump and
+# then some, or the right play is to ignore it. It now pays about what a jump
+# and a half earns at that rank, and up to half as much again for a streak.
+DISPATCH_REWARD = (1_000, 3_000, 5_000, 6_000, 7_000)
+DISPATCH_STREAK_BONUS, DISPATCH_STREAK_CAP = 0.1, 5
+#: The account's dispatch record among the accolade counters: the last day
+#: flown (a date's ordinal), the streak as of that day, and when (epoch seconds).
+DISPATCH_FIELDS = ("dispatch_day", "dispatch_streak", "dispatch_at")
+#: A week's orders: three hauls of different goods and one of each other kind.
+_DISPATCH_WEEK = ("haul", "haul", "haul", "sale", "kill", "contract", "chart")
+
+
+def _dispatch_hauls() -> list[tuple[str, str]]:
+    """(commodity, economy) for every legal good a lawful economy pays up for."""
+    return sorted((commodity, economy) for economy, goods in ECONOMY_DEMANDS.items() if economy != "Haven"
+                  for commodity in goods if COMMODITIES[commodity]["legal"])
+
+
+@functools.lru_cache(maxsize=8)
+def _dispatch_week(week: int) -> tuple[tuple, ...]:
+    """One week's seven orders, shuffled by the week's number: every kind of
+    order comes round every week, and a week never asks for the same haul
+    twice. Drawn a day at a time, a fortnight came out as seven fights."""
+    rng = random.Random(f"dispatch-week:{week}")
+    hauls = iter(rng.sample(_dispatch_hauls(), _DISPATCH_WEEK.count("haul")))
+    orders = [(kind, *next(hauls)) if kind == "haul" else (kind,) for kind in _DISPATCH_WEEK]
+    rng.shuffle(orders)
+    return tuple(orders)
+
+
+def daily_dispatch(day: int) -> dict:
+    """The order for `day` (a date's ordinal), from the day alone."""
+    week, slot = divmod(day, 7)
+    orders = list(_dispatch_week(week))
+    if orders[0] == _dispatch_week(week - 1)[-1]:
+        # Sunday's order is not Saturday's over again. A week's last order is
+        # never one of the two swapped, so this needs no look further back.
+        orders[0], orders[1] = orders[1], orders[0]
+    kind, *haul = orders[slot]
+    order: dict = {"day": day, "kind": kind}
+    if haul:
+        order["commodity"], order["economy"] = haul
+    return order
+
+
+def dispatch_text(order: dict, *, short: bool = False) -> str:
+    """An order as the sentence a pilot is given; `short` is the deck's row,
+    which leaves "in one sale" to the Dispatch page."""
+    kind = order["kind"]
+    if kind == "haul":
+        economy = order["economy"]
+        article = "an" if economy[0] in "AEIOU" else "a"
+        return (f"Sell {DISPATCH_HAUL_UNITS}+ {COMMODITIES[order['commodity']]['label']} "
+                f"{'' if short else 'in one sale '}at {article} {economy} station")
+    return {"sale": f"Make one sale worth {DISPATCH_SALE_VALUE:,}cr or more", "kill": "Win a fight",
+            "contract": "Complete a contract", "chart": "Chart a new system"}[kind]
+
+
+# The flight allowance (review). A jump was free of everything but fuel, so a
+# career was as long as an evening: a simulated trader has bought everything
+# in the game by day 138, and nothing stopped a caller flying those 138 jumps
+# in one sitting and having no reason to call again. A door game is paced by
+# what it rations, and this one rationed nothing. A caller now has twelve
+# jumps a real day. Unflown jumps carry over, up to two days' worth, so a
+# missed day is not lost and a weekend can be saved for. Everything that is
+# not a jump -- trading, the yard, the board, the ledger, reading -- costs
+# nothing, as before: a caller out of jumps can still plan tomorrow. The day
+# turns at midnight on the node's calendar, like the dispatch's. A SysOp sets
+# the figure with `DOOR_JUMPS` in the door's environment, and 0 is no limit.
+# At twelve a day, the 138 jumps to everything are about eleven and a half
+# days of play.
+FLIGHT_PER_DAY = 12
+FLIGHT_BANK_DAYS = 2
+FLIGHT_MOST = 999            # the largest figure a SysOp may set
+
+
+def flight_setting() -> int:
+    """`DOOR_JUMPS`: the jumps a caller may fly in a real day. 0 (or `off`) is
+    no limit; unset or unreadable is the door's own figure."""
+    value = os.environ.get("DOOR_JUMPS", "").strip().lower()
+    if value in ("0", "off", "no", "false", "unlimited"):
+        return 0
+    try:
+        figure = int(value)
+    except ValueError:
+        return FLIGHT_PER_DAY
+    return figure if 1 <= figure <= FLIGHT_MOST else FLIGHT_PER_DAY
+
+
+def _node_now() -> datetime:
+    return datetime.now(_NODE_ZONE) if _NODE_ZONE is not None else datetime.now()
+
+
+def _pinned_flight_day() -> int | None:
+    """`DOOR_JUMPS_DAY` as a date's ordinal, or None: unset, or unreadable."""
+    pinned = os.environ.get("DOOR_JUMPS_DAY", "").strip()
+    try:
+        return datetime.strptime(pinned, "%Y-%m-%d").date().toordinal() if pinned else None
+    except ValueError:
+        return None  # an unreadable pin is no pin
+
+
+def flight_day() -> int:
+    """Today on the node's calendar as a date's ordinal. Not the dispatch's day:
+    a pinned or switched-off dispatch does not stop the allowance turning over.
+    `DOOR_JUMPS_DAY` pins it to an ISO date, which the gallery does so that a
+    cached career shows the same figure tomorrow; a board has no use for it."""
+    pinned = _pinned_flight_day()
+    return _node_now().date().toordinal() if pinned is None else pinned
+
+
+def flight_wait() -> str:
+    """How long until the node's midnight, as a caller would say it: `5h 12m`."""
+    if _pinned_flight_day() is not None:
+        return "12h 0m"  # a pinned day stands at noon, so a gallery panel compares
+    now = _node_now()
+    seconds = 86_400 - (now.hour * 3600 + now.minute * 60 + now.second)
+    hours, minutes = seconds // 3600, seconds % 3600 // 60
+    return f"{hours}h {minutes}m" if hours else f"{max(1, minutes)}m"
+
+
+def flight_left(world: "World") -> int | None:
+    """Jumps this caller may still fly today: what was left when last reckoned,
+    plus a day's worth for every day since, up to the bank. None where flying
+    is not rationed. A new pilot starts with one day's worth."""
+    per_day = world.flight_per_day
+    if not per_day or world.flight_clock is None:
+        return None
+    # A caller with two careers has two records of one allowance. Each says
+    # what was left when it was last written, as if nothing had been flown
+    # since; the one that was written last is the true one, and it is always
+    # the one that says fewer.
+    records = [record for record in (world.save.flight, world.flight_sibling() if world.flight_sibling else None)
+               if record]
+    if not records:
+        return per_day
+    today = world.flight_clock()
+    return min(min(per_day * FLIGHT_BANK_DAYS, record["left"] + max(0, today - record["day"]) * per_day)
+               for record in records)
+
+
+def spend_jump(world: "World") -> None:
+    """Take one jump from the allowance, on the day it is flown. A clock that
+    ran backwards earns nothing: the record keeps the latest day it has seen."""
+    left = flight_left(world)
+    if left is None:
+        return
+    today = world.flight_clock()
+    seen = [record["day"] for record in (world.save.flight, world.flight_sibling() if world.flight_sibling else None)
+            if record]
+    world.save.flight = {"day": max([today, *seen]), "left": max(0, left - 1)}
+
+
+def flight_tomorrow(world: "World") -> tuple[int, int] | None:
+    """(jumps to fly once the day turns, jumps of today's that will not carry
+    over because the bank is full), or None where flying is not rationed."""
+    left = flight_left(world)
+    if left is None:
+        return None
+    bank, total = world.flight_per_day * FLIGHT_BANK_DAYS, left + world.flight_per_day
+    return min(bank, total), max(0, total - bank)
+
+
+def flight_farewell(world: "World") -> str | None:
+    """What a caller leaving is told about the jumps: `3 jumps left today; 15
+    to fly after midnight, in 5h 12m.` None where flying is not rationed."""
+    tomorrow = flight_tomorrow(world)
+    if tomorrow is None:
+        return None
+    left = flight_left(world)
+    today = "No jumps left today" if not left else f"{plural(left, 'jump')} left today"
+    return f"{today}; {tomorrow[0]} to fly after midnight, in {flight_wait()}."
+
+
+def flight_blocker(world: "World") -> str | None:
+    """Why this caller cannot fly another jump today, or None."""
+    if flight_left(world) == 0:
+        return (f"No jumps left today. {plural(world.flight_per_day, 'more jump')} at midnight, in {flight_wait()}. "
+                "Trading and planning cost nothing; [Z] on the deck lays up.")
+    return None
+
+
+# The Regatta (review). Every career is flown in a galaxy of its own. Two
+# callers can compare credits in the Hall of Fame, but not what they did: one
+# had a rich lane beside Freeport and the other started in the Long Dark. Once
+# a month there is one galaxy for everybody: the same stations, markets,
+# sectors and seasons for every pilot on every board, and a table of its own,
+# ranked by net worth and final when the month turns.
+#
+# A caller flies it in a second career beside their own, so anybody can enter
+# in any month and nobody gives up a career to do it. That career is an
+# ordinary career file kept in a directory of its own, `regatta/2026-11` under
+# the save directory, with its own score records beside it: the storage layer
+# is asked for a different directory and is otherwise untouched. The session
+# still holds the caller's one lock, which is in the save directory itself.
+# What makes it the same galaxy is its seed, which follows from the month
+# alone; the luck of encounters is each career's own, as it always was.
+#
+# The jumps are the caller's, not a career's, so both careers draw on the one
+# allowance (`flight_left`). A Regatta career ends with its month: it is not
+# retired, and when the month turns the next month's galaxy is a new career.
+# A SysOp switches it off with `DOOR_REGATTA=0`.
+REGATTA_DIR = "regatta"
+REGATTA_TELL_DAY = 3      # a career's own day from which it is told the Regatta is open
+_REGATTA_MONTH = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
+MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
+               "October", "November", "December")
+
+
+def regatta_month_valid(month: object) -> bool:
+    return isinstance(month, str) and _REGATTA_MONTH.fullmatch(month) is not None
+
+
+def regatta_month() -> str | None:
+    """This month on the node's calendar as `2026-11`; a pinned month where the
+    SysOp or a gallery pinned one with `DOOR_REGATTA`; None where it is off."""
+    value = os.environ.get("DOOR_REGATTA", "").strip().lower()
+    if value in ("0", "off", "no", "false"):
+        return None
+    if value:
+        return value if regatta_month_valid(value) else None  # an unreadable pin is off, not a guess
+    now = _node_now()
+    return f"{now.year:04d}-{now.month:02d}"
+
+
+def regatta_name(month: str) -> str:
+    """`November 2026`."""
+    return f"{MONTH_NAMES[int(month[5:]) - 1]} {month[:4]}"
+
+
+def regatta_month_name(month: str) -> str:
+    """`November`: the month alone, where the year would only be noise."""
+    return MONTH_NAMES[int(month[5:]) - 1]
+
+
+def regatta_seed(month: str) -> int:
+    """The galaxy every pilot flies in `month`: a seed from the month alone."""
+    return zlib.crc32(f"voidrunner-regatta:{month}".encode("utf-8")) % (2**31 - 2) + 1
+
+
+def regatta_dir(save_dir: Path, month: str) -> Path:
+    """Where a month's Regatta careers and score records are kept."""
+    return save_dir / REGATTA_DIR / month
+
+
+def previous_month(month: str) -> str:
+    year, number = int(month[:4]), int(month[5:])
+    return f"{year - 1:04d}-12" if number == 1 else f"{year:04d}-{number - 1:02d}"
+
+
+def regatta_days_left(month: str) -> int | None:
+    """Days of the month still to come after today, on the node's calendar;
+    None where the month is pinned and the calendar is not asked."""
+    if os.environ.get("DOOR_REGATTA", "").strip():
+        return None
+    now = _node_now()
+    first_of_next = datetime(now.year + (now.month == 12), now.month % 12 + 1, 1)
+    return (first_of_next.date() - now.date()).days - 1
+
+
+#: What it cost to refit a Shuttle into each hull, the way the yard sells it.
+def _hull_prices() -> dict[str, int]:
+    prices, frontier = {"Shuttle": 0}, ["Shuttle"]
+    while frontier:
+        hull = frontier.pop()
+        for target, cost in HULL_REFITS[hull]:
+            if target not in prices:
+                prices[target] = prices[hull] + cost
+                frontier.append(target)
+    return prices
+
+
+def career_worth(save: SaveData) -> int:
+    """What a career is worth: credits, cargo at what it cost, and what was put
+    into the ship's modules, its hull and stakes. The figure the career
+    simulator has always compared careers by, so a pilot who bought a flagship
+    is not ranked below one who sat on the credits."""
+    ship = save.ship
+    cargo = sum(paid for lots in save.cargo_basis.values() for _units, paid in lots)
+    modules = sum(upgrade["cost"](tier) for key, upgrade in UPGRADES.items()
+                  for tier in range(getattr(ship, key + "_tier")))
+    held = sum(sum(STAKE_COSTS[:level]) for level in stakes(save).values())
+    return save.pilot.credits + cargo + modules + _hull_prices().get(ship.hull_class, 0) + held
+
+
+def new_regatta_career(own: SaveData, month: str) -> SaveData:
+    """A career in `month`'s galaxy for the pilot of `own`: the same callsign
+    and display, a Shuttle and a rookie's purse, and the month's seed."""
+    save = _new_career(own.pilot.handle)
+    save.seed, save.regatta = regatta_seed(month), month
+    save.display_style, save.display_encoding = own.display_style, own.display_encoding
+    return save
+
+
+def peek_flight(save_dir: Path, user_id: int) -> dict:
+    """The flight record in a career file, read without opening the career: {}
+    where there is no file, no record, or nothing that reads as one."""
+    try:
+        record = json.loads(_read_save_bytes(_save_path(save_dir, user_id)).decode("utf-8")).get("flight")
+    except (OSError, ValueError, AttributeError, ResumeError):
+        return {}  # nothing there, or nothing that reads: it puts no limit on the other career
+    if (isinstance(record, dict) and set(record) == {"day", "left"}
+            and all(type(record[key]) is int and record[key] >= 0 for key in record)):
+        return record
+    return {}
+
+
+def dispatch_setting() -> str:
+    """`DOOR_DISPATCH`: "" (live), "off", or a pinned ISO date."""
+    value = os.environ.get("DOOR_DISPATCH", "").strip().lower()
+    return "off" if value in ("0", "off", "no", "false") else value
+
+
+def dispatch_day() -> int | None:
+    """Today on the node's calendar as a date's ordinal; a pinned day where the
+    SysOp or a gallery pinned one; None where the dispatch is switched off."""
+    setting = dispatch_setting()
+    if setting == "off":
+        return None
+    if setting:
+        try:
+            return datetime.strptime(setting, "%Y-%m-%d").date().toordinal()
+        except ValueError:
+            return None  # an unreadable pin is off, not a guess at a day
+    now = datetime.now(_NODE_ZONE) if _NODE_ZONE is not None else datetime.now()
+    return now.date().toordinal()
+
+
+def dispatch_record(save: SaveData) -> dict:
+    """The account's dispatch record: day last flown, streak then, best, total, when."""
+    counters = (save.accolades or {}).get("counters", {})
+    return {"day": counters.get("dispatch_day", 0), "streak": counters.get("dispatch_streak", 0),
+            "best": counters.get("dispatch_best", 0), "total": counters.get("dispatches", 0),
+            "at": counters.get("dispatch_at", 0)}
+
+
+def dispatch_streak(record: dict, day: int) -> int:
+    """The streak still alive on `day`: one flown today or yesterday."""
+    return record["streak"] if record["day"] >= day - 1 else 0
+
+
+def dispatch_reward(save: SaveData, streak: int) -> int:
+    """What flying today's order pays: more for a higher rank, and a tenth more
+    for each day of an unbroken streak, up to half as much again."""
+    base = DISPATCH_REWARD[min(career_rank_index(save.pilot), len(DISPATCH_REWARD) - 1)]
+    return round(base * (1 + DISPATCH_STREAK_BONUS * min(max(0, streak - 1), DISPATCH_STREAK_CAP)))
+
+
+def dispatch_order(world: World) -> dict | None:
+    """Today's order for this pilot, or None where there is no dispatch.
+
+    One order for everybody, with one allowance: a pilot with nothing left to
+    chart is asked for a contract instead, since the order has to be flyable."""
+    day = world.dispatch_clock() if world.dispatch_clock is not None else None
+    return None if day is None else dispatch_order_on(world, day)
+
+
+def dispatch_order_on(world: World, day: int) -> dict:
+    """The order of `day` as this pilot would be given it."""
+    order = daily_dispatch(day)
+    if order["kind"] == "chart" and all(system.discovered for system in world.galaxy):
+        order = dict(order, kind="contract")
+    return order
+
+
+def dispatch_flown(world: World, order: dict | None = None) -> bool:
+    """Whether this account has flown today's order."""
+    order = dispatch_order(world) if order is None else order
+    return order is not None and dispatch_record(world.save)["day"] == order["day"]
+
+
+def _dispatch_marks(world: World) -> tuple[int, int, int]:
+    """What a commit compares against the commit before it: kills, contracts
+    completed and systems charted. Session state; a session starts level."""
+    pilot = world.save.pilot
+    return (pilot.kills, pilot.missions_completed, sum(1 for system in world.galaxy if system.discovered))
+
+
+def check_dispatch(world: World) -> str | None:
+    """Fly today's order if the action being committed did what it asks.
+
+    Called by `World.commit` before the save is written, so the reward and the
+    streak are in the document that records the action that earned them."""
+    sales, world.dispatch_sales = world.dispatch_sales, []
+    before, now = world.dispatch_marks, _dispatch_marks(world)
+    world.dispatch_marks = now
+    order = dispatch_order(world)
+    if order is None or dispatch_flown(world, order):
+        return None
+    kind = order["kind"]
+    met = ((kind == "kill" and now[0] > before[0]) or (kind == "contract" and now[1] > before[1])
+           or (kind == "chart" and now[2] > before[2])
+           or (kind == "sale" and any(total >= DISPATCH_SALE_VALUE for _, _, total, _ in sales))
+           or (kind == "haul" and any(commodity == order["commodity"] and economy == order["economy"]
+                                      and quantity >= DISPATCH_HAUL_UNITS
+                                      for commodity, quantity, _, economy in sales)))
+    return fly_dispatch(world, order) if met else None
+
+
+def fly_dispatch(world: World, order: dict) -> str:
+    """Record today's order as flown and pay it; returns the line that says so."""
+    record, day = dispatch_record(world.save), order["day"]
+    streak = record["streak"] + 1 if record["day"] == day - 1 else 1
+    reward = dispatch_reward(world.save, streak)
+    counters = _accolade_record(world.save)["counters"]
+    counters.update(dispatch_day=day, dispatch_streak=streak, dispatch_best=max(record["best"], streak),
+                    dispatch_at=int(time.time()))
+    bump_accolade(world.save, "dispatches")
+    world.save.pilot.credits += reward
+    world.save.pilot.note(f"Flew the daily dispatch: +{reward}cr, day {streak} of a streak.")
+    message = (f"Daily dispatch flown: +{reward:,}cr. "
+               + (f"{streak} days running." if streak > 1 else "Fly tomorrow's to start a streak."))
+    report_hop(world, [message])
+    if streak == 3 or streak % 7 == 0:
+        # The flight line already lists who flew today; the wire says a run.
+        world.wire("dispatch", f"flew the daily dispatch {streak} days running")
+    return message
 
 
 # ---------------------------------------------------------------------------
@@ -5058,6 +7527,7 @@ def retire_pilot(old_save: SaveData) -> SaveData:
     new_save.retired_careers = [dict(item, highlights=list(item["highlights"])) for item in old_save.retired_careers]
     new_save.accolades = _copy_accolades(old_save.accolades)  # the account's, not the career's
     new_save.best_credits = max(old_save.best_credits, old_save.pilot.credits)
+    new_save.flight = dict(old_save.flight)  # the caller's, not the career's: retiring refills nothing
     new_save.pilot.retirements = retirements
     new_save.pilot.credits += retirements * RETIREMENT_STARTING_CREDITS_BONUS
     new_save.pilot.note(f"Retired as a {RANKS[-1][1]} (retirement #{retirements}) -- a new career begins.")
@@ -5368,20 +7838,23 @@ def replace_unsupported_career(save_dir: Path, user_id: int, save: SaveData) -> 
 HALL_OF_FAME_SIZE = 20
 
 SCORE_CATEGORIES = {"wealth": "Wealth", "trading": "Trading", "exploration": "Exploration",
-                    "combat": "Combat", "careers": "Completed careers"}
+                    "combat": "Combat", "careers": "Completed careers", "dispatch": "Daily dispatch",
+                    "hard": "Hard charter"}
 SCORE_CAREER_FIELDS = ("number", "seed", "started", "ended", "finale", "days", "credits",
                        "market_margin", "kills", "missions", "charted")
 
 
 def score_achievements(save: SaveData) -> dict:
     """Repairable summaries; the career save and its dossiers remain authority."""
-    careers = [{key: dossier[key] for key in SCORE_CAREER_FIELDS} for dossier in save.retired_careers]
+    # A career flown on a hard charter carries `charter`; a standard one has no such key.
+    careers = [{key: dossier[key] for key in (*SCORE_CAREER_FIELDS, "charter") if key in dossier}
+               for dossier in save.retired_careers]
     careers.append({"number": save.pilot.retirements + 1, "seed": save.seed,
                     "started": save.pilot.career_started, "ended": None, "finale": None,
                     "days": save.turn, "credits": save.pilot.credits,
                     "market_margin": career_accomplishments(save)["trader"],
                     "kills": save.pilot.kills, "missions": save.pilot.missions_completed,
-                    "charted": len(save.discovered)})
+                    "charted": len(save.discovered), **({"charter": "hard"} if is_hard(save) else {})})
     return {"version": 1, "careers": careers}
 
 
@@ -5395,7 +7868,9 @@ def _score_achievements(data, retirements: int) -> dict | None:
         return None
     previous = 0
     for index, record in enumerate(careers):
-        if not isinstance(record, dict) or set(record) != set(SCORE_CAREER_FIELDS):
+        if not isinstance(record, dict) or set(record) - {"charter"} != set(SCORE_CAREER_FIELDS):
+            return None
+        if record.get("charter", "hard") != "hard":
             return None
         for key in ("number", "days", "credits", "kills", "missions", "charted"):
             if type(record[key]) is not int or record[key] < 0:
@@ -5431,7 +7906,7 @@ def _future_score_achievements(data) -> bool:
         return True
     records = summary.get("careers")
     return isinstance(records, list) and any(
-        isinstance(record, dict) and bool(set(record) - set(SCORE_CAREER_FIELDS)) for record in records)
+        isinstance(record, dict) and bool(set(record) - set(SCORE_CAREER_FIELDS) - {"charter"}) for record in records)
 
 
 
@@ -5453,7 +7928,83 @@ def _score_entry(data, user_id: int | None = None) -> dict | None:
     accolades = _score_accolades(data.get("accolades"))
     if accolades is not None:
         entry["accolades"] = accolades
+    dispatch = _score_dispatch(data.get("dispatch"))
+    if dispatch is not None:
+        entry["dispatch"] = dispatch
+    wire = _score_wire(data.get("wire"))
+    if wire is not None:
+        entry["wire"] = wire
+    regatta = _score_regatta(data.get("regatta"))
+    if regatta is not None:
+        entry["regatta"] = regatta
     return entry
+
+
+def _score_regatta(data) -> dict | None:
+    """A Regatta career's standing as its score record lists it, or None."""
+    if (not isinstance(data, dict) or set(data) != {"month", "worth", "days"} or not regatta_month_valid(data["month"])
+            or any(type(data[key]) is not int or not 0 <= data[key] < 2**63 for key in ("worth", "days"))):
+        return None
+    return dict(data)
+
+
+#: The wire (review): what the pilots of one board have lately done, a
+#: line of it on the deck. Each pilot's last few events are kept in that
+#: pilot's own score record and written only by their own session, under their
+#: own session lock, so there is no file two sessions write. A reader merges
+#: every record it can read; a record that will not read is left out.
+WIRE_KEEP = 6               # events kept per pilot
+WIRE_TEXT_MAX = 60          # a predicate, not a paragraph
+WIRE_DECK_DAYS = 14         # older than this is not news for the deck
+WIRE_REFRESH_SECONDS = 60
+WIRE_PAGE_ITEMS = 8         # what the Dispatch page lists
+WIRE_KINDS = ("rank", "award", "retired", "dispatch", "lost", "stake", "score")
+
+
+def _score_wire(data) -> list[dict] | None:
+    """A pilot's wire events as their score record lists them, or None."""
+    if not isinstance(data, list) or not 0 < len(data) <= WIRE_KEEP:
+        return None
+    events = []
+    for item in data:
+        if (not isinstance(item, dict) or set(item) != {"at", "kind", "text"}
+                or type(item["at"]) is not int or not 0 <= item["at"] < 2**63
+                or item["kind"] not in WIRE_KINDS or not isinstance(item["text"], str)
+                or not 0 < len(item["text"]) <= WIRE_TEXT_MAX):
+            return None
+        events.append({"at": item["at"], "kind": item["kind"], "text": item["text"]})
+    return events
+
+
+def board_wire(entries: list[dict]) -> list[dict]:
+    """Every pilot's events as one wire, newest first, each with whose it is."""
+    items = [dict(event, user_id=entry["user_id"], handle=entry["handle"])
+             for entry in entries for event in entry.get("wire", ())]
+    return sorted(items, key=lambda item: (-item["at"], item["user_id"], item["text"]))
+
+
+def wire_line(item: dict) -> str:
+    """One event as a sentence: another pilot's callsign and what they did,
+    both sanitized, since a score record is a file anyone could have edited."""
+    return f"{_mission_plain(str(item['handle']))} {_mission_plain(item['text'])}"
+
+
+def wire_date(item: dict) -> str:
+    """The day an event happened, on the node's calendar and in its format."""
+    try:
+        moment = datetime.fromtimestamp(item["at"], _NODE_ZONE) if _NODE_ZONE is not None else datetime.fromtimestamp(item["at"])
+    except (OverflowError, OSError, ValueError):
+        return "?"
+    return show_date(moment.date().isoformat())
+
+
+def _score_dispatch(data) -> dict | None:
+    """A pilot's dispatch record as their score record carries it, or None."""
+    fields = ("day", "streak", "best", "total", "at")
+    if (not isinstance(data, dict) or set(data) != set(fields)
+            or any(type(data[key]) is not int or not 0 <= data[key] < 2**63 for key in fields)):
+        return None
+    return {key: data[key] for key in fields}
 
 
 def _score_accolades(data) -> list[str] | None:
@@ -5597,22 +8148,30 @@ def load_hall_of_fame(save_dir: Path) -> list[dict]:
 
 
 def achievement_ranking(entries: list[dict], category: str) -> list[dict]:
+    if category == "dispatch":
+        flown = [entry for entry in entries if entry.get("dispatch", {}).get("total")]
+        return sorted(flown, key=lambda entry: (-entry["dispatch"]["best"], -entry["dispatch"]["total"],
+                                                entry["user_id"]))[:HALL_OF_FAME_SIZE]
     if category in ("wealth", "careers"):
         metric = "best_credits" if category == "wealth" else "retirements"
         candidates = [entry for entry in entries if category == "wealth" or entry[metric] > 0]
         return sorted(candidates, key=lambda entry: (-entry[metric], entry["user_id"]))[:HALL_OF_FAME_SIZE]
-    metric = {"trading": "market_margin", "exploration": "charted", "combat": "kills"}[category]
+    metric = {"trading": "market_margin", "exploration": "charted", "combat": "kills", "hard": "credits"}[category]
     candidates = [dict(record, user_id=entry["user_id"], handle=entry["handle"])
                   for entry in entries for record in entry.get("achievements", {}).get("careers", [])
-                  if record[metric] > 0]
+                  if record[metric] > 0 and (category != "hard" or record.get("charter") == "hard")]
     return sorted(candidates, key=lambda record: (-record[metric], record["user_id"], record["number"]))[:HALL_OF_FAME_SIZE]
 
 
-def update_hall_of_fame(save_dir: Path, user_id: int, save: SaveData) -> None:
-    """Under the pilot session lock, replace only this pilot's optional record."""
+def update_hall_of_fame(save_dir: Path, user_id: int, save: SaveData, events: list[dict] | None = None) -> bool:
+    """Under the pilot session lock, replace only this pilot's optional record.
+
+    `events` are what this session has to add to the pilot's wire. Returns
+    whether the record now holds them, so the caller knows to stop offering
+    them: a write that failed is repaired, events and all, by a later save."""
     raw = _read_score_json(save_dir / "scores" / f"{user_id}.json")
     if _future_score_achievements(raw):
-        return
+        return False
     prior = _pilot_score(save_dir, user_id) or {}
     pilot = save.pilot
     best = max(save.best_credits, pilot.credits, prior.get("best_credits", 0))
@@ -5621,12 +8180,23 @@ def update_hall_of_fame(save_dir: Path, user_id: int, save: SaveData) -> None:
              "kills": pilot.kills, "missions_completed": pilot.missions_completed,
              "achievements": score_achievements(save),
              "accolades": sorted((save.accolades or {}).get("unlocked", {}))}
+    if dispatch_record(save)["total"]:
+        entry["dispatch"] = dispatch_record(save)
+    if save.regatta:
+        # Its standing is taken at every save while its month lasts, and is
+        # final when the month turns: after that the last figure stands.
+        standing = {"month": save.regatta, "worth": career_worth(save), "days": save.turn}
+        entry["regatta"] = standing if regatta_month() == save.regatta else prior.get("regatta", standing)
+    wire = (prior.get("wire", []) + list(events or []))[-WIRE_KEEP:]
+    if wire:
+        entry["wire"] = wire
     if raw == entry and _score_entry(raw, user_id) == entry:
-        return
+        return True
     try:
         _write_json_atomic(save_dir / "scores" / f"{user_id}.json", entry)
     except OSError:
-        pass  # A later checkpoint repairs this optional projection of the save.
+        return False  # A later checkpoint repairs this optional projection of the save.
+    return True
 
 
 def persist(world: World, save_dir: Path, user_id: int) -> None:
@@ -5637,7 +8207,8 @@ def persist(world: World, save_dir: Path, user_id: int) -> None:
                                   prior.get("best_credits", 0))
     world.save.pilot.retirements = max(world.save.pilot.retirements, prior.get("retirements", 0))
     write_save(save_dir, user_id, world.save)
-    update_hall_of_fame(save_dir, user_id, world.save)
+    if update_hall_of_fame(save_dir, user_id, world.save, world.wire_events):
+        world.wire_events.clear()
 
 
 # NetBBS game events (door API 5, issue #25). A NetBBS node whose SysOp has
@@ -5803,7 +8374,7 @@ def letter_span(letters: list[str]) -> str:
 CHART_RESERVED_LETTERS = BACK_KEY + "SGVRQ"
 
 
-MARKET_LETTERS = choice_letters("XQ")
+MARKET_LETTERS = choice_letters("XQK")  # K is the market's Stake
 YARD_LETTERS = choice_letters("RPKSVUQ")
 CREW_LETTERS = choice_letters("Q")
 
@@ -6549,12 +9120,17 @@ def status_band(world: "World") -> list[str]:
     first = (f"{beacon}{glyph('beacon')}{RESET} {p.hull}{BOLD}{here.station_name.upper()}{RESET}  "
              f"{p.slate}{here.economy}{RESET} {p.deep}{glyph('dot')}{RESET} {p.slate}{sector_for(here)}{RESET}  "
              + badge(f"{DANGER_WORDS[tone]} {here.danger}", tone) + " " + danger_dots(here.danger))
-    second = "  ".join([
+    career = [
         f"{p.slate}Day{RESET} {p.ink}{world.save.turn}{RESET}",
         f"{p.slate}Rank{RESET} {p.plasma}{career_rank(pilot)}{RESET}",
         f"{p.gold}{glyph('credits')} {pilot.credits:,}cr{RESET}",
-    ])
-    return [first, second]
+    ]
+    left = flight_left(world)
+    if left is not None:
+        # What a session is measured in, beside what a career is measured in.
+        tone = "danger" if left == 0 else "caution" if left <= 2 else "value"
+        career.append(f"{p.slate}Jumps{RESET} {p.tone(tone) if tone != 'value' else p.ink}{left}{RESET}")
+    return [first, "  ".join(career)]
 
 
 # Words a body row carries that mean something stronger than prose. Matched
@@ -7504,6 +10080,24 @@ _SCENE_HULLS = {
                 "fhddddddddddddddhh..",
                 "..hhhhhhhhhhhhhh....",
                 ".....dddddd........."),
+    # A Freighter carried to its end: five holds a side on one spine and three
+    # engines. No longer than a Carrier, which is as long as a scene has room for.
+    "Argosy": ("..ddd.ddd.ddd.ddd...",
+               ".hhhhhhhhhhhhhhhhh..",
+               "fhlldlldlldlldllhhc.",
+               "fhhhhhhhhhhhhhhhhhhn",
+               "fhddhddhddhddhddhh..",
+               ".hhhhhhhhhhhhhhhhh..",
+               "..ddd.ddd.ddd.ddd..."),
+    # A Cutter grown long: the same swept fins, a gun mount above and below,
+    # and a third engine on the spine.
+    "Frigate": ("ff......dd........",
+                ".ffhhl.hhhh.......",
+                "..hhllllllllllcc..",
+                "fhhhhhhhhhhhhhhhhn",
+                "..dddddddddddddd..",
+                ".ffdd..dddd.......",
+                "ff......dd........"),
 }
 _SCENE_RAIDER = ("rr...........",
                  ".rrk....s....",
@@ -7512,6 +10106,34 @@ _SCENE_RAIDER = ("rr...........",
                  "..rrrrrrrkk..",
                  ".rrk....s....",
                  "rr...........")
+# A raider's hull is how it fights (`TACTICAL_PROFILES`), so the silhouette in
+# the glass says what the pattern row says: the Raider's swept wings, the
+# Bulwark's armored block that covers and then volleys, the Skirmisher's dart
+# that harries. All three are one size, so no scene is composed around one.
+_SCENE_BULWARK = ("..kkkkkkk....",
+                  ".krrrrrrrkk..",
+                  "srrrrrrrrrkk.",
+                  "yrrkkrrrrrkkg",
+                  "srrrrrrrrrkk.",
+                  ".krrrrrrrkk..",
+                  "..kkkkkkk....")
+_SCENE_SKIRMISHER = (".....rrk.....",
+                     "...rrrk......",
+                     ".yrrrrrrrk...",
+                     "rrrrrrrrrkkgg",
+                     ".yrrrrrrrk...",
+                     "...rrrk......",
+                     ".....rrk.....")
+# An elite's: a trident. Two gun arms reach past the hull with a lit muzzle
+# each, a spine of dark plating runs the ship's length to a ram at the bow,
+# and it has two engines where the others have one.
+_SCENE_ACE = ("..yrrrk......",
+              "....krrrrkk..",
+              ".skkrrrrrrrkg",
+              "rrrrkkkkkkrrk",
+              ".skkrrrrrrrkg",
+              "....krrrrkk..",
+              "..yrrrk......")
 _SCENE_PATROL = ("......oooo....",
                  "...wwwwwwoo...",
                  ".xwbbbbbbbbooo",
@@ -7519,6 +10141,18 @@ _SCENE_PATROL = ("......oooo....",
                  ".zwbbbbbbbbooo",
                  "...wwwwwwoo...",
                  "......oooo....")
+
+
+def _hostile_art(name: str | None, patrol: bool = False) -> tuple[str, ...]:
+    """The hull a contact flies: a Concord cutter, or the raider its name makes
+    it -- the same draw from the name `new_tactics` makes, so the picture and
+    the pattern always agree, with nothing saved to keep them so."""
+    if patrol:
+        return _SCENE_PATROL
+    return {"Raider": _SCENE_RAIDER, "Bulwark": _SCENE_BULWARK,
+            "Skirmisher": _SCENE_SKIRMISHER, "Ace": _SCENE_ACE}[tactical_profile(name or "")]
+
+
 _SCENE_COLORS = dict(_SPLASH_SHIP_COLORS,
                      r=(178, 58, 52), k=(92, 34, 44), y=(255, 206, 72), g=(255, 130, 70),
                      s=(150, 150, 164), w=(232, 238, 248), b=(64, 112, 222), o=(118, 128, 150),
@@ -7739,7 +10373,10 @@ class _Scene:
         self.sky_rows = self.caption_row - 1
         self.sky_px = self.sky_rows * 2
         self.mid = self.sky_px // 2
-        self.zoom = 1 if self.sky_px < 52 else 2 if self.sky_px < 84 else 3
+        # Two pixels to an art pixel from an 80x24 terminal up (a sky of 40
+        # pixels): at one, a seven-pixel ship was three and a half rows of a
+        # twenty-row sky, and the quieter scenes were a speck in a void.
+        self.zoom = 1 if self.sky_px < 36 else 2 if self.sky_px < 84 else 3
         rng = random.Random(f"scene-stars:{seed}")
         count = max(8, width * self.sky_rows // 60)
         self.stars = [(rng.uniform(0, width), rng.randrange(max(1, self.sky_rows)), rng.random() < 0.2)
@@ -7812,19 +10449,45 @@ def _scene_text(text: str) -> str:
 class _JumpScene(_Scene):
     """The jump: the drive spools, the stars stretch into streaks, the ship
     is gone in a flash, and the tunnel's hoops rush past under the
-    destination's name."""
+    destination's name.
+
+    The tunnel is the destination's (review). Every jump was the same
+    violet tunnel, played every turn of a career. A charted destination now
+    lights it in its own trade's light, and its world -- the one its dock and
+    its atlas page show -- rises at the far end; an uncharted one keeps the
+    violet and shows a dark disc with nothing on it, which is all a pilot
+    knows of it. A one-unit hop is a shorter scene than a long burn."""
 
     frames = 26
+    SHORT_FRAMES = 20
 
     sky = "transit"
 
     def __init__(self, width: int, height: int, *, hull: str, destination: str | None,
-                 burn: int, fuel: int, day: int, seed: str):
+                 burn: int, fuel: int, day: int, seed: str, economy: str | None = None,
+                 world: str | None = None):
         super().__init__(width, height, seed)
         self.art = _SCENE_HULLS.get(hull, _SPLASH_SHIP)
         self.destination = destination
         self.detail = [(f"Day {day}", _SCENE_INK), ("  ·  ", _SCENE_SLATE),
                        (f"{burn} fuel burned, {fuel} left", _SCENE_SLATE)]
+        if burn <= 1:
+            self.frames = self.SHORT_FRAMES
+        charted = destination is not None and economy in _SCENE_LIGHTS
+        self.light = _SCENE_LIGHTS[economy] if charted else None
+        # The far end: the destination's own world, small and dead ahead; or a
+        # disc of nothing where the chart is blank. Composed once.
+        radius = max(2.5, min(self.sky_px * 0.2, width * 0.075))
+        if charted:
+            self.far = _scene_planet(width, self.sky_px, economy, width / 2, self.mid, radius, world_look(economy, world))
+        else:
+            self.far = {(x, y): (14, 10, 30)
+                        for y in range(self.sky_px) for x in range(width)
+                        if math.hypot(x + 0.5 - width / 2, y + 0.5 - self.mid) <= radius}
+
+    def tint(self, color: tuple, amount: float = 0.5) -> tuple:
+        """`color` in the destination's light, where there is one to take."""
+        return _mix(color, self.light, amount) if self.light else color
 
     def draw(self, stage: _Stage, index: int, t: float) -> None:
         w, mid, sky = self.width, self.mid, self.sky_px
@@ -7849,7 +10512,7 @@ class _JumpScene(_Scene):
                 for px in range(w):
                     d = math.hypot((px - w / 2) / (w * 0.5), (py - mid) / (sky * 0.5))
                     if d < 0.35:
-                        stage.plot(px, py, _mix((120, 60, 200), (20, 10, 50), d / 0.35))
+                        stage.plot(px, py, _mix(self.tint((120, 60, 200)), (20, 10, 50), d / 0.35))
             for number, (x0, row, near) in enumerate(self.stars[::2]):
                 angle = x0 / w * 2 * math.pi + row
                 phase = (tunnel * (1.4 if near else 0.9) + number * 2 / len(self.stars)) % 1.0
@@ -7858,12 +10521,20 @@ class _JumpScene(_Scene):
                 steps = int((outer - inner) * w * 0.6) + 2
                 for step in range(steps):
                     r = inner + (outer - inner) * step / steps
-                    color = _mix((90, 70, 200), (230, 220, 255) if near else (200, 140, 255), math.ceil(step / steps * 3) / 3)
+                    color = _mix((90, 70, 200), (230, 220, 255) if near else self.tint((200, 140, 255)),
+                                 math.ceil(step / steps * 3) / 3)
                     stage.plot(w / 2 + math.cos(angle) * r * w * 0.5, mid + math.sin(angle) * r * sky * 0.5, color)
             for hoop in range(2):
                 phase = (tunnel * 1.2 + hoop / 2) % 1.0
-                _scene_ring(stage, w / 2, mid, 2 + phase ** 2 * w * 0.55, _mix((90, 70, 220), (255, 120, 220), phase),
-                            0.7 * (1 - phase), squash=0.5)
+                _scene_ring(stage, w / 2, mid, 2 + phase ** 2 * w * 0.55,
+                            _mix((90, 70, 220), self.tint((255, 120, 220)), phase), 0.7 * (1 - phase), squash=0.5)
+            # The far end comes up out of the core in three steps and then
+            # holds: drawn over the streams, so the middle of the tunnel is still.
+            arrive = math.ceil(_span(tunnel, 0.35, 0.8) * 3) / 3
+            if arrive > 0:
+                core = self.tint((120, 60, 200))
+                for (px, py), color in self.far.items():
+                    stage.plot(px, py, _mix(core, color, arrive))
         # The ship holds on the left third, shivering as the drive charges, then goes.
         launch = _ease_in(_span(t, 0.38, 0.56))
         art_w, art_h = self.sprite_size(self.art)
@@ -7908,7 +10579,8 @@ class _ContactScene(_Scene):
         super().__init__(width, height, seed)
         self.art = _SCENE_HULLS.get(hull, _SPLASH_SHIP)
         self.kind, self.target = kind, target
-        self.enemy = _SCENE_PATROL if kind == "patrol" else _SCENE_RAIDER
+        self.enemies = [_hostile_art(name, kind == "patrol") for name in names] or [_SCENE_RAIDER]
+        self.enemy = self.enemies[min(target, len(self.enemies) - 1)]
         self.count = max(1, len(names))
         self.title, self.color = _contact_title(kind, self.count)
         name = _scene_text(names[target] if names else "unknown")
@@ -7948,7 +10620,7 @@ class _ContactScene(_Scene):
         colors = dict(_SCENE_COLORS, x=(255, 64, 64) if strobe else (80, 20, 30),
                       z=(40, 60, 120) if strobe else (80, 150, 255))
         for number, (ex, ey) in enumerate(self.enemy_spots(t)):
-            _scene_sprite(stage, self.enemy, ex, ey, zoom=self.zoom, colors=colors,
+            _scene_sprite(stage, self.enemies[number], ex, ey, zoom=self.zoom, colors=colors,
                           tint=(10, 10, 20), amount=0.0 if number == self.target else 0.35)
             for d in range(1, 3 + index % 2):
                 stage.plot(ex + ew - 1 + d, ey + eh // 2, _heat(0.75 - d * 0.2))
@@ -7979,7 +10651,9 @@ class _ContactScene(_Scene):
 
 
 class _KillScene(_Scene):
-    """A kill: two bolts cross the gap and the target comes apart."""
+    """A kill: two bolts cross the gap and the target comes apart. A raider
+    left as a prize (no `loot` yet) is broken and not blown apart: the blast is
+    smaller and its hull is still there when the light goes, dark."""
 
     frames = 26
 
@@ -7988,17 +10662,21 @@ class _KillScene(_Scene):
     def __init__(self, width: int, height: int, *, hull: str, patrol: bool, name: str, loot: int, seed: str):
         super().__init__(width, height, seed)
         self.art = _SCENE_HULLS.get(hull, _SPLASH_SHIP)
-        self.enemy = _SCENE_PATROL if patrol else _SCENE_RAIDER
+        self.enemy = _hostile_art(name, patrol)
         ew, eh = self.sprite_size(self.enemy)
         self.ex, self.ey = width * 0.68 - ew / 2, self.mid - eh // 2
         palette = ("w", "b", "o") if patrol else ("r", "k", "s")
-        self.blast = _Blast(width * 0.68, self.mid, max(4.0, min(self.sky_px * 0.42, width * 0.16)), seed,
+        self.wreck = not patrol and not loot
+        reach = max(4.0, min(self.sky_px * 0.42, width * 0.16)) * (0.55 if self.wreck else 1.0)
+        self.blast = _Blast(width * 0.68, self.mid, reach, seed,
                             chunks=tuple(_SCENE_COLORS[key] for key in palette * 3))
         self.patrol = patrol
         name = _scene_text(name)
-        self.title = "CONCORD VESSEL DESTROYED" if patrol else "TARGET DESTROYED"
+        self.title = ("CONCORD VESSEL DESTROYED" if patrol else
+                      "TARGET DISABLED" if self.wreck else "TARGET DESTROYED")
         self.detail = ([(name, _SCENE_INK), ("  ·  ", _SCENE_SLATE), ("Concord will not forget this", _SCENE_ALARM)]
-                       if patrol else [(name, _SCENE_INK), ("  ·  ", _SCENE_SLATE), (f"salvage +{loot:,}cr", _SPLASH_GOLD)])
+                       if patrol else [(name, _SCENE_INK), ("  ·  ", _SCENE_SLATE),
+                                       (f"salvage +{loot:,}cr" if loot else "dead in space", _SPLASH_GOLD)])
 
     def draw(self, stage: _Stage, index: int, t: float) -> None:
         w = self.width
@@ -8015,6 +10693,10 @@ class _KillScene(_Scene):
         if boom <= 0.04:
             _scene_sprite(stage, self.enemy, self.ex, self.ey, zoom=self.zoom,
                           tint=(255, 255, 255), amount=0.7 if 0.2 < t < 0.24 else 0.0)
+        elif self.wreck:
+            # Its lights go out as the blast fades; the hull stays.
+            _scene_sprite(stage, self.enemy, self.ex, self.ey, zoom=self.zoom,
+                          tint=(96, 94, 112), amount=0.7 * min(1.0, boom * 2))
         for shot, lane in ((0.04, -1), (0.14, 1)):
             flight = _span(t, shot, shot + 0.1)
             if 0 < flight < 1:
@@ -8040,7 +10722,7 @@ class _LostScene(_Scene):
     def __init__(self, width: int, height: int, *, hull: str, patrol: bool, name: str, seed: str):
         super().__init__(width, height, seed)
         self.art = _SCENE_HULLS.get(hull, _SPLASH_SHIP)
-        self.enemy = _SCENE_PATROL if patrol else _SCENE_RAIDER
+        self.enemy = _hostile_art(name, patrol)
         art_w, art_h = self.sprite_size(self.art)
         self.sx, self.sy = width * 0.36 - art_w / 2, self.mid - art_h // 2
         hull_keys = [key for row in self.art for key in row if key != "."]
@@ -8094,7 +10776,7 @@ class _EscapeScene(_Scene):
     def __init__(self, width: int, height: int, *, hull: str, patrol: bool, name: str, seed: str):
         super().__init__(width, height, seed)
         self.art = _SCENE_HULLS.get(hull, _SPLASH_SHIP)
-        self.enemy = _SCENE_PATROL if patrol else _SCENE_RAIDER
+        self.enemy = _hostile_art(name, patrol)
         self.detail = [("the ", _SCENE_SLATE), (_scene_text(name), _SCENE_INK), (" falls behind", _SCENE_SLATE)]
 
     def draw(self, stage: _Stage, index: int, t: float) -> None:
@@ -8189,32 +10871,136 @@ class _ScanScene(_Scene):
         self.caption(stage, t, 0.64, "CONTRABAND DETECTED", _SCENE_ALARM, self.detail)
 
 
+def _turn_hue(rgb: tuple, turn: float, saturation: float = 1.0, value: float = 1.0) -> tuple:
+    """`rgb` with its hue turned by `turn` of a full circle, and its saturation
+    and brightness scaled: how one economy's palette becomes forty-eight worlds."""
+    h, s, v = colorsys.rgb_to_hsv(*(component / 255 for component in rgb))
+    r, g, b = colorsys.hsv_to_rgb((h + turn) % 1.0, max(0.0, min(1.0, s * saturation)), max(0.0, min(1.0, v * value)))
+    return (round(r * 255), round(g * 255), round(b * 255))
+
+
+#: How far a world may stray from its economy's palette, as (hue turn either
+#: way, chance of ice caps): far enough that two farm worlds are two places,
+#: never so far that a farm world stops being green and blue. The station's
+#: lights are what a pilot reads the trade by, and those do not move.
+_WORLD_DRIFT = {"Agricultural": (0.06, 0.55), "Industrial": (0.05, 0.15), "Mining": (0.05, 0.3),
+                "Tech": (0.07, 0.45), "Haven": (0.06, 0.1)}
+
+
+@functools.lru_cache(maxsize=256)
+def world_look(economy: str, name: str | None) -> dict | None:
+    """What one system's world looks like, from its name alone: no save field,
+    no draw from the career's RNG, and the same world on every visit and in
+    every career that charts a system of that name (Thiesi/Voidrunner review).
+
+    The economy still decides the palette's family -- a farm world is green
+    and blue, a foundry world rust -- but the hue, the banding, an ice cap, a
+    ring and up to two moons are the system's own. Forty-eight systems used to
+    share five pictures, so arriving somewhere new looked like arriving
+    somewhere already seen. None for no name: the title's world stays as drawn.
+    """
+    if not name:
+        return None
+    rng = random.Random(f"world:{economy}:{name}")
+    drift, cap_chance = _WORLD_DRIFT.get(economy, _WORLD_DRIFT["Industrial"])
+    turn, saturation, value = rng.uniform(-drift, drift), rng.uniform(0.82, 1.18), rng.uniform(0.88, 1.12)
+    base = _SCENE_WORLD_BANDS.get(economy, _SCENE_WORLD_BANDS["Industrial"])
+    start = rng.randrange(len(base))
+    bands = tuple(_turn_hue(color, turn, saturation, value) for color in base[start:] + base[:start])
+    look = {"bands": bands, "frequency": rng.uniform(2.1, 4.4), "swirl": rng.uniform(0.08, 0.5),
+            "twist": rng.uniform(3.0, 7.0), "cap": None, "ring": None, "moons": ()}
+    if rng.random() < cap_chance:
+        look["cap"] = (rng.uniform(0.14, 0.3), _mix((236, 244, 255), bands[0], 0.12))
+    if rng.random() < 0.24:
+        inner = rng.uniform(1.28, 1.5)
+        look["ring"] = (inner, inner + rng.uniform(0.22, 0.5), rng.uniform(0.2, 0.34),
+                        _mix(bands[1], (226, 214, 190), 0.6))
+    moons = []
+    for _ in range(rng.choice((0, 0, 1, 1, 1, 2))):
+        tone = rng.uniform(0.0, 1.0)
+        moons.append((rng.uniform(0.0, 1.0), rng.uniform(0.0, 1.0), rng.uniform(0.07, 0.15),
+                      _mix((150, 146, 140), _turn_hue(bands[2], 0.5, 0.5), tone * 0.5)))
+    look["moons"] = tuple(moons)
+    return look
+
+
 def _scene_planet(width: int, height_px: int, economy: str, pcx: float, pcy: float,
-                  radius: float) -> dict[tuple[int, int], tuple]:
+                  radius: float, look: dict | None = None) -> dict[tuple[int, int], tuple]:
     """A banded world lit from the upper left, as {(x, y): color} for the pixels
-    of a `width` x `height_px` sky it covers. Composed once: it never moves."""
+    of a `width` x `height_px` sky it covers. Composed once: it never moves.
+    With a `look` it is that system's world: its bands, its cap, and behind
+    and around it whatever moons and ring it has."""
     planet: dict[tuple[int, int], tuple] = {}
-    bands = _SCENE_WORLD_BANDS.get(economy, _SCENE_WORLD_BANDS["Industrial"])
+    bands = look["bands"] if look else _SCENE_WORLD_BANDS.get(economy, _SCENE_WORLD_BANDS["Industrial"])
+    for moon_x, moon_y, size, tone in (look["moons"] if look else ()):
+        # In the sky up and to the left of the world, where the station is not.
+        mcx = pcx - radius * (1.25 + moon_x * 0.9)
+        mcy = pcy - radius * (0.55 + moon_y * 0.75)
+        mr = max(1.5, radius * size)
+        for y in range(max(0, math.floor(mcy - mr)), min(height_px, math.ceil(mcy + mr) + 1)):
+            for x in range(max(0, math.floor(mcx - mr)), min(width, math.ceil(mcx + mr) + 1)):
+                shaded = _planet_shade((x + 0.5 - mcx) / mr, (y + 0.5 - mcy) / mr, (tone, _scale(tone, 0.8)))
+                if shaded is not None:
+                    planet[(x, y)] = shaded
     for y in range(height_px):
         for x in range(width):
-            shaded = _planet_shade((x + 0.5 - pcx) / radius, (y + 0.5 - pcy) / radius, bands)
-            if shaded is not None:
+            dx, dy = (x + 0.5 - pcx) / radius, (y + 0.5 - pcy) / radius
+            ring = _ring_shade(dx, dy, look)
+            shaded = _planet_shade(dx, dy, bands, look=look)
+            if ring is not None and (shaded is None or dy > 0):
+                planet[(x, y)] = ring  # in front of the world below its middle, behind it above
+            elif shaded is not None:
                 planet[(x, y)] = shaded
     return planet
 
 
+def _scene_world(width: int, height_px: int, economy: str, name: str | None, pcx: float, low: float,
+                 radius: float) -> dict[tuple[int, int], tuple]:
+    """The world behind a station, for the scenes that draw one: `low` of the
+    way down the sky and mostly below it -- unless it is ringed, when it rides
+    higher and smaller so the ring crosses its face instead of being cut off."""
+    look = world_look(economy, name)
+    if look and look["ring"]:
+        return _scene_planet(width, height_px, economy, pcx, height_px * 0.7, radius * 0.62, look)
+    return _scene_planet(width, height_px, economy, pcx, height_px * low, radius, look)
+
+
+def _ring_shade(dx: float, dy: float, look: dict | None) -> tuple | None:
+    """A ringed world's ring at (dx, dy) in units of the world's radius, or None."""
+    if not look or look["ring"] is None:
+        return None
+    inner, outer, tilt, color = look["ring"]
+    rho = math.hypot(dx, dy / tilt)
+    if not inner <= rho <= outer:
+        return None
+    lane = (rho - inner) / (outer - inner)
+    if 0.42 < lane < 0.52:
+        return None  # the gap between its two bands
+    return _scale(color, 0.62 + 0.38 * math.sin(lane * math.pi) - (0.18 if dx > 0.4 and dy < 0 else 0.0))
+
+
 def _planet_shade(dx: float, dy: float, bands: tuple,
-                  sun: tuple[float, float, float] = (-0.62, -0.5, 0.6)) -> tuple | None:
+                  sun: tuple[float, float, float] = (-0.62, -0.5, 0.6), look: dict | None = None) -> tuple | None:
     """A banded world's color at (dx, dy) in units of its radius, lit from
-    `sun` (the upper left unless told otherwise), or None off its disc."""
+    `sun` (the upper left unless told otherwise), or None off its disc. A
+    `look` (`world_look`) sets how tightly it is banded and whether its poles
+    are iced; without one it is the world the scenes always drew."""
     disc = dx * dx + dy * dy
     if disc > 1.0:
         return None
     z = math.sqrt(1.0 - disc)
     light = max(0.0, sun[0] * dx + sun[1] * dy + sun[2] * z)
-    band = (dy * 3.0 + 0.2 * math.sin(dx * 5.0 + dy * 3.0)) % len(bands)
+    if look:
+        band = (dy * look["frequency"] + look["swirl"] * math.sin(dx * look["twist"] + dy * 3.0)) % len(bands)
+    else:
+        band = (dy * 3.0 + 0.2 * math.sin(dx * 5.0 + dy * 3.0)) % len(bands)
     low = int(band)
     color = _mix(bands[low], bands[(low + 1) % len(bands)], band - low)
+    if look and look["cap"] is not None:
+        extent, ice = look["cap"]
+        edge = 1.0 - extent + 0.035 * math.sin(dx * 9.0)
+        if abs(dy) > edge:
+            color = _mix(color, ice, min(1.0, (abs(dy) - edge) / 0.05))
     shaded = _mix((8, 6, 20), color, 0.08 + 0.95 * light)
     if z < 0.3 and light > 0.15:
         shaded = _mix(shaded, (150, 210, 255), (0.3 - z) * 1.5)
@@ -8298,7 +11084,7 @@ class _DockScene(_Scene):
     frames = 26
 
     def __init__(self, width: int, height: int, *, economy: str, station: str, system: str,
-                 charted: bool, seed: str, contracts: int = 0, paid: int = 0):
+                 charted: bool, seed: str, contracts: int = 0, paid: int = 0, world: str | None = None):
         super().__init__(width, height, seed)
         self.economy = economy if economy in _SCENE_LIGHTS else "Industrial"
         self.lights = _SCENE_LIGHTS[self.economy]
@@ -8314,8 +11100,8 @@ class _DockScene(_Scene):
             self.detail += [("new system charted", _SCENE_MINT), ("  ·  ", _SCENE_SLATE)]
         self.detail.append((self.economy, _SCENE_SLATE))
         # The world behind the station never moves: compose it once.
-        self.planet = _scene_planet(width, self.sky_px, self.economy, width * 0.78, self.sky_px * 0.92,
-                                    max(4.0, min(self.sky_px * 0.62, width * 0.3)))
+        self.planet = _scene_world(width, self.sky_px, self.economy, world, width * 0.78, 0.92,
+                                   max(4.0, min(self.sky_px * 0.62, width * 0.3)))
         self.max_radius = max(5.0, min(self.sky_px * 0.4, width * 0.2))
         self.cx = width * 0.38
 
@@ -8668,6 +11454,58 @@ def result_row(message: str) -> str:
     return f"{p.slate}Result:{RESET} " + (f"{p.slate}{head}:{RESET} " if head else "") + body
 
 
+def _result_in_one_row(message: str) -> str:
+    """A result cut to the one row a deck row has beside its `Result:` label:
+    at a word, with an ellipsis, never through one."""
+    width = max(8, _page_content_width() - len("Result: "))
+    if _visible_width(message) <= width:
+        return message
+    cut = _fit_text(message, width - 3)
+    if " " in cut:
+        cut = cut[:cut.rindex(" ")]
+    return cut.rstrip(" ,;:-") + "..."
+
+
+def deck_result_rows(messages: list[str], deck: list[str], title: str, footer: str) -> list[str]:
+    """The deck's result rows, fitted into the rows the deck itself leaves free (#95).
+
+    A jump's results go above the deck, and a busy arrival used to push the
+    deck's own services onto a second page: First Flight's arrival says where
+    the fuel went, what joined the deck, the payout, the sector's story, the
+    station's market and an achievement, nine rows where seven were free at
+    80x24. Now, while the deck fits one page, its results are made to fit too:
+
+    - the longest results are cut to one row first, at a word -- prose such as
+      a sector's story (kept in the Archive) or a market's standing trait (on
+      the chart from now on), which says what it is in its first words;
+    - if one row each is still too many, the oldest go, as `report_hop` drops
+      them: the departure charge first, whose fuel and credits are on the
+      gauges just below.
+
+    A deck too tall for one page by itself (a narrow terminal, the expanded
+    view) pages as it always has, with every result whole.
+    """
+    shown = [result_row(message) for message in messages]
+    if not messages:
+        return shown
+    capacity = page_capacity(deck + shown, title, single_page_footer(footer, 1))
+    room = capacity - sum(len(wrapped_group(line)) for line in deck)
+
+    def rows(texts: list[str]) -> int:
+        return sum(len(wrapped_group(result_row(text))) for text in texts)
+
+    if room < 1 or rows(messages) <= room:
+        return shown
+    texts = list(messages)
+    for index in sorted(range(len(texts)), key=lambda i: -_visible_width(texts[i])):
+        if rows(texts) <= room:
+            break
+        texts[index] = _result_in_one_row(texts[index])
+    while len(texts) > 1 and rows(texts) > room:
+        texts.pop(0)
+    return [result_row(text) for text in texts]
+
+
 def accolade_announcements(earned: list) -> list[str]:
     """The deck's rows for what a moment earned: each one by name when there
     are a few, a single count when a returning career catches up on many."""
@@ -8906,6 +11744,8 @@ QUADRANT_GLYPHS = " ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█"
 # pixel, like the scenes; the host accepts terminals up to 500x200, where one
 # would take seconds to compose and hundreds of kilobytes to send.
 CANOPY_MAX_WIDTH, CANOPY_MAX_HEIGHT = 200, 60
+#: Rows from which a wide terminal's lower screen is a stage for the picture.
+CANOPY_STAGE_HEIGHT = 40
 #: What may be written between a page's action bar and the next page with its
 #: sky still intact: the key the caller typed, echoed on the strip, and the
 #: line that ends it. Anything else drawn meanwhile clears the screen anyway
@@ -8964,12 +11804,18 @@ def canopy_scene(world) -> dict:
             name = _scene_text(combat.get("pirate", {}).get("name", ""))
             return {"kind": "combat", "sky": "alert", "hull": hull, "enemy": "patrol" if patrol else "raider",
                     "name": name, "seed": f"combat:{name}"}
+        if combat is not None and combat.get("prize") == "open":
+            # The fight is won and the question open: the same two ships, the
+            # alert over, the contact dark and adrift.
+            name = _scene_text(combat.get("pirate", {}).get("name", ""))
+            return {"kind": "combat", "sky": "caution", "hull": hull, "enemy": "raider", "name": name,
+                    "wreck": True, "seed": f"wreck:{name}"}
         return {"kind": "transit", "sky": "transit", "hull": hull, "seed": f"transit:{world.save.turn}"}
     here = world.here
     sky = DANGER_SKIES[danger_tone(here.danger)]
     return {"kind": "dock", "sky": sky, "hull": hull, "economy": here.economy if here.economy in _SCENE_LIGHTS
             else "Industrial", "station": _scene_text(here.station_name), "danger": here.danger,
-            "seed": f"dock:{here.id}"}
+            "world": here.name, "seed": f"dock:{here.id}"}
 
 
 @functools.lru_cache(maxsize=65536)
@@ -9062,16 +11908,21 @@ class _Canopy:
         return math.exp(-off * off * 3.2)
 
     def planet(self, economy: str, cx: float, cy: float, radius: float, glow: tuple,
-               sun: tuple[float, float, float] = (-0.62, -0.5, 0.6)) -> None:
+               sun: tuple[float, float, float] = (-0.62, -0.5, 0.6), look: dict | None = None) -> None:
         """A banded world, and an atmosphere a couple of units thick just off
         its limb -- the same thickness on a world the size of the window and
-        on a horizon wider than the screen."""
-        bands = _SCENE_WORLD_BANDS.get(economy, _SCENE_WORLD_BANDS["Industrial"])
+        on a horizon wider than the screen. With a `look`, that system's own
+        world (`world_look`), ring included."""
+        bands = look["bands"] if look else _SCENE_WORLD_BANDS.get(economy, _SCENE_WORLD_BANDS["Industrial"])
         air = 2.6
-        reach = radius + air
+        reach = radius * (look["ring"][1] if look and look["ring"] else 1.0) + air
         for x, y, sx, sy in self.each(cx - reach, cy - reach, cx + reach, cy + reach):
             dx, dy = (sx - cx) / radius, (sy - cy) / radius
-            color = _planet_shade(dx, dy, bands, sun)
+            color = _planet_shade(dx, dy, bands, sun, look)
+            ring = _ring_shade(dx, dy, look)
+            if ring is not None and (color is None or dy > 0):
+                self.put(x, y, ring)
+                continue
             if color is not None:
                 self.put(x, y, color)
                 continue
@@ -9080,6 +11931,13 @@ class _Canopy:
                 toward = max(0.0, (sun[0] * dx + sun[1] * dy) / max(0.01, math.hypot(dx, dy)))
                 self.put(x, y, glow, (1 - rim / air) ** 2 * (0.2 + 0.65 * toward))
 
+    def moon(self, cx: float, cy: float, radius: float, tone: tuple) -> None:
+        """A small lit body in the sky: one of a world's moons."""
+        for x, y, sx, sy in self.each(cx - radius, cy - radius, cx + radius, cy + radius):
+            color = _planet_shade((sx - cx) / radius, (sy - cy) / radius, (tone, _scale(tone, 0.8)))
+            if color is not None:
+                self.put(x, y, color)
+
     def station(self, economy: str, cx: float, cy: float, radius: float) -> None:
         lights = _SCENE_LIGHTS.get(economy, _SCENE_LIGHTS["Industrial"])
         for x, y, sx, sy in self.each(cx - radius * 1.45, cy - radius * 1.15, cx + radius * 1.45, cy + radius * 1.15):
@@ -9087,8 +11945,10 @@ class _Canopy:
             if color is not None:
                 self.put(x, y, color)
 
-    def sprite(self, art: tuple[str, ...], cx: float, cy: float, size: float, *, flip: bool = False) -> None:
-        """Pixel art centred on (cx, cy), each of its pixels `size` square units."""
+    def sprite(self, art: tuple[str, ...], cx: float, cy: float, size: float, *, flip: bool = False,
+               dark: float = 0.0) -> None:
+        """Pixel art centred on (cx, cy), each of its pixels `size` square units.
+        `dark` is how far its lights are out: a hull with no power, toward a cold grey."""
         rows, cols = len(art), len(art[0])
         left, top = cx - cols * size / 2, cy - rows * size / 2
         for x, y, sx, sy in self.each(left, top, left + cols * size, top + rows * size):
@@ -9096,7 +11956,7 @@ class _Canopy:
             if 0 <= row < rows and 0 <= column < cols:
                 key = art[row][cols - 1 - column if flip else column]
                 if key != ".":
-                    self.put(x, y, _SCENE_COLORS[key])
+                    self.put(x, y, _mix(_SCENE_COLORS[key], (96, 94, 112), dark) if dark else _SCENE_COLORS[key])
 
     def line(self, x0: float, y0: float, x1: float, y1: float, color: tuple, amount: float = 1.0) -> None:
         steps = max(1, int(max(abs(x1 - x0) * self.across, abs(y1 - y0)) * 1.5))
@@ -9178,6 +12038,43 @@ def canopy_key(scene: dict, width: int | None = None, height: int | None = None)
             _OUTPUT_HEIGHT if height is None else height, canopy_across(), _PALETTE._truecolor)
 
 
+def combat_stage_points(scene: dict, width: int, height: int) -> dict | None:
+    """Where a fight's two ships are in the window and how large: centre and
+    half-extents of the pilot's hull and of the contact, x in columns and y in
+    half rows, as the canopy draws them. None where the window has no room for
+    a fight. The picture and the shots that cross it both ask here."""
+    panel_w = min(width, _box_outer_width())
+    h2 = height * 2
+    side_left = panel_w + 1
+    side = width - side_left if width - side_left >= 22 else 0
+    band_top = max(1, round(height * 0.58))
+    band = height - band_top if not side and height - band_top >= 4 else 0
+    if not (side or band):
+        return None
+    enemy = _hostile_art(scene["name"], scene["enemy"] == "patrol")
+    own = _SCENE_HULLS.get(scene["hull"], _SPLASH_SHIP)
+    if side and height >= CANOPY_STAGE_HEIGHT:
+        # Across the lower screen, the pilot's hull on the left and the
+        # contact on the right, as the band of a smaller terminal has them.
+        depth = h2 * 0.45
+        size = max(1.0, min(width * 0.26 / len(enemy[0]), depth * 0.5 / len(enemy)))
+        ex, ey = width * 0.66, h2 * 0.76
+        sx, sy, own_size = width * 0.24, h2 * 0.78, max(0.5, size * 0.6)
+    elif side:
+        size = max(1.0, min(side * 0.62 / len(enemy[0]), h2 * 0.26 / len(enemy)))
+        ex, ey = side_left + side * 0.60, h2 * 0.40
+        sx, sy, own_size = side_left + side * 0.22, h2 * 0.70, max(0.5, size * 0.45)
+    else:
+        # Low in the band: a turn's page is two rows taller than the first
+        # (its last exchange), and the contact's lock must clear it.
+        top, depth = band_top * 2, band * 2
+        size = max(1.0, depth * 0.5 / len(enemy))
+        ex, ey = width * 0.72, top + depth * 0.62
+        sx, sy, own_size = width * 0.24, top + depth * 0.66, max(0.5, size * 0.6)
+    return {"enemy": (ex, ey, len(enemy[0]) * size / 2, len(enemy) * size / 2), "enemy_size": size,
+            "own": (sx, sy, len(own[0]) * own_size / 2, len(own) * own_size / 2), "own_size": own_size}
+
+
 def canopy_cells(scene: dict, width: int, height: int) -> list[list[tuple]]:
     """The whole canopy for a `width` x `height` terminal. The console covers
     the top left, `_box_outer_width()` across and as many rows as its page
@@ -9199,13 +12096,46 @@ def canopy_cells(scene: dict, width: int, height: int) -> list[list[tuple]]:
     band_top = max(1, round(height * 0.58))
     band = height - band_top if not side and height - band_top >= 4 else 0
     kind = scene["kind"]
+    # A stage (review). On a terminal both wide and tall the console is the top
+    # left of the screen and most pages leave everything under it open: at
+    # 160x48 that is over a hundred columns by twenty-six rows of sky, with the
+    # whole picture squeezed into the column beside the console. There the
+    # lower screen is the stage: the world is drawn across it at more than
+    # twice the size, a fight is flown across it, and the column keeps the
+    # station and the name. A long page covers some of it, as a page always
+    # may; the pages a pilot lives on do not.
+    stage = bool(side) and height >= CANOPY_STAGE_HEIGHT
     if kind == "dock" and (side or band):
         economy = scene["economy"]
         glow = _mix(_SCENE_LIGHTS[economy], (140, 190, 255), 0.6)
+        look = world_look(economy, scene.get("world"))
+        own = _SCENE_HULLS.get(scene["hull"], _SPLASH_SHIP)
         if side:
-            radius = min(side * 0.7, h2 * 0.36)
-            canopy.planet(economy, side_left + side * 0.74, h2 - radius * 0.62, radius, glow)
-            canopy.station(economy, side_left + side * 0.42, h2 * 0.36, min(side * 0.25, h2 * 0.15))
+            # A world that fills the corner and runs off two edges of the
+            # screen: the station and the pilot's hull hang in front of it.
+            radius = min(side * 1.05, h2 * 0.42)
+            pcx, pcy = side_left + side * 0.7, h2 - radius * 0.3
+            if stage:
+                # Across the lower screen and off its right and bottom edges.
+                radius = min(width * 0.42, h2 * 0.62)
+                pcx, pcy = width * 0.66, h2 + radius * 0.22
+            if look and look["ring"]:
+                radius *= 0.72  # room for the ring inside the window
+            for moon_x, moon_y, size, tone in (look["moons"] if look else ()):
+                if stage:
+                    # Out over the open sky to the left of the world.
+                    canopy.moon(width * (0.08 + moon_x * 0.22), h2 * (0.66 + moon_y * 0.2),
+                                max(1.5, radius * size), tone)
+                else:
+                    canopy.moon(pcx - radius * (0.9 + moon_x * 0.7), pcy - radius * (1.25 + moon_y * 0.7),
+                                max(1.5, radius * size), tone)
+            canopy.planet(economy, pcx, pcy, radius, glow, look=look)
+            station_r = min(side * 0.25, h2 * 0.15)
+            canopy.station(economy, side_left + side * 0.42, h2 * 0.36, station_r)
+            # The pilot's own hull, moored off the station's arm: the picture
+            # is of where *this* ship is, and a refit shows in it.
+            canopy.sprite(own, side_left + side * 0.42 - station_r * 1.1, h2 * 0.36 + station_r * 1.25,
+                          max(0.6, station_r * 0.9 / len(own[0])))
             canopy.label(1, side_left + 2, [("◢ ", _SCENE_LIGHTS[economy]), (scene["station"].upper(), _SCENE_INK)], side - 3)
             tone = {"good": _SCENE_MINT, "caution": (255, 179, 71), "danger": _SCENE_ALARM}[danger_tone(scene["danger"])]
             canopy.label(2, side_left + 4, [(economy, _SCENE_SLATE), (" · ", (70, 80, 100)),
@@ -9215,46 +12145,67 @@ def canopy_cells(scene: dict, width: int, height: int) -> list[list[tuple]]:
             # above, with the station riding above its limb.
             top, depth = band_top * 2, band * 2
             radius = width * 1.6
-            canopy.planet(economy, width * 0.36, top + depth * 0.52 + radius, radius, glow, sun=(-0.25, -0.75, 0.6))
-            canopy.station(economy, width * 0.78, top + depth * 0.36, min(depth * 0.42, width * 0.12))
+            for moon_x, moon_y, size, tone in (look["moons"] if look else ()):
+                canopy.moon(width * (0.08 + moon_x * 0.34), top + depth * (0.14 + moon_y * 0.16),
+                            max(1.5, depth * size * 0.9), tone)
+            canopy.planet(economy, width * 0.36, top + depth * 0.52 + radius, radius, glow, sun=(-0.25, -0.75, 0.6),
+                          # A horizon shows a sliver of the disc: its belts are drawn
+                          # that much tighter, or the limb would be one flat color.
+                          look=dict(look, ring=None, frequency=look["frequency"] * 9, cap=look["cap"] and
+                                    (look["cap"][0] * 0.04, look["cap"][1])) if look else None)
+            station_r = min(depth * 0.42, width * 0.12)
+            canopy.station(economy, width * 0.78, top + depth * 0.36, station_r)
+            canopy.sprite(own, width * 0.78 - station_r * 2.4, top + depth * 0.3,
+                          max(0.6, station_r * 0.8 / len(own[0])))
     elif kind == "combat" and (side or band):
-        enemy = _SCENE_PATROL if scene["enemy"] == "patrol" else _SCENE_RAIDER
+        enemy = _hostile_art(scene["name"], scene["enemy"] == "patrol")
         own = _SCENE_HULLS.get(scene["hull"], _SPLASH_SHIP)
-        if side:
-            size = max(1.0, min(side * 0.62 / len(enemy[0]), h2 * 0.26 / len(enemy)))
-            ex, ey = side_left + side * 0.60, h2 * 0.40
-            sx, sy, own_size = side_left + side * 0.22, h2 * 0.70, max(0.5, size * 0.45)
-        else:
-            top, depth = band_top * 2, band * 2
-            size = max(1.0, depth * 0.55 / len(enemy))
-            ex, ey = width * 0.72, top + depth * 0.5
-            sx, sy, own_size = width * 0.24, top + depth * 0.55, max(0.5, size * 0.6)
+        points = combat_stage_points(scene, width, height)
+        (ex, ey, _half_w, _half_h), size = points["enemy"], points["enemy_size"]
+        (sx, sy, _own_w, _own_h), own_size = points["own"], points["own_size"]
         canopy.sprite(own, sx, sy, own_size)
-        canopy.sprite(enemy, ex, ey, size)
-        # The lock: four red corners around the contact, and the line to it.
         half_w, half_h = len(enemy[0]) * size / 2 + 1.5, len(enemy) * size / 2 + 1.5
-        arm_w, arm_h = half_w * 0.35, half_h * 0.35
-        for fx in (-1, 1):
-            for fy in (-1, 1):
-                corner_x, corner_y = ex + fx * half_w, ey + fy * half_h
-                canopy.line(corner_x, corner_y, corner_x - fx * arm_w, corner_y, _SCENE_ALARM)
-                canopy.line(corner_x, corner_y, corner_x, corner_y - fy * arm_h, _SCENE_ALARM)
-        if side:
-            canopy.label(1, side_left + 2, [("▲ ", _SCENE_ALARM), ("RED ALERT", _SCENE_ALARM)], side - 3)
-            canopy.label(2, side_left + 4, [(scene["name"], _SCENE_INK)], side - 5)
+        if scene.get("wreck"):
+            # Beaten and adrift: its lights out, a few embers still falling
+            # away from it, and no lock -- there is nothing left to lock.
+            canopy.sprite(enemy, ex, ey, size, dark=0.7)
+            embers = random.Random(scene["seed"])
+            for _ in range(10):
+                x = math.floor((ex + embers.uniform(-half_w, half_w) * 1.5) * canopy.across)
+                y = math.floor(ey + embers.uniform(-half_h, half_h) * 1.6)
+                glow = _mix((255, 150, 70), (120, 40, 30), embers.random())
+                if 0 <= x < canopy.pw and 0 <= y < canopy.ph:  # the band is shallow: an ember may fall outside it
+                    canopy.put(x, y, glow)
+            if side:
+                canopy.label(1, side_left + 2, [("◆ ", _SPLASH_GOLD), ("DEAD IN SPACE", _SPLASH_GOLD)], side - 3)
+                canopy.label(2, side_left + 4, [(scene["name"], _SCENE_INK)], side - 5)
+        else:
+            canopy.sprite(enemy, ex, ey, size)
+            # The lock: four red corners around the contact, and the line to it.
+            arm_w, arm_h = half_w * 0.35, half_h * 0.35
+            for fx in (-1, 1):
+                for fy in (-1, 1):
+                    corner_x, corner_y = ex + fx * half_w, ey + fy * half_h
+                    canopy.line(corner_x, corner_y, corner_x - fx * arm_w, corner_y, _SCENE_ALARM)
+                    canopy.line(corner_x, corner_y, corner_x, corner_y - fy * arm_h, _SCENE_ALARM)
+            if side:
+                canopy.label(1, side_left + 2, [("▲ ", _SCENE_ALARM), ("RED ALERT", _SCENE_ALARM)], side - 3)
+                canopy.label(2, side_left + 4, [(scene["name"], _SCENE_INK)], side - 5)
     elif kind == "void" and (side or band):
-        # Before there is a career: the title's violet world, and the Shuttle
-        # every career starts in, waiting in front of it.
+        # Before there is a career: the title's violet world. The Shuttle every
+        # career starts in is on the commission card in front of it, beside
+        # the line that names it; drawn here as well it was two ships.
         glow = (190, 150, 255)
-        if side:
-            radius = min(side * 0.7, h2 * 0.36)
-            canopy.planet("Haven", side_left + side * 0.74, h2 - radius * 0.62, radius, glow)
-            canopy.sprite(_SPLASH_SHIP, side_left + side * 0.40, h2 * 0.34, max(1.0, side * 0.3 / len(_SPLASH_SHIP[0])))
+        if stage:
+            radius = min(width * 0.42, h2 * 0.62)
+            canopy.planet("Haven", width * 0.66, h2 + radius * 0.22, radius, glow)
+        elif side:
+            radius = min(side * 1.05, h2 * 0.42)
+            canopy.planet("Haven", side_left + side * 0.7, h2 - radius * 0.3, radius, glow)
         else:
             top, depth = band_top * 2, band * 2
             radius = width * 1.6
             canopy.planet("Haven", width * 0.36, top + depth * 0.52 + radius, radius, glow, sun=(-0.25, -0.75, 0.6))
-            canopy.sprite(_SPLASH_SHIP, width * 0.78, top + depth * 0.32, max(1.0, depth * 0.3 / len(_SPLASH_SHIP)))
     elif kind == "transit":
         # The lane: long streaks of drive-light, the jump still in the glass.
         for _ in range(width * height // 40):
@@ -9322,7 +12273,7 @@ def canopy_rows(cells: list[list[tuple]], rows: range, start=lambda row: 0) -> s
 
 
 def star_chart(world: World, path: list[int], public_target: int | None, sector: int | None,
-               footer: str) -> str:
+               footer: str, *, bounds: tuple[int, int, int, int] | None = None) -> str:
     """The star map as a picture, for a terminal the canopy is drawn on
     (Thiesi/Voidrunner#30): the same projection as `spatial_map_grid`, and the
     same rules for what an uncharted system gives away, drawn the way the rest
@@ -9345,9 +12296,9 @@ def star_chart(world: World, path: list[int], public_target: int | None, sector:
     bar_rows = action_bar_rows(footer)
     legend_row = max(1, height - 2 - bar_rows)
     scene = canopy_scene(world)
-    canopy = _Canopy(width, height, canopy_across(), scene["sky"], f"chart:{sector}")
+    canopy = _Canopy(width, height, canopy_across(), scene["sky"], f"chart:{bounds or sector}")
     canopy.nebula(0.6)
-    xmin, xmax, ymin, ymax = map_bounds(sector)
+    xmin, xmax, ymin, ymax = bounds or map_bounds(sector)
     ids = sorted(map_system_ids(world, path, public_target))
     goal = map_goal(world, public_target)
     end = path[-1] if path else None
@@ -9363,7 +12314,7 @@ def star_chart(world: World, path: list[int], public_target: int | None, sector:
     shown = {sid: place(world.by_id[sid]) for sid in ids
              if xmin <= world.by_id[sid].x <= xmax and ymin <= world.by_id[sid].y <= ymax}
     # Charted space, glowing in its trades' light.
-    reach = 9.0 if sector is None else 13.0
+    reach = 9.0 if xmax - xmin > 60 else 13.0  # a system's glow, smaller on a chart of the whole galaxy
     for sid, (sx, sy) in shown.items():
         station = world.by_id[sid]
         if not station.discovered or canopy.flat:
@@ -9374,11 +12325,44 @@ def star_chart(world: World, path: list[int], public_target: int | None, sector:
             if fall > 0:
                 canopy.put(x, y, light, 0.11 * fall * fall)
     canopy.stars(0.006)
-    # Lanes between charted systems, then the route over them.
+
+    def lane(a: tuple[float, float], b: tuple[float, float], color: tuple, amount: float, dashed: bool = False) -> None:
+        """A lane from `a` towards `b`, kept inside the chart's own rows: one
+        that leaves the window runs to its edge, which is how a pilot sees
+        that the way on is in the next sector."""
+        clipped = _clip_segment(a, b, left - 2.0, top - 1.0, right + 2.0, bottom + 1.0)
+        if clipped is None:
+            return
+        (x0, y0), (x1, y1) = clipped
+        if not dashed:
+            canopy.line(x0, y0, x1, y1, color, amount)
+            return
+        length = math.hypot(x1 - x0, y1 - y0)
+        steps = max(1, int(length / 2.4))
+        for step in range(0, steps, 2):
+            canopy.line(x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps,
+                        x0 + (x1 - x0) * (step + 1) / steps, y0 + (y1 - y0) * (step + 1) / steps, color, amount)
+
+    # Lanes between charted systems, on to the edge where one leaves the
+    # window, and dashed out to each uncharted bearing a charted system links
+    # to. Then the route over them. A bearing gives away what the chart's list
+    # already does -- that there is a way on, and which way -- and nothing else.
+    bearings: dict[int, tuple[float, float]] = {}
     for sid, (sx, sy) in shown.items():
-        for other in world.by_id[sid].connections:
-            if other in shown and sid < other and world.by_id[sid].discovered and world.by_id[other].discovered:
-                canopy.line(sx, sy, *shown[other], (62, 82, 120), 0.75)
+        station = world.by_id[sid]
+        if not station.discovered:
+            continue
+        for other in station.connections:
+            neighbour = world.by_id[other]
+            if neighbour.discovered:
+                if other not in shown or sid < other:
+                    lane((sx, sy), place(neighbour), (96, 122, 170), 0.85)
+            else:
+                lane((sx, sy), place(neighbour), (128, 136, 160), 0.8, dashed=True)
+                if other not in shown and xmin <= neighbour.x <= xmax and ymin <= neighbour.y <= ymax:
+                    bearings[other] = place(neighbour)
+    for bx, by in bearings.values():
+        _chart_ring(canopy, bx, by, 1.2, (120, 126, 146), 1.0)
     legs = list(zip([world.here.id] + path, path))
     for number, (a, b) in enumerate(legs):
         if a in shown and b in shown:
@@ -9401,8 +12385,11 @@ def star_chart(world: World, path: list[int], public_target: int | None, sector:
     for sid, color in ((end, _SPLASH_GOLD), (goal, _SCENE_ALARM), (world.here.id, _SPLASH_PLASMA)):
         if sid in shown:
             _chart_ring(canopy, *shown[sid], ring, color, 1.0)
-    # Names, most important first, each where it fits.
+    # Names, most important first, each where it fits. An ordinary name keeps
+    # off a bearing's mark, which is the only thing that says the bearing is
+    # there; the ship, the objective and the route's end are named regardless.
     taken: set[tuple[int, int]] = set()
+    marks = {(math.floor(by / 2), math.floor(bx) + dx) for bx, by in bearings.values() for dx in (-1, 0, 1)}
     order = ([world.here.id, goal, end] + [sid for sid in path] +
              sorted(sid for sid in shown if world.by_id[sid].discovered))
     for sid in dict.fromkeys(order):
@@ -9427,13 +12414,14 @@ def star_chart(world: World, path: list[int], public_target: int | None, sector:
         ringed = sid in (world.here.id, goal, end)
         for column in (math.floor(sx) + (4 if ringed else 2), math.floor(sx) - (3 if ringed else 1) - len(text)):
             cells = {(row, c) for c in range(column - 1, column + len(text) + 1)}
-            if column >= 1 and column + len(text) < width - 1 and 1 <= row < legend_row and not cells & taken:
+            if (column >= 1 and column + len(text) < width - 1 and 1 <= row < legend_row and not cells & taken
+                    and (ringed or not cells & marks)):
                 canopy.label(row, column, pieces, len(text))
                 taken |= cells
                 break
     cells = canopy.cells()
     # The title and legend sit on strips of the console's glass.
-    heading = "Star Map: " + (SECTOR_NAMES[sector] if sector is not None else "Galaxy")
+    heading = map_heading(sector, bounds)
     bounds = f"X {xmin}-{xmax} {glyph('dot')} Y {ymin}-{ymax}"
     p = pal()
     title = f" {p.ink}{BOLD}{heading}{RESET}"
@@ -9459,6 +12447,25 @@ def star_chart(world: World, path: list[int], public_target: int | None, sector:
         parts.append(f"{ESC}[{row + 1};1H" + glass(text + " " * max(0, fill_to - _visible_width(text)), CANOPY_STRIP))
     parts.append(f"{RESET}{ESC}[{legend_row + 2};1H")
     return "".join(parts)
+
+
+def _clip_segment(a: tuple[float, float], b: tuple[float, float], left: float, top: float, right: float,
+                  bottom: float) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """The part of the segment a-b inside a box, or None when none of it is
+    (Liang-Barsky)."""
+    (x0, y0), (x1, y1) = a, b
+    dx, dy = x1 - x0, y1 - y0
+    low, high = 0.0, 1.0
+    for delta, near, far in ((dx, left - x0, right - x0), (dy, top - y0, bottom - y0)):
+        if delta == 0:
+            if near > 0 or far < 0:
+                return None
+            continue
+        enter, leave = sorted((near / delta, far / delta))
+        low, high = max(low, enter), min(high, leave)
+        if low > high:
+            return None
+    return (x0 + dx * low, y0 + dy * low), (x0 + dx * high, y0 + dy * high)
 
 
 def _chart_ring(canopy: "_Canopy", cx: float, cy: float, radius: float, color: tuple, amount: float) -> None:
@@ -9515,7 +12522,31 @@ def _commission_lines(p: Palette, welcome: str, callsign: str | None) -> list[st
     return lines + beside(terms, pixel_hull(ship), overhang=True)
 
 
+def launch_choice(p: Palette, callsign: str, show_terms: Callable[[], None]) -> str | None:
+    """The last question of a commission: Y launches on the standard charter,
+    H reads out the hard charter's terms and asks again for that, N or Escape
+    launches nothing. Returns the charter, or None."""
+    while True:
+        answer = confirm(f"Launch {p.gold}{callsign}{p.muted}'s career, or {p.gold}{BOLD}[H]{RESET}{p.muted} for the "
+                         "hard charter?", p, other="H")
+        if answer != "H":
+            return "standard" if answer else None
+        show_terms()
+        if confirm(f"Launch {p.gold}{callsign}{p.muted}'s career on the hard charter?", p):
+            return "hard"
+
+
+def hard_term_rows() -> list[str]:
+    """The hard charter's terms, one to a row where the page is wide enough
+    and wrapped under their mark where it is not."""
+    p = pal()
+    return [row for term in HARD_TERMS
+            for row in wrap_styled(f"{p.slate}{glyph('dot')}{RESET} {p.ink}{term}{RESET}", _page_content_width(), 2)]
+
+
 def create_career(p: Palette, info: dict, *, welcome: str | None = None) -> str | None:
+    """Register a career; returns the callsign, or None if the caller declined.
+    The charter the caller chose is left in `info["charter"]`."""
     if canopy_active():
         # On a canopy terminal the commission is a page of its own (#30): the
         # same questions, asked on the strip under it.
@@ -9530,7 +12561,10 @@ def create_career(p: Palette, info: dict, *, welcome: str | None = None) -> str 
         entered = read_line_raw(max_len=16, allowed=lambda c: c.isalnum() or bool(unicodedata.combining(c)) or c == " ").strip()
         callsign = entered or handle
         draw_page(p, title, _commission_lines(p, welcome, callsign), 0, 1)
-        if confirm(f"Launch {p.gold}{callsign}{p.muted}'s career?", p):
+        charter = launch_choice(p, callsign, lambda: draw_page(
+            p, title, _commission_lines(p, welcome, callsign) + [section("HARD CHARTER")] + hard_term_rows(), 0, 1))
+        if charter is not None:
+            info["charter"] = charter
             return callsign
         out_line(f"{p.muted}Career launch cancelled. No career was saved.{RESET}")
         return None
@@ -9558,19 +12592,34 @@ def create_career(p: Palette, info: dict, *, welcome: str | None = None) -> str 
     out_line()
     out_line(f"{p.muted}  Starting deployment: {HOME_STATION_NAME}{RESET}")
     out_line(f"{p.muted}  Vessel: Battered {starting_ship().hull_class}  │  Starting Bank: {STARTING_CREDITS:,} cr  │  Cargo: Empty Hold{RESET}")
-    if confirm(f"Launch {p.gold}{callsign}{p.muted}'s career?", p):
+    def read_out() -> None:
+        out_line(f"{p.muted}  The hard charter:{RESET}")
+        for term in HARD_TERMS:
+            out_line(f"{p.muted}    {glyph('dot')} {term}{RESET}")
+
+    charter = launch_choice(p, callsign, read_out)
+    if charter is not None:
+        info["charter"] = charter
         return callsign
     out_line(f"{p.muted}Career launch cancelled. No career was saved.{RESET}")
     return None
 
 
-def ship_gauge_rows(world: World) -> list[str]:
+def ship_gauge_rows(world: World, lead: list[str] | None = None, *, bare: bool = False) -> list[str]:
     """The cockpit: four gauges, aligned, with the silhouette beside them.
 
     Gauges first, numbers always. The bars are what the cockpit reads as at a
     glance and the numbers are what a decision is made on, so neither is ever
     the thing that gives way -- what gives way is the silhouette, then the
     gauge's width, both handled by `beside` and `_gauge_cells`.
+
+    `lead` is rows the silhouette may stand beside as well, above the gauges:
+    the deck hands it the career row, so a four-row hull stands beside four
+    rows of readings rather than hanging a blank row under three.
+
+    `bare` is the readings alone, as narrow as they go, for a deck that puts
+    its slate where the silhouette stands: no art, and a full crew is `all
+    aboard` rather than its three roles.
     """
     p = pal()
     ship = world.save.ship
@@ -9587,7 +12636,8 @@ def ship_gauge_rows(world: World) -> list[str]:
         pips = "".join(glyph("crew_on") if role in crew else glyph("crew_off") for role in CREW_ROLES)
         rows.append(["CREW", f"{p.mint}{pips}{RESET}",
                      f"{len(crew)}/{len(CREW_ROLES)}",
-                     ", ".join(CREW_ROLES[role]["label"] for role in crew) or "flying alone"])
+                     "all aboard" if bare and len(crew) == len(CREW_ROLES)
+                     else ", ".join(CREW_ROLES[role]["label"] for role in crew) or "flying alone"])
     if world.save.pilot.notoriety:
         # Scaled against the chance the notoriety actually buys, not against the
         # raw count, which has no ceiling: a full bar means a full patrol risk.
@@ -9606,12 +12656,140 @@ def ship_gauge_rows(world: World) -> list[str]:
                   styles=[["label", "value", "value", condition if number == 0 else "text"]
                           for number in range(len(rows))],
                   optional=(3,))[1:]  # the headers are the gauge labels themselves
+    if bare:
+        return list(lead or []) + drawn
     # Tinted before it is laid in: a row that carries the art is already styled,
     # so raw art would be the one thing on the deck with no role (#493 review).
-    return beside(drawn, portrait(ship_portrait(ship, "compact"),
-                                  "danger" if hull_condition(ship) == "Critical" else
-                                  "caution" if hull_condition(ship) != "Intact" else "info"),
+    return beside(list(lead or []) + drawn,
+                  portrait(ship_portrait(ship, "compact"),
+                           "danger" if hull_condition(ship) == "Critical" else
+                           "caution" if hull_condition(ship) != "Intact" else "info"),
                   overhang=True)
+
+
+# The purser's slate (review). On a wide terminal the deck's panel is 112
+# columns and its cockpit -- the career row, the gauges and the hull beside
+# them -- uses the left sixty: the right half of the screen a pilot looks at
+# most was empty. It now holds what a trader opens three pages to find out,
+# every time they dock: what the hold would bring here against what it cost,
+# what this station sells cheap, what it pays well for, and the best run the
+# ledger knows from here. Four rows beside the four the cockpit already had, so
+# the deck is no taller. Everything on it is on a page the pilot can open --
+# this market, their own hold, the ledger's leads -- so it shows nothing they
+# could not already know. It stands where the hull's silhouette stood: a
+# terminal with room for the slate has the ship itself in its window, drawn
+# many times the size. At 80 columns there is no room for it, and the deck is
+# the deck it was, silhouette and all.
+DECK_SLATE_MIN = 36   # columns of slate worth having
+DECK_SLATE_GAP = 3
+
+
+def _slate_fit(items: list[tuple[str, str]], room: int, empty: str) -> str:
+    """As many whole items as fit in `room`, three spaces apart, and how many
+    did not; never half an item. Each item is (plain text, styled text)."""
+    p = pal()
+    shown, used = [], 0
+    for index, (text, styled) in enumerate(items):
+        more = len(items) - index - 1
+        tail = len(f"   +{more}") if more else 0
+        need = len(text) + (3 if shown else 0)
+        if used + need + tail > room:
+            break
+        shown.append(styled)
+        used += need
+    if not shown:
+        return f"{p.slate}{empty if not items else f'{len(items)} here'}{RESET}"
+    left = len(items) - len(shown)
+    return "   ".join(shown) + (f"   {p.slate}+{left}{RESET}" if left else "")
+
+
+def deck_leads(world: World) -> list[dict]:
+    """The ledger's ranked leads from here, kept until the day, the station,
+    the credits or the hold change: the deck is drawn after every action and a
+    long career's ledger is forty markets."""
+    save = world.save
+    key = (save.turn, save.current_system, save.pilot.credits, tuple(sorted(save.cargo.items())),
+           len(save.market_memory))
+    cached = getattr(world, "_deck_leads", None)
+    if cached is None or cached[0] != key:
+        cached = world._deck_leads = (key, trade_opportunities(world))
+    return cached[1]
+
+
+def deck_slate_rows(world: World, room: int) -> list[str]:
+    """The slate's four rows, each fitted to `room` columns."""
+    p = pal()
+    here, save = world.here, world.save
+    room -= 7  # the label column
+    cargo, cheap, pays = [], [], []
+    promised = contract_cargo(world)
+    for commodity, quantity in sorted(save.cargo.items(), key=lambda item: -item[1] * COMMODITIES[item[0]]["base"]):
+        label = COMMODITIES[commodity]["label"]
+        if commodity in promised and quantity <= promised[commodity][0]:
+            # Every unit of it is promised: what it would sell for is not the question.
+            cargo.append((f"{quantity} {label} for a contract", f"{p.ink}{quantity} {label}{RESET} {p.gold}for a contract{RESET}"))
+            continue
+        if not COMMODITIES[commodity]["legal"] and here.economy != "Haven":
+            cargo.append((f"{quantity} {label} no sale", f"{p.ink}{quantity} {label}{RESET} {p.tone('danger')}no sale{RESET}"))
+            continue
+        delta = sell_price_for(world, here.id, commodity) * quantity - cargo_cost_preview(world, commodity, quantity)
+        cargo.append((f"{quantity} {label} {delta:+,}",
+                      f"{p.ink}{quantity} {label}{RESET} {p.tone('good' if delta > 0 else 'danger' if delta < 0 else 'label')}"
+                      f"{BOLD}{delta:+,}{RESET}"))
+    quotes = []
+    for commodity, info in COMMODITIES.items():
+        if not info["legal"] and here.economy != "Haven":
+            continue
+        ladder = price_ladder(commodity)
+        quote = price_for(world, here.id, commodity)
+        span = max(1, ladder[-1] - ladder[0])
+        quotes.append(((quote - ladder[0]) / span, commodity, quote, price_standing(quote, ladder)[0]))
+    for _, commodity, quote, word in sorted(quotes):
+        if word == "cheap":
+            cheap.append((f"{COMMODITIES[commodity]['label']} {quote}",
+                          f"{p.ink}{COMMODITIES[commodity]['label']}{RESET} {p.tone('good')}{quote}{RESET}"))
+    for _, commodity, quote, word in sorted(quotes, reverse=True):
+        if word == "dear":
+            sale = sell_price_for(world, here.id, commodity)
+            pays.append((f"{COMMODITIES[commodity]['label']} {sale}",
+                         f"{p.ink}{COMMODITIES[commodity]['label']}{RESET} {p.tone('caution')}{sale}{RESET}"))
+    leads = deck_leads(world)
+    if leads:
+        lead = leads[0]
+        what = f"{lead['quantity']} {COMMODITIES[lead['commodity']]['label']}"
+        where = world.by_id[lead["destination"]].name
+        jumps = plural(len(lead["legs"]), "jump")
+        margin = f"+{lead['margin']:,}"
+        forms = [(f"{what} to {where}, {jumps}", margin), (f"{what} to {where}", margin),
+                 (f"{COMMODITIES[lead['commodity']]['label']} to {where}", margin)]
+        text, margin = next((form for form in forms if len(form[0]) + 2 + len(form[1]) <= room), forms[-1])
+        text = _fit_text(text, max(0, room - 2 - len(margin)))
+        run = f"{p.ink}{text}{RESET}  {gain(margin)}"
+    else:
+        run = f"{p.slate}none the ledger knows yet{RESET}"
+
+    def row(label: str, body: str) -> str:
+        return f"{p.slate}{label:<7}{RESET}{body}"
+
+    return [row("CARGO", _slate_fit(cargo, room, "hold empty")),
+            row("CHEAP", _slate_fit(cheap, room, "nothing under the usual price")),
+            row("PAYS", _slate_fit(pays, room, "nothing over the usual price")),
+            row("LEAD", run)]
+
+
+def deck_with_slate(world: World, cockpit: list[str]) -> list[str] | None:
+    """The cockpit's rows with the slate to their right, or None where the
+    panel has no room for a slate worth having."""
+    p = pal()
+    body = max([_visible_width(row) for row in cockpit] or [0])
+    room = _page_content_width() - body - DECK_SLATE_GAP - 3  # a rule and two spaces
+    if room < DECK_SLATE_MIN:
+        return None
+    slate = deck_slate_rows(world, room)
+    rows = list(cockpit) + [""] * max(0, len(slate) - len(cockpit))
+    rule = f"{p.deep}{glyph('rule_v')}{RESET}"
+    return [f"{_pad(row, body + DECK_SLATE_GAP)}{rule}  {slate[index]}" if index < len(slate) else row
+            for index, row in enumerate(rows)]
 
 
 def _gauge_cells() -> int:
@@ -9630,11 +12808,21 @@ def deck_alert_rows(world: World) -> list[str]:
     rows: list[str] = []
     if ship.hull_hp * 5 <= hull_hp_max(ship):
         rows.append(alert("danger", "CRITICAL HULL",
-                          f"destruction costs {salvage_fee(ship)}cr salvage", key_label("Y", "repair")))
+                          f"destruction costs {tug_fee(world)}cr salvage", key_label("Y", "repair")))
     costs = [fuel_cost_for_jump(here, world.by_id[sid], ship) for sid in here.connections]
     if costs and ship.fuel < min(costs):
         rows.append(alert("danger", "LOW FUEL", f"cheapest jump needs {min(costs)}",
                           key_label("Y", f"refuel {FUEL_PRICE}cr/unit")))
+    if world.save.regatta:
+        # Which career this is, on every deck of it, and the way back.
+        rows.append(alert("note", "Regatta", f"{regatta_name(world.save.regatta)}; your own career waits",
+                          key_label("R", "table")))
+    if (blocker := flight_blocker(world)) is not None:
+        rows.append(alert("caution", "No jumps left today",
+                          f"{world.flight_per_day} more at midnight, in {flight_wait()}", key_label("Z", "lay up")))
+    if dock_work_open(world):
+        rows.append(alert("note", "Dock work", f"a day's shift pays {DOCK_WORK_PAY}cr and patches the hull",
+                          key_label("F", "foreman")))
     if has_contraband(world):
         rows.append(alert("caution", "Contraband aboard", "customs risk at this station",
                           key_label("D", "jettison")))
@@ -9642,10 +12830,6 @@ def deck_alert_rows(world: World) -> list[str]:
     if wage and pilot.credits < wage:
         rows.append(alert("caution", "Wages unaffordable", f"{wage}cr due next jump",
                           key_label("K", "crew")))
-    event = world.save.active_event
-    if event:
-        rows.append(alert("caution", event["description"],
-                          f"{plural(event['turns_remaining'], 'day')} left", key_label("T", "ledger")))
     rows += due_here_alert_rows(world)
     rows += deadline_alert_rows(world)
     mission = tracked_mission(world)
@@ -9657,13 +12841,6 @@ def deck_alert_rows(world: World) -> list[str]:
             left = max(0, mission.deadline_turn - world.save.turn)
             detail += f"  {gauge(left, max(1, MISSION_BOARD_DAYS), 6, tone='caution' if left <= 2 else 'good')}"
         rows.append(alert("note", f"Tracked {kind}", detail, key_label("C", "chart")))
-    # The deck replaces the resume banner now that a screen clears (issue #516),
-    # and everything that banner said is on this screen already -- the station,
-    # the day and the credits in the status band, the tracked contract two rows
-    # up -- except a futures order that has come due. That is the one thing on it
-    # a caller had to act on, so it belongs here rather than on a screen wiped
-    # before it can be read.
-    rows += futures_alert_rows(world)
     if world.save.flags.get("archive_v1_started") and not archive_finished(world):
         rows.append(alert("note", "Archive", archive_objective(world), key_label("N", "contacts")))
     if wage and pilot.credits >= wage:
@@ -9705,40 +12882,6 @@ def due_here_alert_rows(world: World) -> list[str]:
     return rows
 
 
-def futures_alert_rows(world: World) -> list[str]:
-    """Each matured futures order: where it waits, and why one here has not loaded.
-
-    One count of "orders ready to settle" pointed at the market even when the
-    goods sat at another station. An order here settles on its own as the ship
-    docks, so one still waiting here means the hold is too full for it, which
-    is the one thing the pilot has to fix (issue #41).
-    """
-    rows = []
-    hops = None
-    free = cargo_capacity(world.save.ship) - sum(world.save.cargo.values())
-    for order in world.save.active_futures:
-        if world.save.turn < order.settle_turn:
-            continue
-        goods = f"{order.quantity} {COMMODITIES[order.commodity]['label']}"
-        if order.origin_system == world.here.id:
-            # `settle_futures_contracts` loads a ready order here as the ship
-            # docks unless the hold is too small: that is the only way one waits.
-            rows.append(alert("caution", f"Futures #{order.id} ready HERE",
-                              f"{goods} needs {order.quantity} hold, {max(0, free)} free",
-                              key_label("M", "market")))
-        else:
-            hops = bfs_hops(world.by_id, world.here.id) if hops is None else hops
-            jumps = hops.get(order.origin_system)
-            where = _mission_plain(world.by_id[order.origin_system].name) + (
-                f", {plural(jumps, 'jump')}" if jumps else "")
-            rows.append(alert("note", f"Futures #{order.id} ready", f"{goods} at {where}",
-                              key_label("C", "chart")))
-    return rows
-
-
-# The service menu, as (key, label) with a short "what is in there" tail. The
-# tail is what turns a wall of twelve identical entries into a screen a caller
-# can read: it says how many offers are on the board without opening it.
 def affordable_upgrades(world: World) -> int:
     """Yard upgrades the balance covers now; not "newly", which would need saved state.
     Yard prices only: a workshop's cheaper install also wants materials and a visit."""
@@ -9746,6 +12889,39 @@ def affordable_upgrades(world: World) -> int:
     return sum(1 for key, upgrade in UPGRADES.items()
                if getattr(ship, f"{key}_tier") < upgrade["max_tier"]
                and upgrade["cost"](getattr(ship, f"{key}_tier")) <= credits)
+
+
+# The staged opening (review). A first career's first deck listed
+# fourteen services at one weight: a ledger with nothing in it, an archive, two
+# factions and a hall of fame beside the four things a first flight is made of.
+# The rules are gentle; that screen was not. A pilot's first career now opens
+# on what a first turn needs and the rest arrives as it starts to matter: the
+# books and the views after the first jump, the people after the third. A
+# service that has not arrived yet still answers its key -- the Guide names
+# them all -- and a pilot who has retired once sees everything from day zero.
+DECK_SERVICE_DAY = {"T": 1, "V": 1, "H": 1, "N": 3}
+
+
+def deck_service_day(world: World, key: str) -> int:
+    """The day a deck service arrives for this career: 0 is from the start."""
+    save = world.save
+    if save.pilot.retirements or key not in DECK_SERVICE_DAY:
+        return 0
+    # Whatever the pilot is already involved with is on the deck, whatever the day.
+    involved = {"N": (any(save.pilot.reputation.get(faction) or faction in save.faction_stories
+                          for faction in (FACTION_CONCORD, FACTION_BLACKWAKE))
+                      or bool(save.flags.get("archive_v1_started")) or bool(save.tales)),
+                "T": save.trading_ledger.since_day is not None}
+    return 0 if involved.get(key) else DECK_SERVICE_DAY[key]
+
+
+DECK_SERVICE_NAMES = {"T": "Ledger", "V": "Viewport", "H": "Hall of Fame", "N": "Contacts"}
+
+
+def deck_services_arriving(world: World) -> list[tuple[str, str]]:
+    """The services that reach the deck today, for the arrival that brings them."""
+    day = world.save.turn
+    return [(key, name) for key, name in DECK_SERVICE_NAMES.items() if day and deck_service_day(world, key) == day]
 
 
 def deck_service_entries(world: World) -> list[tuple[str, str]]:
@@ -9757,17 +12933,65 @@ def deck_service_entries(world: World) -> list[tuple[str, str]]:
     # came to ask what the numbers meant (issue #518). The counts agree in
     # number too; `Chart 1 links` was reported from a real screen.
     upgrades = affordable_upgrades(world)
-    yard = f"Yard: {plural(upgrades, 'upgrade')} affordable" if upgrades else "Yard repair/refit"
-    entries = [("M", f"Market: {plural(goods, 'good')}"), ("Y", yard),
-               ("B", f"Board: {plural(offers, 'offer')}"),
+    # Every label fits a third of an 80-column console, so the grid is three
+    # columns and five rows there instead of two and seven: the deck is the
+    # screen a pilot looks at most, and the rows it gives back are the window
+    # (the canopy's band is the bottom ten rows of 80x24). Row by row it runs
+    # from what a turn is made of -- trade, fly, take work -- to the ship and
+    # its books, the people, and last the pages nobody opens twice a session.
+    yard = f"Yard: {plural(upgrades, 'upgrade')}" if upgrades else "Yard repair/refit"
+    entries = [("M", f"Market: {plural(goods, 'good')}"),
                ("C", f"Chart: {plural(len(world.here.connections), 'link')}"),
-               ("S", "Status"), ("H", "Hall of Fame"),
-               ("G", "Guide"), ("N", "Archive"), ("T", "Ledger"),
-               ("V", "Viewport"), ("O", "Display"), ("Q", "Disembark")]
+               ("B", f"Board: {plural(offers, 'offer')}"),
+               ("Y", yard), ("S", "Status"), ("T", "Ledger"),
+               ("N", "Contacts"),
+               ("V", "Viewport"), ("H", "Hall of Fame"), ("G", "Guide"),
+               ("O", "Display")]
+    # Disembark is not in the grid: the action bar under it always says
+    # `[Q] Exit`, and as the grid's last entry it was, on the days the count
+    # came out one over a multiple of three, a row of window to itself.
+    if dispatch_order(world) is not None:
+        entries.insert(len(entries) - 1, ("J", "Dispatch"))
+    day = world.save.turn
+    entries = [(key, label) for key, label in entries if deck_service_day(world, key) <= day]
     if landmark_available_here(world):
-        entries.append(("L", world.landmark["label"]))
-    entries += [("P", "Concord"), ("W", "Blackwake")]
+        label = landmark_here(world)["label"].removeprefix("the ")
+        entries.append(("L", label[:1].upper() + label[1:]))
     return entries
+
+
+def dispatch_deck_row(world: World) -> str | None:
+    """The deck's one row about today's order: what it asks and what it pays
+    while it is open, the streak once it is flown. None where there is no
+    dispatch. One row and no rule: the deck's rows are the window's."""
+    order = dispatch_order(world)
+    if order is None:
+        return None
+    record = dispatch_record(world.save)
+    if dispatch_flown(world, order):
+        running = f"{record['streak']} days running; " if record["streak"] > 1 else ""
+        return alert("good", "DISPATCH flown", f"{running}a new order tomorrow")
+    reward = dispatch_reward(world.save, dispatch_streak(record, order["day"]) + 1)
+    return alert("note", "DISPATCH", dispatch_text(order, short=True), gain(f"+{reward:,}cr"))
+
+
+def wire_deck_row(world: World, user_id: int | None = None) -> str | None:
+    """The newest thing another pilot on this board did, as one deck row, or
+    None when there is nothing recent. A pilot's own news is not news to them."""
+    floor = time.time() - WIRE_DECK_DAYS * 86400
+    for item in world.board_wire():
+        if item["user_id"] != user_id and item["at"] >= floor:
+            return alert("note", "WIRE", _fit_text(wire_line(item), max(8, _page_content_width() - 8)))
+    return None
+
+
+def deck_wire_row(world: World) -> str | None:
+    """The deck's one row from outside the ship: today's order while it is
+    open, and once it is flown the board's news, or the streak if there is none."""
+    order = dispatch_order(world)
+    if order is not None and not dispatch_flown(world, order):
+        return dispatch_deck_row(world)
+    return wire_deck_row(world, world.wire_user) or dispatch_deck_row(world)
 
 
 def station_deck_lines(world: World, *, expanded: bool = False) -> list[str]:
@@ -9778,9 +13002,14 @@ def station_deck_lines(world: World, *, expanded: bool = False) -> list[str]:
     grid can still press one.
     """
     ship, pilot, here = world.save.ship, world.save.pilot, world.here
-    lines = list(status_band(world))
-    lines.append(section("SHIP"))
-    lines += ship_gauge_rows(world)
+    # The station on its own row, then the career and the gauges as one block
+    # with the hull beside all of it: no rule between them and no blank row
+    # under the gauges, which is two rows of window at 80x24.
+    station, career = status_band(world)
+    lines = [station] + (deck_with_slate(world, ship_gauge_rows(world, lead=[career], bare=True))
+                         or ship_gauge_rows(world, lead=[career]))
+    if (wire := deck_wire_row(world)) is not None:
+        lines.append(wire)
     alerts = deck_alert_rows(world)
     if alerts:
         lines.append(section("ALERTS"))
@@ -9797,8 +13026,7 @@ def station_deck_lines(world: World, *, expanded: bool = False) -> list[str]:
             "  ".join([chip("charted", f"{charted}/{len(world.galaxy)}"),
                        chip("kills", str(pilot.kills)),
                        chip("contracts", str(pilot.missions_completed)),
-                       chip("open", str(len(world.save.active_missions))),
-                       chip("orders", str(len(world.save.active_futures)))]),
+                       chip("open", str(len(world.save.active_missions)))]),
         ]
         crew = [f"{crew_name(world, role)} ({info['label']}, {CREW_SERVICE_LEVELS[crew_level(ship, role)][1]})"
                 for role, info in CREW_ROLES.items() if getattr(ship, f"has_{role}")]
@@ -9807,8 +13035,7 @@ def station_deck_lines(world: World, *, expanded: bool = False) -> list[str]:
 
 
 def screen_station_menu(p: Palette, world: World) -> str:
-    completed = settle_futures_contracts(world)
-    completed += check_mission_completions(world)
+    completed = check_mission_completions(world)
     if completed:
         world.commit()
     if is_stranded(world):
@@ -9836,7 +13063,8 @@ def screen_station_menu(p: Palette, world: World) -> str:
         title = world.pending_promotions[-1]
         rank = next((number for number, (_, name) in enumerate(RANKS) if name == title), 0)
         play_scene(lambda w, h: _EmblemScene(w, h, kind="rank", rank=rank, title=f"Promoted  ·  {title}",
-                                             detail="rank retained for this career", seed=_scene_seed(world, "rank")))
+                                             detail=RANK_PERKS[rank] or "rank retained for this career",
+                                             seed=_scene_seed(world, "rank")))
     earned = list(world.pending_accolades)
     world.pending_accolades.clear()
     # A rank's achievement is the promotion's own moment: listed, not played twice.
@@ -9844,7 +13072,8 @@ def screen_station_menu(p: Palette, world: World) -> str:
     if ceremony:
         play_scene(lambda w, h: _accolade_scene(w, h, ceremony, seed=_scene_seed(world, "accolades")))
     completed[0:0] = accolade_announcements(earned)
-    completed[0:0] = [f"Promoted to {title}; rank retained for this career." for title in world.pending_promotions]
+    completed[0:0] = [line for title in world.pending_promotions
+                      for line in (f"Promoted to {title}; rank retained for this career.", rank_perk_line(title)) if line]
     world.pending_promotions.clear()
     completed[0:0] = world.hop_report
     world.hop_report = []
@@ -9852,17 +13081,35 @@ def screen_station_menu(p: Palette, world: World) -> str:
     notes, world.launch_notes = world.launch_notes, []
     page, expanded = 0, False
     while True:
-        lines = station_deck_lines(world, expanded=expanded)
-        if notes or completed:
-            lines[0:0] = notes + [result_row(message) for message in completed]
+        lines = notes + station_deck_lines(world, expanded=expanded)
         footer = "[<] Prev [>] Next [X] Compact [Q] Exit: " if expanded else "[<] Prev [>] Next [X] Expand [Q] Exit: "
-        choice, page, count = _draw_service_page(p, f"Command Deck: {world.save.pilot.credits:,}cr", lines, footer, page)
+        title = f"Command Deck: {world.save.pilot.credits:,}cr"
+        if completed:
+            lines[len(notes):len(notes)] = deck_result_rows(completed, lines, title, footer)
+        choice, page, count = _draw_service_page(p, title, lines, footer, page)
         if (moved := page_step(choice, page, count)) is not None: page = moved
         elif choice == "X": expanded, page = not expanded, 0
         # Every key the deck advertises is a key the deck answers -- `K` opens
         # the roster the crew alert names, rather than redrawing (#493 review).
-        elif choice in "MYBCSHGTQKLDPWONV" and len(choice) == 1:
+        elif choice in "MYBCSHGTQKLDPWONVJFZR" and len(choice) == 1:
             return choice
+
+
+def screen_dock_work(p: Palette, world: World) -> None:
+    page = 0
+    while True:
+        key, page, count = _draw_service_page(p, f"Freeport Docks: {world.save.pilot.credits:,}cr", dock_work_lines(world),
+                                              "[W] Work a shift [B] Back [<>] Page: ", page)
+        if key in ("B", "Q"):
+            return
+        if (moved := page_step(key, page, count)) is not None:
+            page = moved
+        elif key == "W":
+            lines = work_dock_shift(world)
+            world.commit()
+            # The deck that follows lists the day with a journey's results.
+            report_hop(world, lines)
+            return
 
 
 def select_display_style(world: World, style: str) -> bool:
@@ -10005,9 +13252,60 @@ def screen_display_options(p: Palette, world: World) -> None:
             result, page = f"{label}: {DISPLAY_STYLES[style]}.", 0
 
 
+def next_site(world: World) -> dict | None:
+    """The site the last record a pilot read points to, while that is still
+    worth going to: the second once the first is investigated, the last once
+    the second is, and nothing after that or before the first."""
+    flags = world.save.flags
+    if not flags.get("landmark_investigated"):
+        return None
+    if not flags.get("landmark2_investigated"):
+        return world.far_site
+    return None if flags.get("landmark3_investigated") else world.last_site
+
+
+def far_site_bearing(world: World) -> int | None:
+    """The system the last record read points to; see `next_site`."""
+    site = next_site(world)
+    return None if site is None else site["system_id"]
+
+
+def landmark_here(world: World) -> dict | None:
+    """The site with unclaimed salvage at this system, if there is one."""
+    if world.here.id == world.landmark["system_id"] and not world.save.flags.get("landmark_investigated"):
+        return world.landmark
+    if world.here.id == far_site_bearing(world):
+        return next_site(world)
+    return None
+
+
 def landmark_available_here(world: World) -> bool:
-    return (world.here.id == world.landmark["system_id"]
-            and not world.save.flags.get("landmark_investigated"))
+    return landmark_here(world) is not None
+
+
+def discovery_site(world: World) -> tuple[dict, bool] | None:
+    """The site the Discovery view shows and whether its salvage is claimed:
+    the one here, else the last one the pilot investigated."""
+    here = landmark_here(world)
+    if here is not None:
+        return here, False
+    if world.save.flags.get("landmark3_investigated"):
+        return world.last_site, True
+    if world.save.flags.get("landmark2_investigated"):
+        return world.far_site, True
+    if world.save.flags.get("landmark_investigated"):
+        return world.landmark, True
+    return None
+
+
+def far_site_lead(world: World) -> str | None:
+    """Where the first site's record says to go, for as long as it matters."""
+    bearing = far_site_bearing(world)
+    if bearing is None:
+        return None
+    system = world.by_id[bearing]
+    which = "one more bearing, the last" if next_site(world) is world.last_site else "a second bearing"
+    return f"Its record carries {which}: {system.x},{system.y} in {sector_for(system)}. The route planner will take it."
 
 
 def screen_dump_contraband(p: Palette, world: World) -> None:
@@ -10040,6 +13338,10 @@ ARCHIVE_RECORDS = {
         "The listening post recorded unregistered rescue corridors long after the authorities declared them empty. Its final operator kept the beacons lit for whoever still needed them.",
         "Mara's annotation: a public edition can preserve the rescue story while protecting the passengers' names.",
     ],
+    "the Last Beacon": [
+        "The buoy's log is one line a day for sixty-one years, in a dozen hands: light kept, all well. Under the last entry someone has written the next date and left the line blank.",
+        "Nobody was posted here. Whoever passed kept it lit and wrote the line. There is a pen on a cord beside the log.",
+    ],
 }
 
 
@@ -10059,16 +13361,25 @@ def archive_destination(world: World) -> int:
 def investigate_landmark(world: World) -> list[str]:
     if world.save.pending_travel is not None: raise ValueError("Finish the current journey first.")
     if not landmark_available_here(world): raise ValueError("This site has no unclaimed salvage here.")
-    landmark = world.landmark
-    world.save.flags["landmark_investigated"] = True
+    landmark = landmark_here(world)
+    far, last = landmark is world.far_site, landmark is world.last_site
+    world.save.flags["landmark3_investigated" if last else "landmark2_investigated" if far else "landmark_investigated"] = True
     world.save.pilot.credits += landmark["reward_credits"]
     world.save.pilot.note(f"Investigated {landmark['label']} (+{landmark['reward_credits']}cr)")
     world.save.pilot.highlight(f"Investigated {landmark['label']} (+{landmark['reward_credits']}cr).")
     lines = [f"Salvage recovered: +{landmark['reward_credits']}cr."]
+    if last:
+        # The last record is the whole of it: there is nowhere further to send a pilot.
+        return lines + ARCHIVE_RECORDS[landmark["label"]]
+    if far:
+        # The second site keeps its own record: what happened here, in the place's
+        # own words, and where it says to go next.
+        return lines + [ARCHIVE_RECORDS[landmark["label"]][0], far_site_lead(world)]
+    lines.append(far_site_lead(world))
     if world.save.flags.get("archive_v1_started"):
         world.save.flags["archive_v1_recovered"] = True
         lines += ["Archive record recovered. Return to Mara at Freeport."] + ARCHIVE_RECORDS[landmark["label"]]
-    else: lines.append("An intact record remains. Mara Venn at Freeport may know its value. [N] Archive Contacts.")
+    else: lines.append("An intact record remains. Mara Venn at Freeport may know its value. [N] Contacts.")
     return lines
 
 
@@ -10167,7 +13478,82 @@ def archive_lines(world: World) -> list[str]:
     if not flags.get("archive_v1_started"):
         lines.append("Visiting the site is required; scanning it is not enough.")
     lines.append(f"{p.slate}Ordinary fuel, wages and travel risks apply. Standing stays within -100 to 100.{RESET}")
+    lines.append(f"{p.slate}[F] Files: what the sectors' docks have told you, {sum(world.save.tales.values())} of "
+                 f"{len(SECTOR_NAMES) * len(SECTOR_STORY_AT)} parts.{RESET}")
     return lines
+
+
+# Contacts (review). The deck listed Concord, Blackwake and the Archive as
+# three services among fourteen, at the same weight as the market and the
+# chart, and a pilot opens each perhaps five times in a career. They are three
+# people, and one entry now: Contacts lists each with the one thing a pilot
+# opens their page to learn -- how far the commission or the Cartel's regard is,
+# what Mara's assignment wants next -- and a key to that page. The deck is
+# twelve services and four rows where it was fourteen and five. The pages
+# themselves are what they were, and [P] and [W] still open theirs from the
+# deck for anyone whose fingers know them.
+CONTACT_KEYS = {"P": "Concord", "W": "Blackwake", "A": "Archive"}
+
+
+def contact_lines(world: World) -> list[str]:
+    """Who has work or standing for the pilot, one row each, and the key to their page."""
+    p = pal()
+    save = world.save
+    rows = []
+    for key, faction in (("P", FACTION_CONCORD), ("W", FACTION_BLACKWAKE)):
+        info = FACTION_MEMBERSHIPS[faction]
+        standing = save.pilot.reputation.get(faction, 0)
+        if getattr(save.pilot, info["field"]):
+            active = faction_perk_active(world, faction)
+            status = f"{p.tone('good' if active else 'bad')}member, perk {'active' if active else 'suspended'}{RESET}"
+        else:
+            enough = standing >= info["threshold"]
+            status = (f"{p.tone('good' if enough else 'label')}{standing} of {info['threshold']} standing"
+                      + (", enough to join" if enough else "") + RESET)
+        rows.append([key_label(key, info["contact"]), f"{p.slate}{FACTION_LABEL[faction]}{RESET}", status])
+    # Short enough that the three rows stay a table at 80 columns: where the
+    # record is and what it wants is on Mara's own page.
+    if archive_finished(world):
+        errand = "assignment complete"
+    elif save.flags.get("archive_v1_recovered"):
+        errand = "record aboard"
+    elif save.flags.get("archive_v1_started"):
+        errand = "record to recover"
+    else:
+        errand = "assignment open"
+    files = f"files {sum(save.tales.values())}/{len(SECTOR_NAMES) * len(SECTOR_STORY_AT)}"
+    rows.append([key_label("A", "Mara Venn"), f"{p.slate}Freeport Archive{RESET}", f"{p.ink}{errand}; {files}{RESET}"])
+    return [f"{p.slate}Who has work or standing for you. Each has a page of their own.{RESET}",
+            section("WHO")] + _option_table(rows)
+
+
+def screen_contacts(p: Palette, world: World) -> None:
+    page = 0
+    footer = "".join(f"[{key}] {name} " for key, name in CONTACT_KEYS.items()) + "[B] Back [<>] Page: "
+    while True:
+        key, page, count = _draw_service_page(p, "Contacts", contact_lines(world), footer, page)
+        if key in ("B", "Q"):
+            return
+        if (moved := page_step(key, page, count)) is not None:
+            page = moved
+        elif key == "P":
+            screen_concord_commission(p, world)
+        elif key == "W":
+            screen_blackwake_made(p, world)
+        elif key == "A":
+            screen_archive(p, world)
+
+
+def screen_sector_files(p: Palette, world: World) -> None:
+    page = 0
+    while True:
+        told = sum(world.save.tales.values())
+        action, page, count = _draw_service_page(p, f"Sector Files: {told}/{len(SECTOR_NAMES) * len(SECTOR_STORY_AT)}",
+                                                 sector_file_lines(world), "[B] Back [<>] Page: ", page)
+        if action in ("B", "Q"):
+            return
+        if (moved := page_step(action, page, count)) is not None:
+            page = moved
 
 
 def screen_archive(p: Palette, world: World) -> None:
@@ -10180,13 +13566,18 @@ def screen_archive(p: Palette, world: World) -> None:
             elif flags.get("archive_v1_recovered") and world.here.id == 0: actions = "P/S/"
             elif flags.get("archive_v1_started") and not flags.get("archive_v1_recovered") and world.here.id == world.landmark["system_id"]: actions = "I/"
             else: actions = "R/"
+        actions += "F/"  # the sector files are open whatever the assignment's stage
         action, page, count = _draw_service_page(p, f"Archive {world.save.pilot.credits:,}cr", result + archive_lines(world),
-                                                _detail_action_bar(actions, {"A": "Accept", "I": "Investigate", "P": "Publish", "S": "Sell", "R": "Route"}), page)
+                                                _detail_action_bar(actions, {"A": "Accept", "I": "Investigate", "P": "Publish", "S": "Sell", "R": "Route",
+                                                                             "F": "Files"}), page)
         if action in ("B", "Q"): return
         if (moved := page_step(action, page, count)) is not None:
             page = moved
             continue
         if not action or action not in actions.split("/"): continue
+        if action == "F":
+            screen_sector_files(p, world); page = 0
+            continue
         if action == "R":
             screen_auto_route(p, world, destination=archive_destination(world)); page = 0
             continue
@@ -10254,6 +13645,34 @@ PORTRAITS = {
                 "  __[::][::]__",
                 " <|==[][][]==|>",
                 "   ==      =="
+            ]
+        },
+        "Argosy": {
+            "large": [
+                "    [##] [##] [##] [##] [##]",
+                "  __|__|_|__|_|__|_|__|_|__|___",
+                " /  []     A R G O S Y      []  >",
+                " \\_____   ____________   ______/",
+                "    [====]     [====]    [====]"
+            ],
+            "compact": [
+                "  [#][#][#][#]",
+                " <|==========|>",
+                "   ==  ==  =="
+            ]
+        },
+        "Frigate": {
+            "large": [
+                "             ___/\\___",
+                "      ______/_[]||[]_\\______===>",
+                " <===|____   FRIGATE   ____|====>",
+                "      \\_____  _||_  ________/===>",
+                "            \\_/__\\_/"
+            ],
+            "compact": [
+                "     __/\\__  =>",
+                " <==|_[]|[]_|==>",
+                "     \\_||_/  =>"
             ]
         }
     },
@@ -10394,6 +13813,21 @@ PORTRAITS = {
                 "    ___|___",
                 "  ==[_____] =="
             ]
+        },
+        "the Last Beacon": {
+            "large": [
+                "              \\  |  /",
+                "            --  (@)  --",
+                "              /  |  \\",
+                "                [=]",
+                "           ____/[=]\\____",
+                "          <____[===]____>"
+            ],
+            "compact": [
+                "   \\ (@) /",
+                "     [=]",
+                "  <_[===]_>"
+            ]
         }
     }
 }
@@ -10490,7 +13924,61 @@ def _portrait_pages_for(p: Palette, large: list[str], compact: list[str], detail
                     render=lambda row, index: f"{color or p.accent}{row}{RESET}" if index == illustrated else row)
 
 
-def viewport_content(world: World, view: str) -> tuple[list[str],list[str],list[str],str]:
+# The atlas (review). The Viewport showed the ship, the station the pilot
+# was docked at and one landmark: three pictures of things already on the deck,
+# and nothing to come back for. Every system has had a world of its own since
+# the review's first pass, seen only from its dock. The station view is now an
+# atlas: it opens on the world outside and turns through every system the pilot
+# has charted, each drawn as itself, with what is known of it -- its sector,
+# trade and danger, what its market is known or said to be good for, when the
+# pilot last docked there, a workshop or a stake -- and how much of the galaxy
+# that is. It is a record of where a career has been, and it is where a pilot
+# looks up a place without flying to it. Nothing is saved for it.
+def atlas_systems(world: World) -> list[int]:
+    """Every charted system, in the order the atlas turns through them: by
+    sector, then by name. Where the ship is docked is always among them."""
+    order = {name: index for index, name in enumerate(SECTOR_NAMES)}
+    known = [system for system in world.galaxy if system.discovered or system.id == world.here.id]
+    return [system.id for system in sorted(known, key=lambda s: (order[sector_for(s)], s.name, s.id))]
+
+
+def docked_systems(save: SaveData) -> int:
+    """How many systems the pilot has docked at: each one whose market was seen with its stock."""
+    return sum(1 for quotes in save.market_memory.values() if any("stock" in quote for quote in quotes.values()))
+
+
+def atlas_facts(world: World, system_id: int) -> list[tuple[str, str]]:
+    """What the atlas says of a charted system, as label and value, in the order
+    it says it. The same facts feed the picture's caption and the text portrait."""
+    place = world.by_id[system_id]
+    facts = [("", f"{place.name} ({place.x},{place.y})"), ("", sector_for(place)), ("", place.economy),
+             ("danger ", f"{place.danger}/5")]
+    trait, heard = known_trait(world, system_id), rumoured_trait(world, system_id)
+    if trait is not None:
+        facts.append(("market ", trait_label(trait)))
+    elif heard is not None:
+        facts.append(("market ", "said to have something " + ("cheap" if heard == "surplus" else "dear")))
+    elif not system_visited(world, system_id):
+        facts.append(("market ", "not yet seen"))
+    if system_id == world.here.id:
+        facts.append(("", "docked here now"))
+    elif system_visited(world, system_id):
+        seen = max(quote["day"] for quote in world.save.market_memory[system_id].values() if "stock" in quote)
+        facts.append(("last docked ", f"day {seen}"))
+    else:
+        facts.append(("", "charted, never docked"))
+    for module, sid in specialist_stations(world).items():
+        if sid == system_id:
+            facts.append(("Specialist: ", f"{WORKSHOPS[module]['name']}; {WORKSHOPS[module]['owner']}"))
+    if stake_level(world.save, system_id):
+        facts.append(("your stake ", f"step {stake_level(world.save, system_id)} of {len(STAKE_COSTS)}"))
+    systems = atlas_systems(world)
+    facts.append(("world ", f"{systems.index(system_id) + 1} of {len(systems)} charted; "
+                            f"{docked_systems(world.save)} of {len(world.galaxy)} docked"))
+    return facts
+
+
+def viewport_content(world: World, view: str, *, system: int | None = None) -> tuple[list[str],list[str],list[str],str]:
     ship,here=world.save.ship,world.here
     if view=="1":
         details=[f"Your {ship.hull_class}: {hull_condition(ship)}. Hull {ship.hull_hp}/{hull_hp_max(ship)}.",
@@ -10499,16 +13987,19 @@ def viewport_content(world: World, view: str) -> tuple[list[str],list[str],list[
                   else "Hull damage is marked with x shading.") + " Capacity is separate from hull condition."]
         return ship_portrait(ship,"large"),ship_portrait(ship,"compact"),details,ship.hull_class
     if view=="2":
-        art=PORTRAITS["port"][here.economy]
-        details=[f"{here.station_name}: {here.economy}.",f"{here.name} ({here.x},{here.y}); {sector_for(here)}; danger {here.danger}/5."]
-        for module,sid in specialist_stations(world).items():
-            if sid==here.id:
-                info=WORKSHOPS[module];details.append(f"Specialist: {info['name']}; {info['owner']}.")
-        return art["large"],art["compact"],details,here.economy
-    if world.here.id==world.landmark["system_id"] or world.save.flags.get("landmark_investigated"):
-        art=PORTRAITS["site"][world.landmark["label"]]
-        details=[world.landmark["label"],world.landmark["flavor"],
-                 "Salvage already claimed." if world.save.flags.get("landmark_investigated") else f"Unclaimed salvage: {world.landmark['reward_credits']:,}cr."]
+        place=world.by_id[here.id if system is None else system]
+        art=PORTRAITS["port"][place.economy]
+        facts=atlas_facts(world,place.id)
+        # The first four are one sentence, as the portrait always had them; the rest a line each.
+        details=[f"{place.station_name}: {place.economy}.",f"{facts[0][1]}; {facts[1][1]}; danger {place.danger}/5."]
+        details+=[(label[:1].upper()+label[1:]+value if label else value[:1].upper()+value[1:])+"." for label,value in facts[4:]]
+        return art["large"],art["compact"],details,place.economy
+    if (shown := discovery_site(world)) is not None:
+        site, claimed = shown
+        art=PORTRAITS["site"][site["label"]]
+        details=[site["label"],site["flavor"],
+                 "Salvage already claimed." if claimed else f"Unclaimed salvage: {site['reward_credits']:,}cr."]
+        if far_site_lead(world): details.append(far_site_lead(world))
         return art["large"],art["compact"],details,"Discovery"
     return [],[],["No discovery portrait recorded. Visit a landmark to see its portrait."],"Discovery"
 
@@ -10746,13 +14237,14 @@ class _ViewportStation(_ViewportScene):
 
     station_pixel = _DockScene.station_pixel
 
-    def __init__(self, width: int, height: int, *, station: str, items: list, economy: str, seed: str):
+    def __init__(self, width: int, height: int, *, station: str, items: list, economy: str, seed: str,
+                 world: str | None = None):
         super().__init__(width, height, title=_scene_text(station).upper(), title_color=_SPLASH_GOLD,
                          items=items, seed=seed)
         self.economy = economy if economy in _SCENE_LIGHTS else "Industrial"
         self.lights = _SCENE_LIGHTS[self.economy]
-        self.planet = _scene_planet(width, self.sky_px, self.economy, width * 0.82, self.sky_px * 0.95,
-                                    max(4.0, min(self.sky_px * 0.7, width * 0.32)))
+        self.planet = _scene_world(width, self.sky_px, self.economy, world, width * 0.82, 0.95,
+                                   max(4.0, min(self.sky_px * 0.7, width * 0.32)))
         self.radius = max(5.0, min(self.sky_px * 0.44, width * 0.24))
         self.cx = width * 0.38
 
@@ -10787,8 +14279,9 @@ class _ViewportStation(_ViewportScene):
 class _ViewportSite(_ViewportScene):
     """A landmark, each drawn as itself: the colony ship and its wound, the
     cathedral's rose window still lit, the shipyard's broken cradles and the
-    field they shed, the listening post with its dish still turned outward.
-    With no landmark recorded, the scanner sweeps empty space."""
+    field they shed, the listening post with its dish still turned outward,
+    the last beacon and its turning lamp. With no landmark recorded, the
+    scanner sweeps empty space."""
 
     def __init__(self, width: int, height: int, *, site: str | None, items: list, prose: str, seed: str):
         title = _scene_text(site).upper() if site else "NO DISCOVERY RECORDED"
@@ -10804,8 +14297,48 @@ class _ViewportSite(_ViewportScene):
     def draw(self, stage: _Stage, index: int, t: float) -> None:
         self.twinkle(stage, index)
         painter = {"the Derelict Ark": self.ark, "the Silent Cathedral": self.cathedral,
-                   "the Shattered Yard": self.yard, "the Long Watch": self.watch}.get(self.site or "", self.scanner)
+                   "the Shattered Yard": self.yard, "the Long Watch": self.watch,
+                   "the Last Beacon": self.beacon}.get(self.site or "", self.scanner)
         painter(stage, index)
+
+    def beacon(self, stage: _Stage, index: int) -> None:
+        """A buoy and its lamp: a drum with a band of hazard paint and a solar
+        wing either side, a mast held by two stays, and a light that turns --
+        full on toward the pilot, a beam to one side and then the other."""
+        s = self.scale * 0.6
+        cx, cy = self.width * 0.5, self.mid + s * 0.15   # the lamp to the drum's foot, centered in the sky
+        hull = (176, 182, 196)
+        for y in range(math.floor(cy), math.ceil(cy + s * 0.5)):
+            for x in range(math.floor(cx - s * 0.3), math.ceil(cx + s * 0.3)):
+                stage.plot(x, y, _mix(hull, (64, 68, 84), (x - cx + s * 0.3) / (s * 0.6)))
+        band = math.floor(cy + s * 0.22)
+        for x in range(math.floor(cx - s * 0.3), math.ceil(cx + s * 0.3)):
+            stage.plot(x, band, (230, 170, 60) if (x // 2) % 2 else (40, 40, 48))
+        for side in (-1, 1):
+            for x in range(int(s * 0.36), int(s * 0.82)):
+                for y in range(math.floor(cy + s * 0.06), math.ceil(cy + s * 0.18)):
+                    stage.plot(cx + side * x, y, (150, 170, 200) if x % 4 == 0 else (36, 64, 140))
+        top = math.floor(cy - s * 0.8)
+        for y in range(top, math.floor(cy)):
+            stage.plot(cx, y, (150, 156, 170))
+        stays = max(2, int(s * 0.45))
+        for side in (-1, 1):
+            for step in range(stays):
+                stage.plot(cx + side * s * 0.3 * (1 - step / stays), cy - step, (110, 116, 132))
+        turn = (index // 3) % 4
+        lamp = ((255, 240, 190), (255, 204, 96), (150, 110, 50), (255, 204, 96))[turn]
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                stage.plot(cx + dx, top + dy, lamp if dx == 0 or dy == 0 else _scale(lamp, 0.6))
+        reach = max(4, int(s * 1.1))
+        sides = {0: (-1, 1), 1: (1,), 3: (-1,)}.get(turn, ())
+        for side in sides:
+            for step in range(2, reach if turn == 0 else reach * 2 // 3):
+                fade = 1 - step / reach
+                stage.plot(cx + side * step, top, _scale((255, 240, 190), 0.15 + 0.6 * fade))
+                if step < reach // 2:   # the beam widens near the lamp
+                    for dy in (-1, 1):
+                        stage.plot(cx + side * step, top + dy, _scale((255, 220, 140), 0.1 + 0.3 * fade))
 
     def ark(self, stage: _Stage, index: int) -> None:
         cx, cy, s = self.width * 0.5, self.mid, self.scale
@@ -10991,9 +14524,10 @@ class _ViewportSite(_ViewportScene):
                 stage.blend(cx + math.cos(a) * step, cy + math.sin(a) * step, (110, 255, 160), 0.8 - trail * 0.4)
 
 
-def viewport_scene(world: World, view: str, width: int, height: int) -> _ViewportScene:
+def viewport_scene(world: World, view: str, width: int, height: int, *, system: int | None = None) -> _ViewportScene:
     """The picture for viewport `view` at `width` x `height`, carrying every
-    fact the ASCII portrait's text did, the way its caption has room for it."""
+    fact the ASCII portrait's text did, the way its caption has room for it.
+    `system` is the atlas's page: the charted system view 2 draws, here if None."""
     ship, here = world.save.ship, world.here
     seed = f"{world.save.seed}:{here.id}:{view}"
     if view == "1":
@@ -11002,30 +14536,34 @@ def viewport_scene(world: World, view: str, width: int, height: int) -> _Viewpor
                              cargo=f"{sum(world.save.cargo.values())}/{cargo_capacity(ship)}", economy=here.economy,
                              seed=seed)
     if view == "2":
-        items = [[(_scene_text(here.name), _SCENE_INK), (f" ({here.x},{here.y})", _SCENE_SLATE)],
-                 [(_scene_text(sector_for(here)), _SCENE_INK)], [(here.economy, _SCENE_INK)],
-                 [("danger ", _SCENE_SLATE), (f"{here.danger}/5", _SCENE_INK)]]
-        for module, sid in specialist_stations(world).items():
-            if sid == here.id:
-                info = WORKSHOPS[module]
-                items.append([("Specialist: ", _SCENE_SLATE), (_scene_text(info["name"]), _SCENE_INK),
-                              ("; ", _SCENE_SLATE), (_scene_text(info["owner"]), _VIEWPORT_TEXT)])
-        return _ViewportStation(width, height, station=here.station_name, items=items, economy=here.economy,
-                                seed=seed)
-    if here.id == world.landmark["system_id"] or world.save.flags.get("landmark_investigated"):
-        if world.save.flags.get("landmark_investigated"):
+        place = world.by_id[here.id if system is None else system]
+        items = [[(label, _SCENE_SLATE), (_scene_text(value), _SCENE_INK)] if label else [(_scene_text(value), _SCENE_INK)]
+                 for label, value in atlas_facts(world, place.id)]
+        return _ViewportStation(width, height, station=place.station_name, items=items, economy=place.economy,
+                                seed=f"{world.save.seed}:{place.id}:{view}", world=place.name)
+    if (shown := discovery_site(world)) is not None:
+        site, claimed = shown
+        if claimed:
             status = [("Salvage already claimed.", _SCENE_SLATE)]
         else:
-            status = [("Unclaimed salvage: ", _SCENE_SLATE), (f"{world.landmark['reward_credits']:,}cr", _SPLASH_GOLD)]
-        return _ViewportSite(width, height, site=world.landmark["label"], items=[status],
-                             prose=world.landmark["flavor"], seed=seed)
+            status = [("Unclaimed salvage: ", _SCENE_SLATE), (f"{site['reward_credits']:,}cr", _SPLASH_GOLD)]
+        items = [status]
+        if (bearing := far_site_bearing(world)) is not None:
+            far = world.by_id[bearing]
+            items.append([("Last bearing: " if next_site(world) is world.last_site else "Second bearing: ", _SCENE_SLATE),
+                          (f"{far.x},{far.y}", _SCENE_INK),
+                          (f" in {_scene_text(sector_for(far))}", _SCENE_SLATE)])
+        return _ViewportSite(width, height, site=site["label"], items=items,
+                             prose=site["flavor"], seed=seed)
     return _ViewportSite(width, height, site=None, items=[],
                          prose="No discovery portrait recorded. Visit a landmark to see its portrait.", seed=seed)
 
 
-def viewport_footer(width: int) -> str:
-    full = "[1] Ship [2] Station [3] Discovery [B] Back: "
-    return full if _visible_width(full) <= width - 1 else "[1-3] View [B] Back: "
+def viewport_footer(width: int, view: str = "1") -> str:
+    """The picture's action bar. The atlas adds its own keys: the world before and the world after."""
+    turn = "[N/P] World " if view == "2" else ""
+    full = f"[1] Ship [2] Atlas [3] Discovery {turn}[B] Back: "
+    return full if _visible_width(full) <= width - 1 else f"[1-3] View {turn}[B] Back: "
 
 
 def show_viewport_picture(scene: _ViewportScene, footer: str, top: int, left: int) -> str:
@@ -11058,20 +14596,23 @@ def show_viewport_picture(scene: _ViewportScene, footer: str, top: int, left: in
     return read_command_at_prompt()
 
 
-def screen_viewport(p: Palette, world: World, view: str = "1") -> None:
-    page=0;footer="[1-3] View [<>] Page [B] Back: "
+def screen_viewport(p: Palette, world: World, view: str = "2") -> None:
+    """The ship, the atlas and the discovery. It opens on the atlas, at the
+    world outside; [N] and [P] turn through every charted system from there."""
+    page, system = 0, world.here.id
     while True:
+        footer = "[1-3] View [N/P] World [<>] Page [B] Back: " if view == "2" else "[1-3] View [<>] Page [B] Back: "
         scene = None
         if viewport_pictures():
             cols, rows, top, left = _splash_box(_OUTPUT_WIDTH, _OUTPUT_HEIGHT)
-            scene = viewport_scene(world, view, cols, rows)
+            scene = viewport_scene(world, view, cols, rows, system=system)
         if scene is not None and scene.fits:
-            key = show_viewport_picture(scene, viewport_footer(cols), top, left)
+            key = show_viewport_picture(scene, viewport_footer(cols, view), top, left)
         else:
             # The ASCII portrait: for `mono` and `plain`, and for a terminal too
             # small to hold a picture above everything its caption says.
-            large,compact,details,title=viewport_content(world,view)
-            details += ["Views: [1] Ship, [2] Station, [3] Discovery."]
+            large,compact,details,title=viewport_content(world,view,system=system)
+            details += ["Views: [1] Ship, [2] Atlas, [3] Discovery."]
             color = p.wrong if view=="1" and hull_condition(world.save.ship)=="Critical" else p.gold if view=="1" and hull_condition(world.save.ship)!="Intact" else p.accent
             pages=portrait_pages(p,large,compact,details,title,footer,color=color)
             key,page,count=_draw_service_page(p,title,[],footer,page,pages=pages)
@@ -11080,17 +14621,22 @@ def screen_viewport(p: Palette, world: World, view: str = "1") -> None:
                 continue
         if key in ("B","Q"):return
         if key in ("1","2","3"):view,page=key,0
+        elif key in ("N","P") and view=="2":
+            systems=atlas_systems(world)
+            system,page=systems[(systems.index(system)+(1 if key=="N" else -1))%len(systems)],0
 
 
 def screen_landmark(p: Palette, world: World) -> None:
     page, result = 0, []
     while True:
         available = landmark_available_here(world)
-        status = f"Unclaimed salvage: {world.landmark['reward_credits']}cr." if available else "Salvage already claimed or unavailable here."
+        # The site here while its salvage is unclaimed; after, the one just investigated.
+        site = (discovery_site(world) or (world.landmark, True))[0]
+        status = f"Unclaimed salvage: {site['reward_credits']}cr." if available else "Salvage already claimed or unavailable here."
         footer = "[I] Investigate [B] Back [<>] Page: " if available else "[B] Back [<>] Page: "
         large,compact,_,_=viewport_content(world,"3")
-        pages=portrait_pages(p,large,compact,[world.landmark["flavor"]],world.landmark["label"],footer,leading=result + [status])
-        action,page,count=_draw_service_page(p,world.landmark["label"],[],footer,page,pages=pages)
+        pages=portrait_pages(p,large,compact,[site["flavor"]],site["label"],footer,leading=result + [status])
+        action,page,count=_draw_service_page(p,site["label"],[],footer,page,pages=pages)
         if action in ("B", "Q"): return
         if (moved := page_step(action, page, count)) is not None:
             page = moved
@@ -11099,7 +14645,7 @@ def screen_landmark(p: Palette, world: World) -> None:
             result = investigate_landmark(world)
             world.commit()
             play_scene(lambda w, h: _SalvageScene(w, h, hull=world.save.ship.hull_class,
-                                                  credits=world.landmark["reward_credits"], site=world.landmark["label"],
+                                                  credits=site["reward_credits"], site=site["label"],
                                                   seed=_scene_seed(world, "landmark")))
             page = 0
 
@@ -11118,12 +14664,7 @@ def price_ladder(commodity: str) -> list[int]:
     base = COMMODITIES[commodity]["base"]
     prices = []
     for economy in ECONOMIES:
-        mult = 1.0
-        if commodity in ECONOMY_PRODUCES[economy]:
-            mult *= 0.6
-        if commodity in ECONOMY_DEMANDS[economy]:
-            mult *= 1.6
-        prices.append(max(1, round(base * mult)))
+        prices.append(max(1, round(base * economy_price_factor(economy, commodity))))
     return sorted(prices)
 
 
@@ -11223,7 +14764,7 @@ def market_memory_hints(world: World, goods: list[str]) -> list[tuple[str, str, 
     held_rows, cost_rows, trade_rows = [], [], []
     for commodity in goods:
         buy = price_for(world, here, commodity)
-        sell = round(buy * SELL_SPREAD)
+        sell = sell_price_for(world, here, commodity)
         prohibited = not COMMODITIES[commodity]["legal"] and world.here.economy != "Haven"
         seen = [(sid, quote) for sid, quotes in world.save.market_memory.items()
                 if sid != here and (quote := quotes.get(commodity))]
@@ -11254,7 +14795,8 @@ def market_memory_lines(world: World, goods: list[str]) -> list[str]:
     rows, styles = [], []
     for commodity, what, unit, sid, day in hints:
         buy = price_for(world, world.here.id, commodity)
-        here = f"sell {round(buy * SELL_SPREAD)}" if what == "sells" and spare_cargo(world, commodity) else f"buy {buy}"
+        here = (f"sell {sell_price_for(world, world.here.id, commodity)}"
+                if what == "sells" and spare_cargo(world, commodity) else f"buy {buy}")
         jumps = hops.get(sid)
         place = _mission_plain(world.by_id[sid].name) + (f", {jumps} jump{'s' if jumps != 1 else ''}" if jumps else "")
         age = world.save.turn - day
@@ -11280,10 +14822,14 @@ def market_catalog_lines(world: World, goods: list[str]) -> list[str]:
     used, hold = sum(world.save.cargo.values()), cargo_capacity(world.save.ship)
     head = (f"{p.hull}{BOLD}{system.station_name.upper()}{RESET} {p.slate}{system.economy}{RESET}   "
             f"{p.slate}hold{RESET} {gauge(used, hold, 8, tone='info')} {p.ink}{used}/{hold}{RESET}")
-    event = world.save.active_event
-    if event and system.id in economy_event_system_ids(world, event):
-        head += "   " + badge("CRASH" if event["direction"] == "crash" else "BOOM",
-                              "danger" if event["direction"] == "crash" else "good")
+    trait = world.traits.get(system.id)
+    if trait is not None:
+        head += "   " + badge(trait_label(trait).upper(), "good" if trait["kind"] == "surplus" else "caution")
+    if stake_level(world.save, system.id):
+        head += "   " + badge(f"STAKE {stake_level(world.save, system.id)}/{len(STAKE_COSTS)}", "brand")
+    if hull_reach(world.save.ship) > 100:
+        # Why STOCK and DEMAND are larger than another pilot sees here.
+        head += "   " + badge(f"HAULER x{hull_reach(world.save.ship) / 100:g}", "info")
     lines = [head]
     rows, styles = [], []
     needs = mission_cargo_needs(world)
@@ -11295,41 +14841,51 @@ def market_catalog_lines(world: World, goods: list[str]) -> list[str]:
         ladder = price_ladder(commodity)
         word, tone = price_standing(quote, ladder)
         held = world.save.cargo.get(commodity, 0)
-        # Legality and a running event are separate facts about the same row,
-        # and a contraband commodity in a crash is both.
+        trend = season_trend(world, system.id, commodity)
+        season = "" if trend is None else (f"{p.tone('caution' if trend[0] else 'good')}"
+                                           f"{glyph('rise' if trend[0] else 'fall')}{trend[1]}{RESET}")
         marks = []
         if prohibited:
             marks.append(badge("prohibited", "danger"))
         elif illegal:
             marks.append(badge("Illegal", "danger"))
-        if event and event["commodity"] == commodity and system.id in economy_event_system_ids(world, event):
-            marks.append(badge("[CRASH]" if event["direction"] == "crash" else "[BOOM]",
-                               "danger" if event["direction"] == "crash" else "good"))
         flag = " ".join(marks)
         rows.append([
             key_label(MARKET_LETTERS[index], COMMODITIES[commodity]["label"],
                       tone="danger" if illegal else "value"),
             glyph("flat") if prohibited else f"{quote}",
-            f"{round(quote * SELL_SPREAD)}",
+            f"{sell_price_for(world, system.id, commodity)}",
             f"{depth['stock']}", f"{depth['demand']}",
             f"{held}" if held else f"{p.deep}0{RESET}",
             f"{p.gold}{needs[commodity][0]}{RESET}" if commodity in needs else "",
             f"{price_scale(quote, ladder, tone)} {p.tone(tone)}{word}{RESET}",
+            season,
             flag,
         ])
-        styles.append(["value", "value", "value", "label", "label", "value", "value", "value", "value"])
-    headers, aligns, optional = ["COMMODITY", "BUY", "SELL", "STOCK", "DEMAND", "HELD", "NEED", "SPREAD", ""], "lrrrrrrll", (6, 3, 4, 7)
+        styles.append(["value", "value", "value", "label", "label", "value", "value", "value", "value", "value"])
+    # The season's mark is a column of its own and the first to go. Inside the
+    # SPREAD cell it widened that column by four, and on a day a contract's
+    # NEED was also showing the whole spread went with it at 80 columns: the
+    # mark cost the pilot the word it sat beside.
+    headers, aligns, optional = (["COMMODITY", "BUY", "SELL", "STOCK", "DEMAND", "HELD", "NEED", "SPREAD", "TREND", ""],
+                                 "lrrrrrrlll", (6, 3, 4, 7, 8))
     if not needs:
         # No contract needs cargo: no empty column taking a narrow screen's room.
-        headers, aligns, optional = headers[:6] + headers[7:], aligns[:6] + aligns[7:], (3, 4, 6)
+        headers, aligns, optional = headers[:6] + headers[7:], aligns[:6] + aligns[7:], (3, 4, 6, 7)
         rows, styles = [row[:6] + row[7:] for row in rows], [row[:6] + row[7:] for row in styles]
-    lines += table(headers,
-                   # Drop order, last first: the spread is a nicety, the depth
-                   # figures have a screen of their own, and the NEED column is
-                   # repeated under the table; the price, the hold and an
-                   # ILLEGAL flag never go.
-                   rows, aligns, styles=styles, optional=optional)
-    lines.append(f"{p.slate}Prices per unit. Only jumps advance days; reopening does not replenish stock.{RESET}")
+    catalog = table(headers,
+                    # Drop order, last first: the season's mark, then the spread, which
+                    # is a nicety; the depth figures have a screen of their own, and
+                    # the NEED column is repeated under the table; the price, the hold
+                    # and an ILLEGAL flag never go.
+                    rows, aligns, styles=styles, optional=optional)
+    lines += catalog
+    # One note, as it was, with the season's marks explained in it where the
+    # table has room to show them: a second line here was a second page of
+    # market at 80x24.
+    marked = SEASON_SWING and catalog and "TREND" in catalog[0]
+    season = f" {glyph('rise')}{glyph('fall')} rising or falling for that many more days." if marked else ""
+    lines.append(f"{p.slate}Prices per unit.{season} Only jumps advance days; reopening does not replenish stock.{RESET}")
     if needs:
         # Where the NEED column's cargo goes; on a narrow screen, the column itself.
         lines.append(f"{p.slate}Contracts need:{RESET} " + f"{p.slate} · {RESET}".join(
@@ -11379,17 +14935,16 @@ def screen_market(p: Palette, world: World) -> None:
         goods = LEGAL_COMMODITIES + [c for c in CONTRABAND_COMMODITIES if world.here.economy == "Haven" or world.save.cargo.get(c, 0) > 0]
         lines = market_catalog_lines(world, goods)
         if result: set_status(result); result = None  # handed over once (#42 review)
-        footer = f"[<] Prev [>] Next [{letter_span(MARKET_LETTERS[:len(goods)])}] Trade [X] Futures [B] Back: "
+        footer = f"[<] Prev [>] Next [{letter_span(MARKET_LETTERS[:len(goods)])}] Trade [K] Stake [B] Back: "
         key, page, count = _draw_service_page(p, f"Market: {world.save.pilot.credits:,}cr", lines, footer, page)
         if key in ("B", "Q"): return
-        if (moved := page_step(key, page, count)) is not None:
-            page = moved
-            continue
-        if key == "X":
-            futures_goods = [c for c in goods if COMMODITIES[c]["legal"] or world.here.economy == "Haven"]
-            response = screen_futures(p, world, futures_goods)
+        if key == "K":
+            response = screen_stake(p, world)
             if response is not None: result = response
             page = 0
+            continue
+        if (moved := page_step(key, page, count)) is not None:
+            page = moved
             continue
         idx = MARKET_LETTERS.index(key) if key in MARKET_LETTERS else -1
         if 0 <= idx < len(goods):
@@ -11397,91 +14952,57 @@ def screen_market(p: Palette, world: World) -> None:
             if response is not None: result, page = response, 0
 
 
-def screen_futures(p: Palette, world: World, goods: list[str]) -> str | None:
-    result, said, page_state = None, None, {}
+def stake_lines(world: World) -> list[str]:
+    """A station's stake as a sheet: what the next step costs and buys, and
+    what the career already holds."""
+    p = pal()
+    here, save = world.here, world.save
+    level = stake_level(save, here.id)
+    blocker = stake_blocker(world)
+    lines = [f"{p.ink}{BOLD}{here.station_name}{RESET} {p.deep}{glyph('dot')}{RESET} {p.slate}a share in its yards{RESET}",
+             section("THIS STATION")]
+    held = f"{gauge(level, len(STAKE_COSTS), len(STAKE_COSTS) * 2, tone='brand')} step {level} of {len(STAKE_COSTS)}"
+    rows = [("HELD", held if level else "none", None),
+            ("RETURN", f"stock and demand come back {level + 1} times as fast" if level else "the station's own pace", None)]
+    if level < len(STAKE_COSTS):
+        rows.append(("NEXT", f"step {level + 1} for {p.gold}{STAKE_COSTS[level]:,}cr{p.ink}: {level + 2} times as fast",
+                     "bad" if blocker else "good"))
+    lines += _sheet_rows(rows)
+    lines.append(section("YOUR STAKES"))
+    held_all = stakes(save)
+    if held_all:
+        lines += table(["STATION", "ECONOMY", "STEP", "RETURN"],
+                       [[_mission_plain(world.by_id[sid].station_name), world.by_id[sid].economy,
+                         f"{step}/{len(STAKE_COSTS)}", f"x{step + 1}"] for sid, step in held_all.items()], "lllr")
+    else:
+        lines.append(f"None yet. A pilot may hold stakes at {STAKE_MAX_STATIONS} stations, three steps at each.")
+    lines.append(section("NEXT"))
+    lines.append(blocker if blocker else "[P] Purchase the next step after final confirmation.")
+    lines.append("A stake does not change a price or a station's ceilings: it brings back what you bought and sold "
+                 "sooner, so a route flown again and again keeps paying. Stakes belong to this career.")
+    return lines
+
+
+def screen_stake(p: Palette, world: World) -> str | None:
+    page, said = 0, None
     while True:
-        options = []
-        for commodity in goods:
-            principal, fee = futures_quote(world, commodity, 1)
-            options.append((("goods", commodity), f"Order {COMMODITIES[commodity]['label']}: {principal}+{fee}cr/unit"))
-        for contract in world.save.active_futures:
-            status = "ready" if world.save.turn >= contract.settle_turn else f"day {contract.settle_turn}"
-            place = world.by_id[contract.origin_system].name
-            options.append((("order", contract), f"#{contract.id}: {contract.quantity} {COMMODITIES[contract.commodity]['label']}, {status}; {place}"))
-        notice = ["Wholesale orders reserve station stock at signing; station pickup, 8% nonrefundable fee rounded up per unit.",
-                  f"Outstanding orders: {len(world.save.active_futures)}/{MAX_FUTURES_CONTRACTS}"]
-        if result: set_status(result); said, result = result, None  # handed over once; `said` goes back up (#42 review)
-        selected = _pick_trade_field(f"Futures Exchange: {world.save.pilot.credits:,}cr", options, max_choices=4, notice=notice, page_state=page_state)
-        if selected is None: return said
-        kind, item = selected
-        response = _screen_buy_futures(p, world, item) if kind == "goods" else _screen_futures_order(p, world, item)
-        if response is not None: result, page_state = response, {}
-
-
-def _screen_futures_order(p: Palette, world: World, contract: FuturesContract) -> str | None:
-    page, result = 0, None
-    while True:
-        fee = contract.locked_price - contract.principal
-        lines = [f"Quantity: {contract.quantity} {COMMODITIES[contract.commodity]['label']}.",
-                 f"Pickup: {world.by_id[contract.origin_system].name}, from day {contract.settle_turn}.",
-                 f"Paid {contract.principal}cr for goods + {fee}cr nonrefundable fee.",
-                 "Collected on arrival/station entry when the full order fits; otherwise it waits.",
-                 f"{contract.reserved} units reserved from that station's stock; cancelling returns them.",
-                 f"[X] Cancel: refund {contract.principal}cr, forfeit {fee}cr fee."]
-        if result: set_status(result); result = None  # handed over once (#42 review)
-        footer = "[<>] Page [X] Cancel [B] Back: "
-        key, page, count = _draw_service_page(p, f"Order #{contract.id}: {world.save.pilot.credits:,}cr", lines, footer, page)
-        if key in ("B", "Q"): return None
-        if (moved := page_step(key, page, count)) is not None: page = moved
-        elif key == "X":
-            if confirm(f"Cancel order #{contract.id} for {contract.principal}cr? Fee is not refunded.", p):
-                try: message = cancel_futures_contract(world, contract.id)
-                except TradeError as exc:
-                    result, page = str(exc), 0
-                    continue
-                world.commit()
-                out_line(message)
-                return message
-            result, page = "Cancellation declined; order retained.", 0
-
-
-def _screen_buy_futures(p: Palette, world: World, commodity: str) -> str | None:
-    quantity, duration, page, result = 1, FUTURES_DURATIONS[0], 0, None
-    while True:
-        principal, fee = futures_quote(world, commodity, quantity)
-        depth = market_depth_quote(world, world.here.id, commodity)
-        lines = [f"Quantity: {quantity}; term: {duration} days.",
-                 f"Pickup: {world.here.name}, from day {world.save.turn + duration}.",
-                 f"Goods {principal}cr + nonrefundable fee {fee}cr = {principal + fee}cr.",
-                 f"Station stock {depth['stock']} (+{depth['stock_rate']}/day): {max(0, depth['stock'] - quantity)} left after this order."
-                 if quantity <= depth["stock"] else f"Station stock {depth['stock']} (+{depth['stock_rate']}/day): not enough for this order.",
-                 "Full cargo space needed only at pickup. Cancellation refunds goods principal only; full holds leave orders waiting."]
-        if result: set_status(result); result = None  # handed over once (#42 review)
-        footer = "[<>] Page [U] Units [T] Term [S] Sign [B] Back: "
-        key, page, count = _draw_service_page(p, f"Order {COMMODITIES[commodity]['label']}: {world.save.pilot.credits:,}cr", lines, footer, page)
-        if key in ("B", "Q"): return None
-        if (moved := page_step(key, page, count)) is not None: page = moved
-        elif key == "U":
-            out_prompt(f"Quantity (1-{cargo_capacity(world.save.ship)}; Enter or Esc keeps {quantity}): ")
-            raw = read_line_raw(max_len=5)
-            if raw:
-                chosen = int(raw) if raw.isascii() and raw.isdigit() else 0
-                if 1 <= chosen <= cargo_capacity(world.save.ship):
-                    quantity, result = chosen, None
-                else: result = "Quantity must fit your ship's cargo capacity."
-                page = 0
-        elif key == "T":
-            duration = FUTURES_DURATIONS[(FUTURES_DURATIONS.index(duration) + 1) % len(FUTURES_DURATIONS)]
-            result, page = None, 0
-        elif key == "S":
-            if confirm(f"Pay {principal + fee}cr now, including the nonrefundable {fee}cr fee?", p):
-                try: message = buy_futures_contract(world, commodity, quantity, duration)
-                except TradeError as exc:
-                    result, page = str(exc), 0
-                    continue
-                world.commit()
-                return set_status(message, "good")
-            result, page = "Signing cancelled; order draft retained.", 0
+        available = stake_blocker(world) is None
+        key, page, count = _draw_service_page(p, f"Station Stake: {world.save.pilot.credits:,}cr", stake_lines(world),
+                                              "[P] Purchase [<>] Page [B] Back: " if available else "[<>] Page [B] Back: ", page)
+        if key in ("B", "Q"):
+            return said
+        if (moved := page_step(key, page, count)) is not None:
+            page = moved
+            continue
+        if key != "P" or not available:
+            continue
+        level = stake_level(world.save, world.here.id)
+        if not confirm(f"Buy step {level + 1} of a stake in {world.here.station_name} for {STAKE_COSTS[level]:,}cr?", p):
+            continue
+        said = buy_stake(world)
+        world.commit()
+        set_status(said, "good")
+        page = 0
 
 
 def trading_ledger_lines(world: World) -> list[str]:
@@ -11529,7 +15050,7 @@ def trading_ledger_lines(world: World) -> list[str]:
         "Mixed delivery payments are divided by cargo quantity. Margins exclude operating costs and other career income or spending.",
         "These totals begin when recorded, exclude earlier activity, repairs, fines and crew hiring, and are not total career profit.",
         section("HOLD"),
-        "Purchases are consumed in order. Futures costs include brokerage.",
+        "Purchases are consumed in order.",
     ]
     if world.save.cargo:
         lines += table(
@@ -11733,7 +15254,9 @@ def remembered_market_lines(world: World) -> list[str]:
         system = world.by_id[sid]
         jumps = hops.get(sid)
         where = "here" if sid == world.here.id else (plural(jumps, "jump") if jumps is not None else "unreachable")
-        lines.append(section(f"{_mission_plain(system.name)} · {system.economy} · {where}"))
+        trait = known_trait(world, sid)
+        lines.append(section(f"{_mission_plain(system.name)} · {system.economy} · {where}"
+                             + (f" · {trait_label(trait)}" if trait else "")))
         rows, styles = [], []
         for commodity, quote in quotes.items():
             age = world.save.turn - quote["day"]
@@ -12094,6 +15617,32 @@ def trade_opportunities(world: World) -> list[dict]:
     return candidates[:6]
 
 
+def season_bulletin_lines(world: World) -> list[str]:
+    """The seasons of the sector the pilot is in: for each legal good, whether
+    its price is rising or falling, for how many more days, and how far it
+    stands from its usual level today. What the market's TREND column says of
+    one station, said once for the sector, since a sector shares its seasons."""
+    p = pal()
+    here = world.here
+    rows = []
+    for commodity in LEGAL_COMMODITIES:
+        trend = season_trend(world, here.id, commodity)
+        if trend is None:
+            continue
+        rising, days = trend
+        off = round((season_factor(world, here.id, commodity) - 1) * 100)
+        rows.append([f"{p.ink}{COMMODITIES[commodity]['label']}{RESET}",
+                     f"{p.tone('caution' if rising else 'good')}{glyph('rise' if rising else 'fall')} "
+                     f"{'rising' if rising else 'falling'}{RESET} {p.slate}{plural(days, 'more day')}{RESET}",
+                     f"{p.tone('caution' if off > 0 else 'good' if off < 0 else 'label')}{off:+d}%{RESET} "
+                     f"{p.slate}against usual{RESET}"])
+    lines = [section(f"SEASONS IN {sector_for(here).upper()}")]
+    if not rows:
+        return lines + [f"{p.slate}Prices here are level today.{RESET}"]
+    return lines + table(["", "", ""], rows, "lll", repeat_header=False)[1:] + [
+        f"{p.slate}The same across this sector. A good bought while it is under and sold when it is over pays twice.{RESET}"]
+
+
 def economy_opportunity_lines(world: World, candidates: list[dict]) -> list[str]:
     """The bulletin and the ranked trade leads, a paragraph each (issue #39).
 
@@ -12102,32 +15651,7 @@ def economy_opportunity_lines(world: World, candidates: list[dict]) -> list[str]
     figure that matters in its color: a margin green or red, a risk red.
     """
     p = pal()
-    lines = [section("PUBLIC ECONOMY BULLETIN")]
-    event = world.save.active_event
-    if event is None:
-        lines.append(f"{p.slate}No active disruption reported. Ordinary price differences still create trade leads.{RESET}")
-    else:
-        boom = event["direction"] == "boom"
-        lines.append(f"{p.tone('good' if boom else 'caution')}{BOLD}{_mission_plain(event['description'])}{RESET}"
-                     f"{p.slate}. {plural(event['turns_remaining'], 'jump')} of event time remain.{RESET}")
-        commodity = COMMODITIES[event["commodity"]]["label"]
-        lines.append(f"{p.slate}Lead:{RESET} {p.ink}{'bring' if boom else 'investigate buying'} {commodity}{RESET}"
-                     f"{p.slate}. Prices and availability still need checking.{RESET}")
-        if not COMMODITIES[event["commodity"]]["legal"]:
-            lines.append(f"{p.wrong}ILLEGAL CARGO:{RESET} customs can confiscate this commodity outside Havens.")
-        for sid in economy_event_system_ids(world, event):
-            station = world.by_id[sid]
-            path = bfs_path(world.by_id, world.here.id, sid)
-            threat = (f"{p.tone(danger_tone(station.danger))}danger {station.danger}{RESET}" if station.discovered
-                      else f"{p.slate}danger unknown{RESET}")
-            timing = "event ends by arrival if uninterrupted" if len(path) >= event["turns_remaining"] else "reachable before event ends if uninterrupted"
-            lines.append("")
-            lines.append(f"{p.ink}{BOLD}{_mission_plain(station.name)}{RESET} {p.slate}({station.x},{station.y}), "
-                         f"{plural(len(path), 'jump')};{RESET} {threat}{p.slate}; {timing}.{RESET}")
-            if path:
-                first = world.by_id[path[0]]
-                bearing = _mission_plain(first.name) if first.discovered else f"uncharted connection at ({first.x},{first.y})"
-                lines.append(f"{p.slate}First bearing:{RESET} {p.ink}{bearing}{RESET}{p.slate}. Public news does not chart its destinations.{RESET}")
+    lines = season_bulletin_lines(world)
     lines += [section("TRADE CANDIDATES"),
               f"{p.slate}Remembered prices, outbound margin only; return travel is excluded. Ranked by estimated "
               f"margin per jump. Quotes can be stale; encounters, repairs and market changes can erase a margin.{RESET}"]
@@ -12199,11 +15723,12 @@ def screen_trading_ledger(p: Palette, world: World) -> None:
 def _trade_commodity(p: Palette, world: World, commodity: str) -> str | None:
     label = COMMODITIES[commodity]["label"]
     buy = price_for(world, world.here.id, commodity)
-    sell = round(buy * SELL_SPREAD)
+    sell = sell_price_for(world, world.here.id, commodity)
     depth = market_depth_quote(world, world.here.id, commodity)
     prohibited = not COMMODITIES[commodity]["legal"] and world.here.economy != "Haven"
     purchase = "Buy prohibited at this station" if prohibited else f"Buy {buy}cr/unit"
     lines = [f"{purchase}; sell {sell}cr/unit.",
+             price_reason_line(world, world.here.id, commodity),
              f"Credits: {world.save.pilot.credits:,}cr. Hold: {world.save.cargo.get(commodity, 0)} units.",
              f"Stock {depth['stock']} (+{depth['stock_rate']}/day); station buys {depth['demand']} (+{depth['demand_rate']}/day)."]
     footer = ("" if prohibited else "[P] Purchase ") + "[S] Sell [<>] Page [B] Back: "
@@ -12258,8 +15783,15 @@ def _trade_commodity(p: Palette, world: World, commodity: str) -> str | None:
             holding = f"have {have}: {promised} for {places} deliveries, {spare} spare"
         else:
             holding = f"have {have}"
-        out_prompt(f"{p.muted}Quantity ({holding}; station buys {max_qty}; Enter or Esc cancels): {RESET}")
-        qty = read_quantity(max_qty)
+        # Return sells what is spare, up to what the station will take: selling
+        # the hold is what a trader docks to do, and typing the number the
+        # prompt already shows was six keys a sale (the same reasoning as
+        # refuelling, issue #36). Never cargo a delivery is waiting for -- that
+        # still has to be typed, and confirmed below.
+        default = min(max_qty, spare)
+        enter = f"Enter sells {default}, Esc cancels" if default else "Enter or Esc cancels"
+        out_prompt(f"{p.muted}Quantity ({holding}; station buys {max_qty}; {enter}): {RESET}")
+        qty = read_quantity(max_qty, default)
         if qty <= 0:
             return
         # Selling into a promise is allowed -- the pilot may mean to rebuy -- but
@@ -12410,7 +15942,10 @@ def shipyard_lines(world: World) -> list[str]:
     cells = _gauge_cells()
     lines = [f"{p.hull}{BOLD}{world.here.station_name.upper()}{RESET}  "
              + "  ".join([chip("refuel", f"{FUEL_PRICE}cr/unit"),
-                          chip("repair", f"{repair_cost_per_hp(ship)}cr/HP")])
+                          chip("repair", f"{repair_cost_per_hp(ship, world.here)}cr/HP")])
+             + ("" if sector_repair_percent(world.here) == 100 else
+                f"  {p.slate}{sector_for(world.here)}: repairs at "
+                f"{'half price' if sector_repair_percent(world.here) < 100 else 'half as much again'}{RESET}")
              + (f"  {p.mint}{crew_name(world, 'engineer')} discounts repairs{RESET}" if ship.has_engineer else "")]
     lines.append(section("SHIP"))
     lines += beside(table(["", "", "", ""], [
@@ -12457,6 +15992,8 @@ def shipyard_lines(world: World) -> list[str]:
         lines.append(f"{p.slate}A refit is a permanent hull change.{RESET}")
     else:
         lines.append(f"{p.slate}Hull: best available class ({p.ink}{ship.hull_class}{p.slate}).{RESET}")
+    if ship.hull_class in HULL_TRAITS:
+        lines.append(f"{p.slate}This {ship.hull_class}: {p.ink}{HULL_TRAITS[ship.hull_class]}{RESET}")
     local = next((WORKSHOPS[key] for key, sid in specialist_stations(world).items() if sid == world.here.id), None)
     if local:
         lines.append(alert("note", f"Local specialist: {local['name']}", local["owner"],
@@ -12756,6 +16293,8 @@ def draw_page(p: Palette, title: str, rows: list[str], page: int, count: int) ->
             pace = 0.0
         out_line(line)
     if canopy:
+        if _PENDING_VOLLEY is not None:
+            _volley_in_place(scene, len(lines))
         if _PENDING_DRAIN is not None:
             _drain_in_place(p, sources, inner, tint, len(lines))
         # Until the action bar is down this page covers its own rows; the bar
@@ -12771,6 +16310,106 @@ def _box_body_row(p: Palette, row: str, inner: int) -> str:
 #: A drain the next canopy page performs in place (issue #39): `render(*values)`
 #: gives the rows to animate, from `start` to `end` readings.
 _PENDING_DRAIN: dict | None = None
+
+# The exchange, seen (review). A fight's picture was still: two hulls and a
+# lock, the same from the first turn to the last, while everything that
+# happened was a sentence and two bars. The shots now cross the window: the
+# pilot's bolt goes out and the contact flares where it lands, then the
+# contact's comes back and the pilot's own hull takes it. It is drawn over the
+# canopy cell by cell and every cell is put back as it was, so the picture is
+# still one picture painted once; it plays before the bars drain, under the
+# same rules as every effect -- `auto` only, any key ends it, and it is under
+# half a second.
+_PENDING_VOLLEY: dict | None = None
+VOLLEY_BOLT_STEPS = 5
+VOLLEY_BOLT_SECONDS = 0.028
+VOLLEY_FLASH_SECONDS = 0.07
+VOLLEY_OUT, VOLLEY_BACK = (150, 230, 255), (255, 120, 70)
+
+
+def volley_in_place_next(dealt: bool, received: bool) -> None:
+    """Have the next page drawn on the canopy show the exchange that just happened."""
+    global _PENDING_VOLLEY
+    _PENDING_VOLLEY = {"dealt": dealt, "received": received} if dealt or received else None
+
+
+def _volley_in_place(scene: dict, drawn: int) -> None:
+    """Play the pending exchange across the window, and leave the window as it was."""
+    global _PENDING_VOLLEY
+    volley, _PENDING_VOLLEY = _PENDING_VOLLEY, None
+    if scene["kind"] != "combat" or _OUTPUT_STYLE != "auto" or motion_interrupted():
+        return
+    width, height = _OUTPUT_WIDTH, _OUTPUT_HEIGHT
+    points = combat_stage_points(scene, width, height)
+    if points is None:
+        return
+    cells = canopy_cells(scene, width, height)
+    panel_w = _box_outer_width()
+
+    def free(row: int, column: int) -> bool:
+        # Never the console or its action bar, and never the bottom-right cell.
+        return (0 <= row < height and 0 <= column < width and not (row < drawn + 2 and column < panel_w)
+                and not (row == height - 1 and column == width - 1))
+
+    def original(row: int, column: int) -> str:
+        ch, fg, bg = cells[row][column]
+        return f"{ESC}[{row + 1};{column + 1}H{RESET}{_canopy_sgr(fg if ch != ' ' else None, bg)}{ch}"
+
+    def ground(row: int, column: int) -> tuple:
+        ch, fg, bg = cells[row][column]
+        return bg or fg or (8, 8, 16)
+
+    def bolt(start: tuple, end: tuple, color: tuple) -> bool:
+        (ax, ay), (bx, by) = start, end
+        steps = max(2, int(abs(bx - ax)))
+        path = []
+        for index in range(steps + 1):
+            x, y = ax + (bx - ax) * index / steps, ay + (by - ay) * index / steps
+            cell = (int(y) // 2, int(x), int(y) % 2 == 0)
+            if free(cell[0], cell[1]) and (not path or path[-1][:2] != cell[:2]):
+                path.append(cell)
+        if not path:
+            return True
+        length = max(3, len(path) // 5)
+        lit: list[tuple] = []
+        alive = True
+        for step in range(1, VOLLEY_BOLT_STEPS + 1):
+            head = len(path) * step // VOLLEY_BOLT_STEPS
+            now = path[max(0, head - length):head]
+            parts = [original(row, column) for row, column, _upper in lit if (row, column) not in {c[:2] for c in now}]
+            parts += [f"{ESC}[{row + 1};{column + 1}H{_canopy_sgr(color, ground(row, column))}{'▀' if upper else '▄'}"
+                      for row, column, upper in now]
+            out("".join(parts) + RESET)
+            lit = now
+            if not motion_pause(VOLLEY_BOLT_SECONDS):
+                alive = False
+                break
+        out("".join(original(row, column) for row, column, _upper in lit) + RESET)
+        return alive
+
+    def flash(target: tuple, color: tuple) -> bool:
+        cx, cy, half_w, half_h = target
+        box = [(row, column) for row in range(int(cy - half_h) // 2, int(cy + half_h) // 2 + 1)
+               for column in range(int(cx - half_w), int(cx + half_w) + 1)
+               if free(row, column) and cells[row][column][0] != " "]
+        parts = []
+        for row, column in box:
+            ch, fg, bg = cells[row][column]
+            parts.append(f"{ESC}[{row + 1};{column + 1}H"
+                         f"{_canopy_sgr(_mix(fg, color, 0.6) if fg else None, _mix(bg, color, 0.6) if bg else None)}{ch}")
+        out("".join(parts) + RESET)
+        alive = motion_pause(VOLLEY_FLASH_SECONDS)
+        out("".join(original(row, column) for row, column in box) + RESET)
+        return alive
+
+    (sx, sy, own_w, _own_h), (ex, ey, enemy_w, _enemy_h) = points["own"], points["enemy"]
+    nose, bow = (sx + own_w + 1, sy), (ex - enemy_w - 1, ey)
+    alive = True
+    if volley["dealt"]:
+        alive = bolt(nose, bow, VOLLEY_OUT) and flash(points["enemy"], (255, 255, 255))
+    if alive and volley["received"]:
+        bolt(bow, nose, VOLLEY_BACK) and flash(points["own"], (255, 90, 60))
+    out(f"{RESET}{ESC}[{drawn + 1};1H")
 
 
 def drain_in_place_next(render, start: tuple, end: tuple) -> None:
@@ -12971,7 +16610,7 @@ def screen_shipyard(p: Palette, world: World) -> None:
         if (moved := page_step(action, page, count)) is not None:
             page = moved
             continue
-        if action == "V": screen_viewport(p,world); continue
+        if action == "V": screen_viewport(p,world,"1"); continue  # from the yard: the ship
         keys = list(UPGRADES)
         refits = HULL_REFITS[world.save.ship.hull_class]
         refit_keys = YARD_LETTERS[len(keys):len(keys) + len(refits)]
@@ -13373,7 +17012,7 @@ def _repair(p: Palette, world: World) -> str | None:
     missing = hull_hp_max(ship) - ship.hull_hp
     if missing <= 0:
         return set_status("Hull is already at full integrity.", "info")
-    unit = repair_cost_per_hp(ship)
+    unit = repair_cost_per_hp(ship, world.here)
     cost = missing * unit
     if world.save.pilot.credits < cost:
         affordable_hp = world.save.pilot.credits // unit
@@ -13398,6 +17037,10 @@ def _hull_refit_screen(p: Palette, world: World, target_class: str, cost: int) -
         details=[f"Refit preview: {ship.hull_class} to {target_class} for {cost:,}cr. Credits {world.save.pilot.credits:,}cr.",
                  f"Hull restored to {hull_hp_max(preview)}. Cargo capacity {cargo_capacity(preview)}; fuel capacity {fuel_capacity(preview)}.",
                  f"Existing cargo and modules stay. Fuel stays at {ship.fuel}; commissioning does not fill the larger tank.",
+                 *([HULL_TRAITS[target_class]] if target_class in HULL_TRAITS else
+                   [f"A {target_class} has no trait of its own: it gives up "
+                    f"{'the hauler' if ship.hull_class == 'Freighter' else 'the warship'}'s."]
+                   if ship.hull_class in HULL_TRAITS else []),
                  "This permanent hull upgrade cannot be reversed. [C] Commission asks for final confirmation."]
         if world.save.pilot.credits<cost:details.append(f"Need {cost}cr for the {target_class} refit.")
         if world.save.pending_travel is not None:details.append("Finish the current journey first.")
@@ -13408,16 +17051,21 @@ def _hull_refit_screen(p: Palette, world: World, target_class: str, cost: int) -
         if key!="C":continue
         if world.save.pending_travel is not None:result,page="Finish the current journey first.",0;continue
         if world.save.pilot.credits<cost:result,page=f"Need {cost}cr for the {target_class} refit.",0;continue
-        if not confirm(f"Commission a {target_class}-class refit for {cost}cr? This is a permanent hull upgrade.",p):continue
+        if not confirm(f"Commission {a_or_an(target_class)}-class refit for {cost}cr? This is a permanent hull upgrade.",p):continue
         previous_class=ship.hull_class
         world.save.pilot.credits-=cost;ship.hull_class=target_class;ship.hull_hp=hull_hp_max(ship)
-        world.save.pilot.note(f"Commissioned a {target_class}-class hull refit.")
-        world.save.pilot.highlight(f"Commissioned a {target_class}-class hull refit.")
+        world.save.pilot.note(f"Commissioned {a_or_an(target_class)}-class hull refit.")
+        world.save.pilot.highlight(f"Commissioned {a_or_an(target_class)}-class hull refit.")
         world.commit()
         play_scene(lambda w, h: _RefitScene(w, h, old=previous_class, new=target_class, hull_hp=ship.hull_hp,
                                             seed=_scene_seed(world, "refit")))
-        out_line(f"{p.gold}{BOLD}Your {previous_class} is towed into drydock and emerges a {target_class}.{RESET}")
-        return f"Commissioned a {target_class} hull for {cost}cr."
+        out_line(f"{p.gold}{BOLD}Your {previous_class} is towed into drydock and emerges {a_or_an(target_class)}.{RESET}")
+        return f"Commissioned {a_or_an(target_class)} hull for {cost}cr."
+
+
+def a_or_an(noun: str) -> str:
+    """"a Carrier", "an Argosy": a name with the article it takes."""
+    return f"{'an' if noun[:1].upper() in 'AEIOU' else 'a'} {noun}"
 
 
 def plural(count: int, noun: str) -> str:
@@ -13699,6 +17347,8 @@ def mission_details(world: World, mission: Mission) -> list[str]:
     wage = sum(info["wage"] for role, info in CREW_ROLES.items() if getattr(world.save.ship, f"has_{role}"))
     wages = wage * len(path)
     checks: list[tuple[str, str, str]] = []
+    if mission.leg:
+        checks.append(("CLIENT", f"{chain_client(world, mission)}, leg {mission.leg} of 3", "info"))
     money: list[tuple[str, int | None, str]] = [("Payout", reward, "good")]
     procurement = 0
     held = False
@@ -13744,6 +17394,12 @@ def mission_details(world: World, mission: Mission) -> list[str]:
         else:
             checks.append(("DEADLINE", f"{plural(len(path), 'jump')} in {plural(max(0, remaining), 'day')}", "good"))
     if target.discovered:
+        if target.danger in HAZARD_PAY:
+            checks.append(("HAZARD", f"+{HAZARD_PAY[target.danger]}% hazard pay, in the payout", "good"))
+    if mission.kind == "scan" and sector_for(target) == "Farrider's Edge":
+        # Said whether or not the bearing is charted: the sector is known from the map.
+        checks.append(("SECTOR", "Farrider's Edge: a survey pays double, in the payout", "good"))
+    if target.discovered:
         checks.append(("DANGER", f"danger {target.danger}",
                        {"good": "good", "caution": "info", "danger": "bad"}[danger_tone(target.danger)]))
     else:
@@ -13756,7 +17412,11 @@ def mission_details(world: World, mission: Mission) -> list[str]:
         checks.append(("CASH", f"{outlay:,}cr of {world.save.pilot.credits:,}cr" + (f", {short:,} short" if short > 0 else ""),
                        "bad" if short > 0 else "good"))
     money.append(("NET", reward - outlay, "good" if reward - outlay > 0 else "bad"))
-    if mission.kind in CONCORD_STANDING_CONTRACTS:
+    if faction_contract(mission) == FACTION_BLACKWAKE:
+        money.append((f"also +{FACTION_CONTRACT_STANDING} Blackwake standing", None, "info"))
+    elif faction_contract(mission) == FACTION_CONCORD:
+        money.append((f"also +{FACTION_CONTRACT_STANDING} Concord standing, for the right ship", None, "info"))
+    elif mission.kind in CONCORD_STANDING_CONTRACTS:
         money.append((f"also +{CONCORD_STANDING_PER_CONTRACT} Concord standing", None, "info"))
     if mission.kind == "scan" and not target.discovered:
         money.append((f"scanned from afar: +{remote_survey_payout(reward):,}cr", None, "info"))
@@ -13828,9 +17488,10 @@ def _show_tracked_mission(p: Palette, world: World) -> None:
 
 def pilot_recap(world: World) -> list[str]:
     save = world.save
-    ready = sum(1 for order in save.active_futures if save.turn >= order.settle_turn)
     lines = [f"Docked: {world.here.name}. Day {save.turn}; {save.pilot.credits:,} cr.",
-             f"Commitments: {len(save.active_missions)} contract(s), {len(save.active_futures)} futures order(s), {ready} mature."]
+             f"Commitments: {plural(len(save.active_missions), 'contract')}."]
+    # (With nothing committed the line still says so: a returning pilot's first
+    # question is whether anything is waiting on them.)
     mission = tracked_mission(world)
     if mission is not None:
         deadline = "no deadline" if mission.deadline_turn is None else f"due day {mission.deadline_turn}"
@@ -13838,7 +17499,7 @@ def pilot_recap(world: World) -> list[str]:
     else:
         lines.append("No contract tracked. Use the Mission Board to inspect and track your jobs.")
     if save.flags.get("archive_v1_started") and not archive_finished(world):
-        lines.append(f"Archive: {archive_objective(world)} [N] Archive Contacts.")
+        lines.append(f"Archive: {archive_objective(world)} [N] Contacts.")
     lines += crew_assignment_recap(world)
     lines += faction_story_recap(world)
     return [_mission_plain(line) for line in lines]
@@ -13857,15 +17518,16 @@ def launch_notes(world: World, *, is_new: bool) -> list[str]:
     gets neither here -- that has a screen of its own, and the deck that
     follows it opens on the journey's results.
     """
+    closed = [world.futures_refund] if world.futures_refund else []
     if world.save.pending_travel is not None:
-        return []
+        return closed
     if is_new:
         return [FIRST_FLIGHT_POINTER]
     # Also left out: the recap's advice for a pilot tracking nothing. It is
     # guidance, the guide keeps it, and at forty columns it is three more rows
     # on a page the deck's own header and gauges are waiting behind.
     recap = [line for line in pilot_recap(world)[1:] if not line.startswith("No contract tracked.")]
-    return [_mission_plain(f"Welcome back, {world.save.pilot.handle}.")] + recap
+    return [_mission_plain(f"Welcome back, {world.save.pilot.handle}.")] + closed + recap
 
 
 def journey_resumed_lines(world: World) -> list[str]:
@@ -13888,35 +17550,114 @@ def journey_resumed_lines(world: World) -> list[str]:
     return rows
 
 
-def pilot_guide_lines(world: World) -> list[str]:
-    lines = ["Use [B] Back to return to the station deck before using its market, yard or chart commands.",
-             "Your ship is your livelihood. Supply outlying stations, build capital, and choose what kind of pilot to become."]
-    lines += pilot_recap(world)
-    active = next((m for m in world.save.active_missions if m.opening_assignment), None)
+# The guide in two (review). The Pilot Guide had grown to thirty paragraphs
+# and about a thousand words, a third of it added by this review a rule at a
+# time, and a new caller met all of it at once behind [G]. It is two things
+# now. First Flight is what a first turn needs and nothing else: what the game
+# is, the five steps of a trade, the optional first delivery -- one page at
+# 80x24, and what [G] opens on for a career's first days. The Reference is
+# everything a pilot looks up later, a few lines to a topic under its own
+# heading, about four hundred words where there were nine hundred. Nothing a
+# pilot needs is only in the guide: every rule is also on the screen it
+# governs.
+GUIDE_FIRST_DAYS = 5   # days for which [G] opens on First Flight; after, on the Reference
+
+
+def first_flight_lines(world: World) -> list[str]:
+    """What a first turn needs, and nothing else: one page at 80x24."""
+    save = world.save
+    lines = ["Your ship is your livelihood. Buy where a thing is made, fly a day, sell where it is wanted, and build the "
+             "ship and the career you want.",
+             "A jump is a turn; trading, upgrades and browsing cost no time. [B] is Back on every screen."]
+    active = next((m for m in save.active_missions if m.opening_assignment), None)
     if active is not None:
-        have = world.save.cargo.get(active.commodity, 0)
-        lines += [f"First Flight: {have}/{active.quantity} {COMMODITIES[active.commodity]['label']} aboard.",
-                  f"Deliver at {world.by_id[active.target_system].name}. Docking with the full load completes it automatically; delivery consumes those goods."]
-    elif world.save.flags.get("opening_assignment_completed"):
-        lines.append("First Flight complete. Your next goal: a first ship upgrade, then choose a regular trade or contract route.")
-    elif world.save.flags.get("opening_assignment_taken"):
+        have = save.cargo.get(active.commodity, 0)
+        lines.append(f"First Flight: {have}/{active.quantity} {COMMODITIES[active.commodity]['label']} aboard. Deliver at "
+                     f"{world.by_id[active.target_system].name}: docking with the full load completes it.")
+    elif save.flags.get("opening_assignment_completed"):
+        lines.append("First Flight complete. Next: a first ship upgrade, then a regular trade or contract route.")
+    elif save.flags.get("opening_assignment_taken"):
         lines.append("First Flight is closed. An abandoned introductory job cannot be taken again this career.")
     elif opening_assignment_offer(world) is not None:
-        lines.append("Optional First Flight: Freeport merchants will sponsor one local delivery. [O] Offer shows all terms before acceptance.")
+        lines.append("Optional First Flight: Freeport merchants will sponsor one local delivery. [O] Offer shows all "
+                     "terms before acceptance.")
     else:
-        lines.append("First Flight needs an affordable cargo and return-fuel budget while still at Freeport on day zero. The guide remains available anywhere.")
+        lines.append("First Flight needs an affordable cargo and return fuel while still at Freeport on day zero.")
+    cargo = UPGRADES["cargo"]
     lines += [
-        "1. Buy cargo: [M] Market, choose the commodity's letter, [P] Purchase, enter a quantity. Buying spends credits and needs free hold space. Enter with no quantity cancels.",
-        f"2. Keep fuel: [Y] Yard, [R] Refuel. Each fuel unit costs {FUEL_PRICE} cr. Reserve enough for the outward and return jumps; keep credits for repairs and crew wages too.",
-        "3. Depart: [C] Chart, select the destination's letter, then confirm its fuel cost and danger. A jump advances one day, uses fuel and charges wages. Browsing, trading and upgrades do not advance the day.",
-        "4. Deliver a contract by docking with its full cargo. Ordinary trading instead uses [M] Market, commodity letter, [S] Sell. Sales pay less than the local buy quote; distant prices can change.",
-        f"5. First upgrade: [Y] Yard, [{YARD_LETTERS[list(UPGRADES).index('cargo')]}] Cargo Bay Expansion adds 8 cargo spaces. [{YARD_LETTERS[list(UPGRADES).index('hull')]}] Hull Reinforcement adds 35 maximum hull. Keep travel money before investing.",
-        f"Your next cargo tier costs {UPGRADES['cargo']['cost'](world.save.ship.cargo_tier):,} cr." if world.save.ship.cargo_tier < UPGRADES['cargo']['max_tier'] else "Your cargo upgrades are complete.",
-        "Danger is a risk rating, not a guarantee you can win a fight. Evasion can fail; bribes cost credits and can be refused. Read the encounter choices before acting.",
-        "A raider marked OUTCLASSED can break your hull in two hits and is after your cargo: [D] Dump gives up half the hold and usually ends it. The chart's departure prompt warns you before you jump somewhere that can happen.",
-        "The Mission Board ([B] on the station deck) shows full contract terms, tracking and abandonment. [G] Guide keeps this recap available. On every other screen [B] is Back; [Q] on the station deck saves and leaves the game.",
+        "1. Buy: [M] Market, a good's letter, [P] Purchase, a quantity.",
+        f"2. Fuel: [Y] Yard, [R] Refuel. Each fuel unit costs {FUEL_PRICE} cr.",
+        "3. Fly: [C] Chart, a destination's letter, confirm. One jump is one day.",
+        "4. Sell: [M] Market, the good's letter, [S] Sell; Enter sells all of it. A contract's cargo is delivered "
+        "by docking with it.",
+        (f"5. Upgrade: [Y] Yard, [{YARD_LETTERS[list(UPGRADES).index('cargo')]}] Cargo Bay Expansion: 8 more hold for "
+         f"{cargo['cost'](save.ship.cargo_tier):,} cr." if save.ship.cargo_tier < cargo["max_tier"]
+         else "5. Upgrade: [Y] Yard. Your cargo upgrades are complete."),
+    ]
+    if not save.pilot.retirements and save.turn < max(DECK_SERVICE_DAY.values()):
+        lines.append("The deck fills in as you fly: Ledger, Viewport and Hall of Fame after your first jump, [N] Contacts "
+                     "after your third. Their keys answer from the start.")
+    lines.append("[R] Reference has the rest, a topic at a time.")
+    return lines
+
+
+def guide_reference_lines(world: World) -> list[str]:
+    """What a pilot looks up later: a few lines to a topic, each under its heading."""
+    lines = [
+        section("TRADING"),
+        "Sales pay a little under the buy price. Your own trading drains a market for a few days; other stations' "
+        "prices can change while you fly.",
+        "About three systems in five have a market of their own: one good always cheap or always dear. The chart shows "
+        "? until you dock; dock talk may mark a system cheap ? or dear ? first.",
+        "Prices have seasons: each legal good swings about an eighth either way over a month, the same across a "
+        "sector. The market marks a price rising or falling and for how long.",
+        "[K] Stake in a market buys a share of that station, in three steps at up to three stations: its stock and "
+        "demand come back faster for you.",
+        section("FLYING"),
+        *([f"You have {plural(world.flight_per_day, 'jump')} a real day. Unflown jumps carry over, up to "
+           f"{world.flight_per_day * FLIGHT_BANK_DAYS}; the deck's Jumps figure says how many are left. Everything "
+           "but a jump is free, and [Z] on the deck lays up: what tomorrow brings and what to settle first."] if flight_left(world) is not None else []),
+        "Danger is a risk rating, not a guarantee you can win a fight. The chart warns before a jump that could meet "
+        "a raider your hull cannot take. Danger 4 and 5 pay for it: what such a station does not make sells dearer "
+        "there, and a contract that ends there carries hazard pay. Danger 5 also sends elite raiders: tier 5, two "
+        "volleys running, then a recovery.",
+        "[V] Viewport is the atlas: every system you have charted, and what you know of each.",
+        "Every sector has one rule of its own and a story in three parts, told as you dock at more of its stations. "
+        "The whole story marks that sector's markets on your chart. [N] Contacts, [A] Archive, [F] Files keeps both.",
+        section("FIGHTING"),
+        "A raider shows the move it is set up for. From tier 2 it may jump its pattern; the panel says how likely. A "
+        "scanner reads it better. Evasion can fail, and a bribe can be refused.",
+        "OUTCLASSED means two hits can break your hull: [D] Dump gives up half the hold and usually ends it.",
+        "Crew have stations, once a fight each: the gunner's [C] Called shot, the engineer's [M] Mend, the "
+        "navigator's [N] Slip. Spend the slip on the volley.",
+        "A beaten raider is yours to decide about. [S] strips it, [C] takes its cargo, [H] hands it to the Navy, [L] "
+        "lets it go and leaves it owing you a favour.",
+        "Raiders remember. One that got the better of you may be back a tier stronger; destroying it pays double. "
+        "[S] Status lists scores to settle and favours owed.",
+        section("WORK"),
+        "The Board ([B] on the deck) shows a contract's full terms. One delivery in three leads to a second and a "
+        "final leg for the same client, each paying more.",
+        "A faction posts work for its members: Navy warrants for the commissioned, Cartel runs from Havens for the "
+        "made. [N] Contacts shows how far you are from either.",
+        "Ranks are kept once reached: a fourth contract slot at Independent Trader, half as much again on contracts at "
+        "Merchant Captain, a fifth slot at Void Baron, double pay at Legend of the Frontier.",
+    ]
+    if dispatch_order(world) is not None:
+        lines.append("The Daily Dispatch ([J] on the deck) is one order a day, the same for every pilot on every "
+                     "board. Do what it asks today and it pays, a tenth more for each day in a row.")
+    lines += [
+        section("TROUBLE"),
+        "Losing the ship costs its cargo and a tug's fee, never the career.",
+        f"Lose everything and Freeport still has work: with less than {DOCK_WORK_BELOW}cr, [F] on Freeport's deck is a "
+        f"day on the docks for {DOCK_WORK_PAY}cr, a hull patched to half, and whatever the dockers were saying.",
+        "[Q] on the deck saves and leaves the game.",
     ]
     return lines
+
+
+def pilot_guide_lines(world: World) -> list[str]:
+    """The whole guide, First Flight and then the Reference, as one text."""
+    return first_flight_lines(world) + guide_reference_lines(world)
 
 
 def _opening_next_step(world: World, offer: Mission) -> str:
@@ -13966,18 +17707,26 @@ def _screen_opening_offer(p: Palette, world: World, offer: Mission) -> bool:
 
 
 def screen_pilot_guide(p: Palette, world: World) -> None:
+    """First Flight for a career's first days, the Reference after; [R] and [F] turn between them."""
+    view = "F" if not world.save.pilot.retirements and world.save.turn < GUIDE_FIRST_DAYS else "R"
     page = 0
     while True:
-        pages = _mission_text_pages(pilot_guide_lines(world), overhead=5 + _page_frame_rows("Pilot Guide"))
+        title = "Pilot Guide" if view == "F" else "Pilot Guide: Reference"
+        lines = first_flight_lines(world) if view == "F" else guide_reference_lines(world)
+        pages = _mission_text_pages(lines, overhead=5 + _page_frame_rows(title))
         page = min(page, len(pages) - 1)
-        offer = opening_assignment_offer(world)
-        draw_page(p, "Pilot Guide", pages[page], page, len(pages))
-        out_prompt(single_page_footer(("[O] Offer " if offer is not None else "") + "[N] Next [P] Prev [B] Back: ", len(pages)))
+        offer = opening_assignment_offer(world) if view == "F" else None
+        draw_page(p, title, pages[page], page, len(pages))
+        turn = "[R] Reference " if view == "F" else "[F] First Flight "
+        out_prompt(single_page_footer(("[O] Offer " if offer is not None else "") + turn + "[N] Next [P] Prev [B] Back: ",
+                                      len(pages)))
         key = read_command_at_prompt()
         if key in ("B", "Q"):
             return
         if (moved := page_step(key, page, len(pages), keys=NEXT_PREV_PAGING_KEYS)) is not None:
             page = moved
+        elif key in ("R", "F") and key != view:
+            view, page = key, 0
         elif key == "O" and offer is not None:
             if _screen_opening_offer(p, world, offer):
                 return  # Straight back to the deck, which shows the next step as a result.
@@ -14287,7 +18036,7 @@ def screen_missions(p: Palette, world: World) -> None:
         entries = [(m, False) for m in posted_mission_offers(world)] + [(m, True) for m in world.save.active_missions]
         wrapped = [(mission, active, mission_card(world, mission, active, max(1, _page_content_width() - 4)))
                    for mission, active in entries]
-        summary = [f"Active: {len(world.save.active_missions)}/{MAX_ACTIVE_MISSIONS}"]
+        summary = [f"Active: {len(world.save.active_missions)}/{contract_slots(world.save)}"]
         posted = world.save.mission_boards.get(world.save.current_system)
         if posted:
             summary.append(f"New offers on day {posted['refresh_turn']}")
@@ -14435,7 +18184,10 @@ def pilot_record_lines(world: World, view: str = "O") -> list[str]:
     cells = _gauge_cells()
     lines.append(f"{p.plasma}{BOLD}{_mission_plain(pilot.handle)}{RESET}  "
                  f"{p.slate}Rank{RESET} {p.plasma}{career_rank(pilot)}{RESET}  "
-                 f"{p.gold}{glyph('credits')} {pilot.credits:,}cr{RESET}")
+                 f"{p.gold}{glyph('credits')} {pilot.credits:,}cr{RESET}"
+                 + (f"  {badge('HARD CHARTER', 'caution')}" if is_hard(world.save) else ""))
+    if is_hard(world.save):
+        lines.append(f"{p.slate}charter{RESET} {p.ink}raiders a tier stronger, no dock work, a doubled tug fee{RESET}")
     # From the rank the career has kept, not from the balance: rank is permanent
     # here, so a Void Baron who has spent down to 1,200cr is not working toward
     # Independent Trader again (issue #493 review).
@@ -14447,11 +18199,7 @@ def pilot_record_lines(world: World, view: str = "O") -> list[str]:
                      f"{gauge(max(0, pilot.credits - previous), max(1, following[0] - previous), cells, tone='brand')} "
                      f"{p.ink}{max(0, following[0] - pilot.credits):,}cr{RESET} {p.slate}to {following[1]} "
                      f"({following[0]:,}cr){RESET}")
-    event = world.save.active_event
-    if event:
-        lines.append(alert("caution", "Economy event",
-                           f"{event['description']} "
-                           f"({event['turns_remaining']} day(s) left)"))
+        lines.append(f"{p.slate}it brings{RESET} {p.ink}{RANK_PERKS[earned + 1]}{RESET}")
     lines.append(section("SHIP"))
     lines += ship_gauge_rows(world)
     if (crew_row := career_crew_row(world)) is not None:
@@ -14479,6 +18227,22 @@ def pilot_record_lines(world: World, view: str = "O") -> list[str]:
                    # The word repeats the number and its tone; the membership
                    # state is the only thing on the row nothing else says.
                    optional=(4, 3), repeat_header=False)[1:]
+    if world.save.rivals:
+        # Scores open against this career: who, what they did, and how long
+        # they will remember it.
+        lines.append(section("SCORES TO SETTLE"))
+        for item in world.save.rivals:
+            left = RIVAL_MEMORY_DAYS - (world.save.turn - item["day"])
+            lines.append(f"{p.alarm}{glyph('danger')}{RESET} {p.ink}{BOLD}{_mission_plain(item['name'])}{RESET}  "
+                         f"{p.slate}tier {item['tier']}; {RIVAL_HOW[item['how']]} on day {item['day']}; "
+                         f"it remembers for {plural(max(0, left), 'more day')}{RESET}")
+    if world.save.favours:
+        lines.append(section("FAVOURS OWED TO YOU"))
+        for item in world.save.favours:
+            left = FAVOUR_MEMORY_DAYS - (world.save.turn - item["day"])
+            lines.append(f"{p.mint}{glyph('note')}{RESET} {p.ink}{BOLD}{_mission_plain(item['name'])}{RESET}  "
+                         f"{p.slate}let go on day {item['day']}; it will turn raiders away once, within "
+                         f"{plural(max(0, left), 'more day')}{RESET}")
     lines.append(section("RECORD"))
     discovered = sum(system.discovered for system in world.galaxy)
     lines.append(f"{p.slate}charted{RESET} {gauge(discovered, len(world.galaxy), cells, tone='info')} "
@@ -14523,7 +18287,7 @@ def career_ending_lines(fresh: SaveData) -> tuple[list[str], list[str]]:
     details += _sheet_rows([
         ("SPAN", f"{plural(dossier['days'], 'day')}, {show_date(dossier['started']) or 'an unrecorded start'} "
                  f"to {show_date(dossier['ended'])}", None),
-        ("RETIRED", f"a {RANKS[dossier['rank']][1]} in a {dossier['ship']}", None),
+        ("RETIRED", f"{a_or_an(RANKS[dossier['rank']][1])} in {a_or_an(dossier['ship'])}", None),
         ("CREDITS", f"{p.gold}{dossier['credits']:,}cr{p.ink} final; market margin "
                     f"{p.tone('good' if dossier['market_margin'] > 0 else 'danger' if dossier['market_margin'] < 0 else 'info')}"
                     f"{dossier['market_margin']:+,}cr", None),
@@ -14581,16 +18345,23 @@ def screen_career_ending(p: Palette, fresh: SaveData, retired_ship: Ship) -> Non
 def screen_career_finale(p: Palette, world: World) -> str | None:
     selected = next((key for key in CAREER_FINALES if career_finale_blocker(world.save, key) is None), "legend")
     page, result = 0, None
+    charter = world.save.charter  # the next career's: as this one was flown, unless [H] says otherwise
+    legacy = "none"               # what this career passes on: nothing, until [L] says what
     while True:
-        lines = ([result] if result else []) + career_finale_lines(world.save, selected)
-        key, page, count = _draw_service_page(p, "Career Finale", lines, "[1-4] Choose [S] Retire [<>] Page [B] Back: ", page)
+        lines = ([result] if result else []) + career_finale_lines(world.save, selected, charter, legacy)
+        key, page, count = _draw_service_page(p, "Career Finale", lines, "[1-4] Choose [S] Retire [L] Legacy [H] Charter [<>] Page [B] Back: ", page)
         if key in ("B", "Q"): return result
+        if key == "H": charter = "standard" if charter == "hard" else "hard"; continue
+        if key == "L":
+            options = legacy_options(world.save)
+            legacy = options[(options.index(legacy) + 1) % len(options)] if legacy in options else options[0]
+            continue
         if (moved := page_step(key, page, count)) is not None: page = moved; continue
         if key in ("1", "2", "3", "4"): selected, page = list(CAREER_FINALES)[int(key)-1], 0; continue
         if key != "S": continue
         if blocker := career_finale_blocker(world.save, selected): result, page = blocker, 0; continue
         try:
-            fresh = World(finish_career(world.save, selected))
+            fresh = World(finish_career(world.save, selected, charter, legacy))
             fresh.checkpoint()
             fresh.save.best_credits = max(fresh.save.best_credits, fresh.save.pilot.credits)
             _encode_career_checkpoint(fresh.save)
@@ -14605,6 +18376,8 @@ def screen_career_finale(p: Palette, world: World) -> str | None:
         clear_result_log()  # New Game+ begins in this same session (#51 review)
         world.pending_promotions.extend(fresh.pending_promotions)
         world.pending_accolades.extend(fresh.pending_accolades)
+        world.wire("retired", f"retired as {label}")
+        world.wire_earned([], fresh.pending_accolades)
         world.commit()
         # What retiring earned was found by `fresh`, which has no storage; it
         # is reported now that the save holding it has succeeded.
@@ -14714,6 +18487,8 @@ def achievement_lines(entries: list[dict], category: str, user_id: int) -> list[
     ranked = achievement_ranking(entries, category)
     if category == "wealth":
         return hall_of_fame_lines(ranked, user_id)
+    if category == "dispatch":
+        return dispatch_ranking_lines(ranked, user_id, dispatch_day())
     lines = [f"Top {plural(len(ranked), 'local pilot' if category == 'careers' else 'local career')} by {SCORE_CATEGORIES[category].lower()}. [YOU] marks your pilot."]
     explanations = []
     if category == "trading":
@@ -14722,6 +18497,10 @@ def achievement_lines(entries: list[dict], category: str, user_id: int) -> list[
         explanations.append(f"Charted systems out of {GALAXY_SYSTEM_COUNT}; all discoveries count, including surveys and assignments.")
     elif category == "combat":
         explanations.append("Recorded combat victories include patrol ships and each defeated squadron member.")
+    elif category == "hard":
+        lines = [f"Top {plural(len(ranked), 'local career')} flown on a hard charter, by credits. [YOU] marks your pilot."]
+        explanations.append("A hard charter: raiders a tier stronger, no dock work, a doubled tug fee. Chosen with [H] when a "
+                            "career is launched.")
     else:
         explanations.append("Completed career counts include earlier retirements without dossiers; missing details are not reconstructed.")
     if not ranked:
@@ -14744,9 +18523,337 @@ def achievement_lines(entries: list[dict], category: str, user_id: int) -> list[
             state = CAREER_FINALES[record["finale"]]["label"] if record["finale"] else "Current career"
             metric = (f"{record['market_margin']:+,}cr known-cost market margin" if category == "trading" else
                       f"{record['charted']}/{GALAXY_SYSTEM_COUNT} systems charted" if category == "exploration" else
+                      f"{record['credits']:,}cr" if category == "hard" else
                       f"{record['kills']} combat victories")
             lines.append(f"{prefix}, career {record['number']}: {metric}. {state}; seed {record['seed']}; day {record['days']}.")
     return lines + explanations
+
+
+def _dispatch_table(ranked: list[dict], user_id: int, day: int | None, columns: tuple[str, ...]) -> list[str]:
+    """Pilots and their dispatch records as a table; `columns` picks the figures."""
+    p = pal()
+    rows = []
+    for position, entry in enumerate(ranked, 1):
+        mine = entry["user_id"] == user_id
+        record = entry["dispatch"]
+        handle = _mission_plain(str(entry["handle"]))
+        alive = dispatch_streak(record, day) if day is not None else 0
+        cells = {"STREAK": plural(alive, "day") if alive else f"{p.slate}none{RESET}",
+                 "BEST": plural(record["best"], "day"), "FLOWN": str(record["total"])}
+        rows.append([standing_cell(position), f"{p.plasma}{BOLD}{handle}{RESET}" if mine else f"{p.ink}{handle}{RESET}"]
+                    + [cells[column] for column in columns] + [badge("[YOU]", "brand") if mine else ""])
+    return table(["", "PILOT", *columns, ""], rows, "rl" + "r" * len(columns) + "l")
+
+
+def dispatch_ranking_lines(ranked: list[dict], user_id: int, day: int | None) -> list[str]:
+    """The Hall's dispatch view: the longest streaks this board has flown."""
+    if not ranked:
+        return ["Nobody on this board has flown a daily dispatch yet. One order a day, the same for every pilot: "
+                "[J] on the station deck."]
+    lines = [f"Top {plural(len(ranked), 'pilot')} by longest run of daily dispatches. [YOU] marks your pilot."]
+    lines += _dispatch_table(ranked, user_id, day, ("BEST", "STREAK", "FLOWN"))
+    lines.append("One order a day, the same for every pilot: best is the longest run of days, streak the run still alive.")
+    return lines
+
+
+def dispatch_lines(world: World, entries: list[dict], user_id: int) -> list[str]:
+    """The Dispatch page: today's order, the pilot's record, and who flew today."""
+    p = pal()
+    order = dispatch_order(world)
+    record, day = dispatch_record(world.save), order["day"]
+    flown = dispatch_flown(world, order)
+    streak = dispatch_streak(record, day)
+    reward = dispatch_reward(world.save, streak if flown else streak + 1)
+    status = (("flown today", "good") if flown else
+              ("open: do it today, anywhere, in the ordinary course of play", "info"))
+    lines = [section("TODAY'S ORDER")]
+    lines += _sheet_rows([("ORDER", dispatch_text(order), None),
+                          ("PAYS", f"{p.gold}+{reward:,}cr{p.ink}; a tenth more for each day running, up to half again", None),
+                          ("STATUS", status[0], status[1]),
+                          ("TOMORROW", dispatch_text(dispatch_order_on(world, day + 1), short=True), None)])
+    lines.append(section("YOUR RECORD"))
+    running = (f"{gauge(min(streak, 7), 7, 7, tone='good')} {plural(streak, 'day')} running" if streak
+               else "none: fly today's to start one" if not record["total"] else "broken: fly today's to start again")
+    lines += _sheet_rows([("STREAK", running, None), ("BEST", plural(record["best"], "day") if record["best"] else "none yet", None),
+                          ("FLOWN", f"{record['total']} dispatch{'' if record['total'] == 1 else 'es'}", None)])
+    today = sorted((entry for entry in entries if entry.get("dispatch", {}).get("day") == day),
+                   key=lambda entry: (entry["dispatch"]["at"], entry["user_id"]))
+    lines.append(section("FLOWN TODAY"))
+    if today:
+        lines += _dispatch_table(today[:HALL_OF_FAME_SIZE], user_id, day, ("STREAK",))
+    else:
+        lines.append("Nobody on this board has flown today's order yet.")
+    lines.append("One order a day for every pilot on every board; it changes at midnight here.")
+    wire = board_wire(entries)[:WIRE_PAGE_ITEMS]
+    if wire:
+        lines.append(section("THE WIRE"))
+        lines += table(["", ""], [[wire_date(item), wire_line(item)] for item in wire], "ll",
+                       styles=[["label", "value"] for _ in wire], repeat_header=False)[1:]
+    return lines
+
+
+# Laying up (review). With the day's jumps flown the door had an alert and
+# nothing else to say, and a caller logging off with jumps left had nothing to
+# tell them what they were leaving. The lay-up page is the last page of a call:
+# what tomorrow brings -- the jumps there will be to fly, whether any of
+# today's are about to be lost to a full bank, tomorrow's order and what the
+# streak stands at -- and what is worth settling tonight, each with the deck
+# key that settles it. Nothing on it costs a jump, and the keys it names are
+# answered from it. `Z`, since `L` is a landmark's.
+LAY_UP_KEYS = "MYBCJ"
+
+
+def lay_up_open(world: World) -> bool:
+    """Whether there is a tomorrow to speak of: a board with a calendar."""
+    return flight_left(world) is not None or dispatch_order(world) is not None
+
+
+def lay_up_tomorrow_rows(world: World) -> list[tuple[str, str, str | None]]:
+    """What the next real day brings: jumps, the order, the streak."""
+    p = pal()
+    rows: list[tuple[str, str, str | None]] = []
+    tomorrow = flight_tomorrow(world)
+    if tomorrow is not None:
+        jumps, lost = tomorrow
+        rows.append(("JUMPS", f"{jumps} to fly after midnight, in {flight_wait()}", None))
+        if lost:
+            rows.append(("BANK", f"full: {plural(lost, 'jump')} of today's will not carry over", "bad"))
+    order = dispatch_order(world)
+    if order is not None:
+        record, flown = dispatch_record(world.save), dispatch_flown(world, order)
+        streak = dispatch_streak(record, order["day"])
+        reward = dispatch_reward(world.save, streak + 1 if flown else 1)
+        rows.append(("ORDER", f"{dispatch_text(dispatch_order_on(world, order['day'] + 1), short=True)}  "
+                              f"{p.gold}+{reward:,}cr{p.ink}", None))
+        if flown:
+            rows.append(("STREAK", f"{plural(streak, 'day')} running; tomorrow's makes it {streak + 1}", "good"))
+        elif streak:
+            rows.append(("STREAK", f"{plural(streak, 'day')} running; today's is still open  "
+                                   f"{key_label('J', 'dispatch')}", "bad"))
+        else:
+            rows.append(("STREAK", f"none running; today's is still open  {key_label('J', 'dispatch')}", "info"))
+    return rows
+
+
+def lay_up_ready_rows(world: World) -> list[tuple[str, str, str | None]]:
+    """What is worth settling before the caller goes, each with its key."""
+    save, ship = world.save, world.save.ship
+    rows: list[tuple[str, str, str | None]] = []
+    fuel, tank = ship.fuel, fuel_capacity(ship)
+    rows.append(("FUEL", f"{fuel}/{tank}" + ("" if fuel >= tank else f"  {key_label('Y', 'refuel')}"),
+                 "good" if fuel >= tank else "info"))
+    hull, plating = ship.hull_hp, hull_hp_max(ship)
+    rows.append(("HULL", f"{hull}/{plating}" + ("" if hull >= plating else f"  {key_label('Y', 'repair')}"),
+                 "good" if hull >= plating else "bad" if hull * 5 <= plating else "info"))
+    used, room = sum(save.cargo.values()), cargo_capacity(ship)
+    held = [commodity for commodity in COMMODITIES if spare_cargo(world, commodity)]
+    hint = next((row for row in market_memory_hints(world, held) if row[1] == "sells"), None)
+    if not used:
+        rows.append(("HOLD", f"0/{room}: load tomorrow's first run  {key_label('M', 'market')}", "info"))
+    elif hint is not None:
+        commodity, _what, unit, sid, _day = hint
+        jumps = bfs_hops(world.by_id, world.here.id).get(sid)
+        rows.append(("HOLD", f"{used}/{room}; {COMMODITIES[commodity]['label']} sold for {unit}cr at "
+                             f"{_mission_plain(world.by_id[sid].name)}" + (f", {plural(jumps, 'jump')}" if jumps else ""),
+                     "good"))
+    else:
+        rows.append(("HOLD", f"{used}/{room} loaded", "good"))
+    live = [mission for mission in save.active_missions if not mission_expired(world, mission)]
+    if not live:
+        rows.append(("CONTRACTS", f"none accepted  {key_label('B', 'board')}", "info"))
+    else:
+        dated = [mission.deadline_turn for mission in live if mission.deadline_turn is not None]
+        due = f"; next due day {min(dated)}, today is day {save.turn}" if dated else ""
+        rows.append(("CONTRACTS", f"{len(live)} accepted{due}", None))
+    mission = tracked_mission(world)
+    path = mission_route(world, mission) if mission is not None else []
+    if path:
+        stops = [world.here.id, *path]
+        burn = sum(fuel_cost_for_jump(world.by_id[a], world.by_id[b], ship) for a, b in zip(stops, stops[1:]))
+        enough = fuel >= burn
+        rows.append(("ROUTE", f"#{mission.id} to {_mission_plain(world.by_id[mission.target_system].name)}: "
+                              f"{plural(len(path), 'jump')}, {burn} fuel" + ("" if enough else f", {fuel} aboard"),
+                     "good" if enough else "bad"))
+    else:
+        rows.append(("ROUTE", f"nothing tracked: plan one  {key_label('C', 'chart')}", "info"))
+    return rows
+
+
+def _lay_up_rows(entries: list[tuple[str, str, str | None]]) -> list[str]:
+    """Mark, label, value. The mark leads, as an alert's does, so a row that
+    wraps keeps the marks a column; a data sheet's trailing mark wrapped onto a
+    row of its own as soon as one value was long."""
+    p = pal()
+    label_w = max(_visible_width(label) for label, _, _ in entries)
+    return [f"{sheet_mark(tone or 'info')} {p.slate}{_pad(label, label_w)}{RESET}  {p.ink}{value}{RESET}"
+            for label, value, tone in entries]
+
+
+def lay_up_lines(world: World) -> list[str]:
+    """The lay-up page: tomorrow, then what to settle tonight."""
+    p = pal()
+    lines = [section("TOMORROW")] + _lay_up_rows(lay_up_tomorrow_rows(world))
+    lines += [section("BEFORE YOU GO")] + _lay_up_rows(lay_up_ready_rows(world))
+    lines.append(f"{p.slate}None of this costs a jump; the ship is safe in dock.{RESET}")
+    return lines
+
+
+def screen_lay_up(p: Palette, world: World) -> str | None:
+    """The last page of a call. Returns the deck key a caller pressed here, so
+    the row that says `[Y] refuel` goes to the yard; None for back."""
+    page = 0
+    while True:
+        key, page, count = _draw_service_page(p, "Lay-up", lay_up_lines(world),
+                                              "[M] Market [Y] Yard [B] Board [C] Chart [J] Dispatch [Q] Back: ", page)
+        if key == "Q":
+            return None
+        if len(key) == 1 and key in LAY_UP_KEYS:
+            return key
+        if (moved := page_step(key, page, count)) is not None:
+            page = moved
+
+
+def regatta_standings(entries: list[dict], month: str) -> list[dict]:
+    """The careers on a month's table, richest first; among equals, the one
+    that got there in fewer days."""
+    rows = [entry for entry in entries if entry.get("regatta", {}).get("month") == month]
+    return sorted(rows, key=lambda entry: (-entry["regatta"]["worth"], entry["regatta"]["days"], entry["user_id"]))
+
+
+def ordinal(number: int) -> str:
+    """`1st`, `2nd`, `3rd`, `11th`, `22nd`."""
+    suffix = "th" if 10 <= number % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+    return f"{number}{suffix}"
+
+
+def regatta_lines(world: World, home_dir: Path, user_id: int) -> list[str]:
+    """The Regatta's page: what it is, this month's table, where this caller
+    stands and the key that enters or leaves, and last month's first three."""
+    p = pal()
+    month = regatta_month()
+    standings = regatta_standings(_load_score_records(regatta_dir(home_dir, month)), month)
+    inside = world.save.regatta == month
+    left = regatta_days_left(month)
+    lines = [f"{p.hull}{BOLD}{regatta_name(month).upper()}{RESET}  "
+             f"{p.slate}One galaxy this month, the same for every pilot on every board.{RESET}",
+             "Ranked by net worth: credits, cargo at cost, and what went into the ship and stakes. "
+             + ("" if left is None else "It ends tonight. " if left <= 0 else f"{plural(left, 'more day')} after today. ")
+             + "The table is final when the month turns.",
+             section("STANDINGS")]
+    if standings:
+        rows, styles = [], []
+        for place, entry in enumerate(standings[:HALL_OF_FAME_SIZE], 1):
+            mine = entry["user_id"] == user_id
+            rows.append([f"{place}", _mission_plain(str(entry["handle"])) + (" [YOU]" if mine else ""),
+                         f"{entry['regatta']['worth']:,}cr", f"{entry['regatta']['days']}", rank_for(entry["regatta"]["worth"])])
+            styles.append(["label", "key" if mine else "value", "value", "label", "label"])
+        lines += table(["#", "PILOT", "NET WORTH", "DAY", "RANK"], rows, "rlrrl", styles=styles, optional=(4,))
+    else:
+        lines.append(f"{p.slate}Nobody has entered this month yet.{RESET}")
+    place = next((index for index, entry in enumerate(standings, 1) if entry["user_id"] == user_id), None)
+    lines.append(section("YOU"))
+    if inside:
+        lines.append(f"You are flying it"
+                     + (f": {ordinal(place)} of {len(standings)}" if place else "")
+                     + f". {key_label('E', 'returns to your own career')}, which waits where you left it.")
+    elif place:
+        lines.append(f"You have entered: {ordinal(place)} of {len(standings)}. {key_label('E', 'flies your Regatta career')}.")
+    else:
+        lines.append(f"You have not entered. {key_label('E', 'enters')}: a second career in this month's galaxy, in a "
+                     "Shuttle with a rookie's purse. Your own career waits where it is.")
+    lines.append("Both careers fly on your one daily allowance of jumps." if flight_left(world) is not None else
+                 "This board sets no limit on jumps, so the table also measures time spent.")
+    last = previous_month(month)
+    before = regatta_standings(_load_score_records(regatta_dir(home_dir, last)), last)[:3]
+    if before:
+        lines.append(section(regatta_name(last).upper()))
+        lines += [f"{ordinal(index)}  {_mission_plain(str(entry['handle']))}  "
+                  f"{p.gold}{entry['regatta']['worth']:,}cr{RESET}" for index, entry in enumerate(before, 1)]
+    return lines
+
+
+def screen_regatta(p: Palette, world: World, home_dir: Path, user_id: int) -> bool:
+    """The Regatta's page. True when the caller asks to change career: into
+    the month's from their own, or back."""
+    page = 0
+    while True:
+        key, page, count = _draw_service_page(p, "The Regatta", regatta_lines(world, home_dir, user_id),
+                                              "[E] Enter or return [<>] Page [B] Back: ", page)
+        if key in ("B", "Q"):
+            return False
+        if key == "E":
+            return True
+        if (moved := page_step(key, page, count)) is not None:
+            page = moved
+
+
+def enter_regatta(p: Palette, home: World, home_dir: Path, user_id: int) -> World | None:
+    """This month's Regatta career for the pilot of `home`, made new once they
+    agree to it. None where they decline or it cannot be opened, which the
+    status line then says. The career is an ordinary one in every other way:
+    its file and its score record are in the month's own directory."""
+    month = regatta_month()
+    if month is None:
+        return None
+    target = regatta_dir(home_dir, month)
+    try:
+        save, is_new, _notice = load_or_create_save(target, user_id, home.save.pilot.handle)
+    except (ResumeError, OSError) as exc:
+        set_status(f"This month's Regatta career cannot be opened: {exc}", "bad")
+        return None
+    if is_new:
+        if not confirm(f"Enter {regatta_month_name(month)}'s Regatta? A second career, in the galaxy every "
+                       "pilot flies this month.", p):
+            return None
+        save = new_regatta_career(home.save, month)
+    elif save.regatta != month:
+        set_status("This month's Regatta career cannot be opened: it is not this month's.", "bad")
+        return None
+    world = World(save, checkpoint=lambda current: persist(current, target, user_id))
+    world.dispatch_clock = home.dispatch_clock
+    world.flight_clock, world.flight_per_day = home.flight_clock, home.flight_per_day
+    # One allowance, two records of it: each career reads the other's.
+    world.flight_sibling = lambda: home.save.flight
+    home.flight_sibling = lambda: world.save.flight
+    world.checkpoint()
+    world.wire_events.clear()
+    world.wire_live, world.wire_user = True, user_id
+    world.wire_source = lambda: board_wire(_load_score_records(target))
+    world.launch_notes = ([f"{regatta_month_name(month)}'s Regatta. [R] is its table, and the way back to your own career."]
+                          + (launch_notes(world, is_new=True) if is_new else []))
+    return world
+
+
+def regatta_over(world: World) -> bool:
+    """Whether this is a Regatta career whose month is no longer the month:
+    it has turned, or the SysOp has switched the Regatta off since."""
+    return bool(world.save.regatta) and world.save.regatta != regatta_month()
+
+
+def regatta_notice(world: World) -> str | None:
+    """Tell a caller's own career once a month that the Regatta is open: not
+    in a career's first days, and not twice."""
+    month = regatta_month()
+    if month is None or world.save.regatta or world.save.turn < REGATTA_TELL_DAY:
+        return None
+    flag = f"regatta_told_{month}"
+    if world.save.flags.get(flag):
+        return None
+    world.save.flags[flag] = True
+    return f"{regatta_month_name(month)}'s Regatta is open: one galaxy for every pilot. [R] on the deck."
+
+
+def screen_dispatch(p: Palette, world: World, save_dir: Path, user_id: int) -> None:
+    """Today's order and this board's flight line. Read-only: an order is flown by play."""
+    entries = _load_score_records(save_dir)
+    page = 0
+    while True:
+        key, page, count = _draw_service_page(p, "Daily Dispatch", dispatch_lines(world, entries, user_id),
+                                              "[<>] Page [B] Back: ", page)
+        if key in ("B", "Q"):
+            return
+        if (moved := page_step(key, page, count)) is not None:
+            page = moved
 
 
 def hall_view_rows() -> list[str]:
@@ -14763,9 +18870,12 @@ def hall_view_rows() -> list[str]:
         [(str(number), label) for number, label in enumerate(SCORE_CATEGORIES.values(), 1)])
 
 
-def screen_hall_of_fame(p: Palette, world: World, save_dir: Path, user_id: int) -> None:
+def screen_hall_of_fame(p: Palette, world: World, save_dir: Path, user_id: int) -> str | None:
+    """The Hall's tables. Returns `R` when the caller asks for the Regatta,
+    which is a page of its own; None otherwise."""
     entries = _load_score_records(save_dir)
-    footer = "[1-5] View [N] Next [P] Prev [B] Back: "
+    regatta = regatta_month() is not None
+    footer = f"[1-{len(SCORE_CATEGORIES)}] View [N] Next [P] Prev {'[R] Regatta ' if regatta else ''}[B] Back: "
     category, page, cache = "wealth", 0, {}
     while True:
         # The same rule the registration box follows: a screen whose title will
@@ -14779,12 +18889,14 @@ def screen_hall_of_fame(p: Palette, world: World, save_dir: Path, user_id: int) 
         if category not in cache:
             lines = achievement_lines(entries, category, user_id)
             lines += hall_view_rows()
-            lines += ["Local accomplishments; starting advantages and game rules may differ. No shared-seed competition."]
+            lines += ["Local accomplishments; starting advantages and game rules may differ. The daily dispatch is the one "
+                      "order every pilot shares."]
             cache[category] = _service_pages(lines, title, footer)
         key, page, count = _draw_service_page(p, title, [], footer, page, pages=cache[category])
         if key == RESIZE_KEY: cache, page = {}, 0  # the cached pages were cut for the old terminal
-        if key in ("B", "Q"): return
-        if key in ("1", "2", "3", "4", "5"):
+        if key in ("B", "Q"): return None
+        if key == "R" and regatta: return "R"
+        if len(key) == 1 and key.isdigit() and 1 <= int(key) <= len(SCORE_CATEGORIES):
             category, page = list(SCORE_CATEGORIES)[int(key) - 1], 0
         elif (moved := page_step(">" if key == "N" else "<" if key == "P" else key, page, count)) is not None:
             page = moved
@@ -14822,7 +18934,8 @@ def chart_entries(world: World) -> list[tuple[int | None, str]]:
     entries.append((None, f"{p.hull}{BOLD}{here.name.upper()}{RESET} {p.slate}({here.x},{here.y}){RESET}  "
                           f"{p.slate}{sector_for(here)}{RESET}  "
                           + "  ".join([chip("day", str(world.save.turn)),
-                                       chip("fuel", f"{world.save.ship.fuel}/{fuel_capacity(world.save.ship)}")])))
+                                       chip("fuel", f"{world.save.ship.fuel}/{fuel_capacity(world.save.ship)}"),
+                                       *([chip("jumps", str(left))] if (left := flight_left(world)) is not None else [])])))
     mission = tracked_mission(world)
     route = mission_route(world, mission) if mission and not (mission.kind == "scan" and world.by_id[mission.target_system].discovered) else []
     if mission:
@@ -14847,21 +18960,32 @@ def chart_entries(world: World) -> list[tuple[int | None, str]]:
             marks.append(deadlines[sid])
         if short:
             marks.append(badge("LOW FUEL", "danger"))
+        # What the market there is known for: its trait once the pilot has
+        # docked, nothing if it has none, and a question mark until then --
+        # which is the one column on the chart that says "go and look".
+        trait, heard = known_trait(world, sid), rumoured_trait(world, sid)
+        market = (f"{p.tone('good' if trait['kind'] == 'surplus' else 'caution')}{trait_label(trait)}{RESET}" if trait
+                  else f"{p.tone('good' if heard == 'surplus' else 'caution')}{'cheap' if heard == 'surplus' else 'dear'} ?{RESET}"
+                  if heard else "" if system_visited(world, sid) else f"{p.slate}?{RESET}")
         rows.append([
             dest.name if dest.discovered else "Uncharted Bearing",
             f"{dest.x},{dest.y}",
             sector_for(dest) if dest.discovered else "?",
             dest.economy if dest.discovered else "?",
+            market,
             danger_dots(dest.danger, known=dest.discovered),
             f"{p.alarm}{cost}{RESET}" if short else f"{p.ink}{cost}{RESET}",
             " ".join(marks),
         ])
-        styles.append(["value", "label", "label", "label", "value", "value", "value"])
+        styles.append(["value", "label", "label", "label", "value", "value", "value", "value"])
         ids.append(sid)
     # ECONOMY is not optional: it is the column a trader picks a jump by. A
     # terminal too narrow for it stacks each record instead (issue #648).
-    heading, records = table_records(["DESTINATION", "AT", "SECTOR", "ECONOMY", "DANGER", "FUEL", ""],
-                                     rows, "lllllrl", styles=styles, optional=(1, 2),
+    # MARKET gives way last, after the coordinates and the sector, and only
+    # where it would cost every destination a row: what a market is known for
+    # is in the Ledger's remembered markets, a keypress away.
+    heading, records = table_records(["DESTINATION", "AT", "SECTOR", "ECONOMY", "MARKET", "DANGER", "FUEL", ""],
+                                     rows, "llllllrl", styles=styles, optional=(4, 1, 2),
                                      width=max(1, _page_content_width() - 4))
     # The heading sits under the same key prefix its rows will carry, and keeps
     # its sticky mark so it is repeated on every page of the departures. A
@@ -14931,9 +19055,11 @@ def departure_terms(world: World, dest_id: int) -> str:
     # The rating alone did not say what it meant for *this* ship (issue #647).
     # Raider tier is the destination's danger give or take one, so the worst one
     # there is what the warning is about.
-    outmatched = dest.discovered and raider_outclasses(world.save.ship, min(4, dest.danger + 1))
+    outmatched = dest.discovered and raider_outclasses(world.save.ship, raider_tier_span(world, dest.danger, dest)[1])
     warning = " Raiders there can outclass this hull." if outmatched else ""
-    return f"Depart for {name}? {cost} fuel, {danger}, one day passes.{warning}"
+    # The chart's own header carries the count; the question speaks up only when it is the last one.
+    last = " Your last jump today." if flight_left(world) == 1 else ""
+    return f"Depart for {name}? {cost} fuel, {danger}, one day passes.{last}{warning}"
 
 
 def screen_chart(p: Palette, world: World) -> int | None:
@@ -14974,6 +19100,9 @@ def screen_chart(p: Palette, world: World) -> int | None:
         if world.save.ship.fuel < cost:
             result, page = f"Not enough fuel ({cost} needed, have {world.save.ship.fuel}).", 0
             continue
+        if (blocker := flight_blocker(world)) is not None:
+            result, page = blocker, 0
+            continue
         if not confirm(departure_terms(world, dest_id), p):
             result, page = "Departure cancelled; still docked.", 0
             continue
@@ -15009,8 +19138,9 @@ def survey_terms(world: World) -> list[str]:
     contracts = [m for m in world.save.active_missions if m.kind == "scan" and m.target_system in candidates and not mission_expired(world, m)]
     if contracts:
         checks.append(("CONTRACTS", f"{len(contracts)} in range; scanner payout "
-                       f"{sum(remote_survey_payout(m.reward) for m in contracts):,}cr, half of "
-                       f"{sum(m.reward for m in contracts):,}cr on arrival", "good"))
+                       f"{sum(remote_survey_payout(mission_reward_for(world.save, m.kind, m.reward)) for m in contracts):,}cr, "
+                       f"half of {sum(mission_reward_for(world.save, m.kind, m.reward) for m in contracts):,}cr on arrival",
+                       "good"))
     lines.append(section("SURVEY"))
     lines += _sheet_rows(checks)
     lines.append(f"{p.slate}Charts every contact in range: station, economy and danger. No day or wages pass; "
@@ -15067,6 +19197,50 @@ def map_bounds(sector: int | None) -> tuple[int, int, int, int]:
             ((row + 1) * 50 + SECTOR_ROWS - 1) // SECTOR_ROWS - 1)
 
 
+# Known space (review). The map framed a fixed sixth of the galaxy, so a
+# career's first chart was three stars in a corner of an empty picture, and the
+# text grid for every other terminal was the same three marks in the same
+# corner. It opens on what the pilot knows instead: every charted system, the
+# ship, the objective, the route, and the bearings charted systems lead to,
+# with a little room around them. The frame is never smaller than a quarter of
+# the galaxy across, so a new career's three systems are not blown up into a
+# diagram, and its edges sit on steps of five, so it holds still from one jump
+# to the next and moves only when the pilot has pushed past it.
+MAP_KNOWN_LEAST = (24, 12)   # units across and down
+MAP_KNOWN_STEP = 5
+MAP_KNOWN_ROOM = 2
+
+
+def map_bearings(world: World) -> set[int]:
+    """Uncharted systems a charted one links to: the ways on."""
+    return {other for system in world.galaxy if system.discovered
+            for other in system.connections if not world.by_id[other].discovered}
+
+
+def known_space_bounds(world: World, path: list[int], public_target: int | None) -> tuple[int, int, int, int]:
+    """The map's frame around everything the pilot knows of."""
+    ids = map_system_ids(world, path, public_target) | map_bearings(world)
+
+    def span(values: list[int], least: int, limit: int) -> tuple[int, int]:
+        low, high = min(values) - MAP_KNOWN_ROOM, max(values) + MAP_KNOWN_ROOM
+        short = least - (high - low)
+        if short > 0:
+            low, high = low - short // 2, high + short - short // 2
+        low = max(0, low // MAP_KNOWN_STEP * MAP_KNOWN_STEP)
+        high = min(limit, -(-(high + 1) // MAP_KNOWN_STEP) * MAP_KNOWN_STEP - 1)
+        return low, high
+
+    xmin, xmax = span([world.by_id[sid].x for sid in ids], MAP_KNOWN_LEAST[0], 99)
+    ymin, ymax = span([world.by_id[sid].y for sid in ids], MAP_KNOWN_LEAST[1], 49)
+    return xmin, xmax, ymin, ymax
+
+
+def map_heading(sector: int | None, bounds: tuple[int, int, int, int] | None) -> str:
+    if bounds is not None:
+        return "Star Map: Known space"
+    return "Star Map: " + (SECTOR_NAMES[sector] if sector is not None else "Galaxy")
+
+
 def map_goal(world: World, public_target: int | None) -> int | None:
     mission = tracked_mission(world)
     return mission.target_system if mission is not None else public_target
@@ -15085,12 +19259,17 @@ def map_system_ids(world: World, path: list[int], public_target: int | None) -> 
 
 
 def spatial_map_grid(world: World, path: list[int], *, public_target: int | None,
-                     sector: int | None, columns: int, rows: int) -> list[str]:
-    """Bounded coordinate projection. Lines are visual; exact links live in Info."""
+                     sector: int | None, columns: int, rows: int,
+                     bounds: tuple[int, int, int, int] | None = None) -> list[str]:
+    """Bounded coordinate projection. Lines are visual; exact links live in Info.
+
+    A bearing -- an uncharted system a charted one links to -- is a `?` at the
+    end of its lane, as it is a hollow mark on the picture: that there is a way
+    on, and which way, and nothing else about it."""
     columns, rows = max(3, min(119, columns)), max(3, min(36, rows))
     width, height = columns - 2, rows - 2
-    xmin, xmax, ymin, ymax = map_bounds(sector)
-    ids = map_system_ids(world, path, public_target)
+    xmin, xmax, ymin, ymax = bounds or map_bounds(sector)
+    ids = map_system_ids(world, path, public_target) | map_bearings(world)
     positions = {}
     for sid in sorted(ids):
         station = world.by_id[sid]
@@ -15108,7 +19287,9 @@ def spatial_map_grid(world: World, path: list[int], *, public_target: int | None
             if glyph == ":" or grid[y][x] == " ": grid[y][x] = glyph
     for sid in positions:
         for neighbor in world.by_id[sid].connections:
-            if neighbor in positions and sid < neighbor and world.by_id[sid].discovered and world.by_id[neighbor].discovered:
+            if neighbor not in positions or not world.by_id[sid].discovered:
+                continue
+            if not world.by_id[neighbor].discovered or sid < neighbor:
                 line(sid, neighbor, ".")
     for a, b in sorted(route_edges):
         if a in positions and b in positions:
@@ -15229,16 +19410,16 @@ def _screen_map_info(p: Palette, world: World, sid: int, path: list[int], public
 
 
 def _draw_map_grid(p: Palette, world: World, path: list[int], public_target: int | None,
-                   sector: int | None, footer: str) -> None:
+                   sector: int | None, footer: str, *, frame: tuple[int, int, int, int] | None = None) -> None:
     """The star map as its ASCII grid, heading to legend, sized to leave the footer its rows."""
-    heading = "Star Map: " + (SECTOR_NAMES[sector] if sector is not None else "Galaxy")
-    xmin, xmax, ymin, ymax = map_bounds(sector)
+    heading = map_heading(sector, frame)
+    xmin, xmax, ymin, ymax = frame or map_bounds(sector)
     bounds = f"X {xmin}-{xmax}; Y {ymin}-{ymax}"
     legend = map_legend(p)
     overhead = 2 + sum(len(_wrap_output(text, max(1, _OUTPUT_WIDTH - 1)).split("\r\n")) for text in (heading, bounds, legend, footer))
     out_line(f"{p.hull}{BOLD}{heading}{RESET}"); out_line(f"{p.slate}{bounds}{RESET}")
     for row in spatial_map_grid(world, path, public_target=public_target, sector=sector,
-                                columns=_OUTPUT_WIDTH - 1, rows=_OUTPUT_HEIGHT - overhead):
+                                columns=_OUTPUT_WIDTH - 1, rows=_OUTPUT_HEIGHT - overhead, bounds=frame):
         out_line(style_map_row(p, row))
     out_line(legend)
 
@@ -15252,7 +19433,9 @@ def screen_galaxy_map(p: Palette, world: World, *, path: list[int] | None = None
     if public_target is None and mission:
         public_target = mission.target_system
     path = list(path)
-    sector = SECTOR_NAMES.index(sector_for(world.here))
+    # The map opens on known space. `sector` is a sector's number or None for
+    # the whole galaxy, as it always was; `known` is the third view, over both.
+    sector, known = None, True
     compact = False  # one layout above the floor (issue #495)
     list_mode, page = compact, 0
     title = "Charted Systems"
@@ -15272,15 +19455,17 @@ def screen_galaxy_map(p: Palette, world: World, *, path: list[int] | None = None
             # instead, which drew it under the chart and added another whole copy
             # beneath the last at every sector change (issue #643). The clear
             # takes the blank line's row.
-            footer = "[N/P] Sector [O] Overview [L] List [I] Info [B] Back: "
+            frame = known_space_bounds(world, path, public_target) if known else None
+            # [O] goes out to the whole galaxy, and from there back to known space.
+            footer = f"[N/P] Sector [O] {'Known' if sector is None and not known else 'Overview'} [L] List [I] Info [B] Back: "
             clear_screen()
             if canopy_active():
                 # The picture (Thiesi/Voidrunner#30); the grid carries the same
                 # marks for a terminal the canopy is not drawn on.
-                out(star_chart(world, path, public_target, sector, footer))
+                out(star_chart(world, path, public_target, sector, footer, bounds=frame))
                 chart_strip()
             else:
-                _draw_map_grid(p, world, path, public_target, sector, footer)
+                _draw_map_grid(p, world, path, public_target, sector, footer, frame=frame)
         out_prompt(footer); key = read_command_at_prompt(); out_line(key)
         if key in ("B", "Q"): return
         if key == "I":
@@ -15295,10 +19480,14 @@ def screen_galaxy_map(p: Palette, world: World, *, path: list[int] | None = None
                 page = moved
             elif key == "M" and not compact: list_mode = False
         elif key == "L": list_mode = True
-        elif key == "O": sector = None
+        elif key == "O":
+            known = sector is None and not known  # a sector or known space -> the galaxy -> known space
+            sector = None
         elif key in ("N", "P"):
-            current = SECTOR_NAMES.index(sector_for(world.here)) if sector is None else sector
-            sector = (current + (1 if key == "N" else -1)) % len(SECTOR_NAMES)
+            # From known space or the galaxy, the first press is the ship's own sector.
+            home = SECTOR_NAMES.index(sector_for(world.here))
+            sector = home if sector is None else (sector + (1 if key == "N" else -1)) % len(SECTOR_NAMES)
+            known = False
 
 
 def prepare_route_jump(world: World, destination: int) -> int:
@@ -15308,7 +19497,9 @@ def prepare_route_jump(world: World, destination: int) -> int:
     archive_bearing = world.save.flags.get("archive_v1_started") and destination == world.landmark["system_id"]
     workshop_bearing = destination in specialist_stations(world).values()
     case_bearing = destination in faction_story_bearings(world)
-    if not world.by_id[destination].discovered and not archive_bearing and not workshop_bearing and not case_bearing:
+    site_bearing = destination == far_site_bearing(world)
+    if (not world.by_id[destination].discovered and not archive_bearing and not workshop_bearing
+            and not case_bearing and not site_bearing):
         raise MissionError("Choose a charted destination first.")
     if world.save.pending_travel is not None:
         raise MissionError("Finish the interrupted journey first.")
@@ -15430,14 +19621,24 @@ def navigation_route_lines(world: World, destination: int | None) -> list[str]:
     return lines
 
 
+def route_choices(world: World) -> list[tuple[int, str]]:
+    """Where the route planner can be pointed: every charted system but this
+    one, by name, and the far site's bearing while a record has given it."""
+    choices = sorted(((station.id, station.name) for station in world.galaxy
+                      if station.discovered and station.id != world.here.id), key=lambda item: item[1])
+    bearing = far_site_bearing(world)
+    if bearing is not None and bearing != world.here.id and not world.by_id[bearing].discovered:
+        far = world.by_id[bearing]
+        choices.append((bearing, f"Site bearing ({far.x},{far.y})"))
+    return choices
+
+
 def screen_auto_route(p: Palette, world: World, *, destination: int | None = None) -> None:
     """Screen-first route planner; each deliberate command flies one ordinary hop."""
     page, result, pages, flown = 0, None, None, False
     if destination is None:
         # Nothing to plan without a destination: open the picker at once; Back leaves.
-        choices = sorted(((station.id, station.name) for station in world.galaxy
-                          if station.discovered and station.id != world.here.id), key=lambda item: item[1])
-        destination = _pick_trade_field("Charted Destination", choices)
+        destination = _pick_trade_field("Charted Destination", route_choices(world))
         if destination is None:
             return
     while True:
@@ -15458,9 +19659,7 @@ def screen_auto_route(p: Palette, world: World, *, destination: int | None = Non
         if (moved := page_step(key, page, len(pages), keys=NEXT_PREV_PAGING_KEYS)) is not None:
             page = moved
         elif key == "D":
-            choices = sorted(((station.id, station.name) for station in world.galaxy
-                              if station.discovered and station.id != world.here.id), key=lambda item: item[1])
-            selected = _pick_trade_field("Charted Destination", choices)
+            selected = _pick_trade_field("Charted Destination", route_choices(world))
             if selected is not None:
                 destination, result, page, pages = selected, None, 0, None
         elif key == "V":
@@ -15522,12 +19721,27 @@ def _resolve_random_travel_encounter(p: Palette, world: World, dest: GalaxySyste
     if "kind" not in state:
         kind = "none"
         if world.event_rng.random() < 0.08 + dest.danger * 0.05:
-            kind = world.event_rng.choices(
-                list(TRAVEL_ENCOUNTER_WEIGHTS), weights=list(TRAVEL_ENCOUNTER_WEIGHTS.values())
-            )[0]
+            kinds, weights = encounter_kinds(dest)
+            kind = world.event_rng.choices(kinds, weights=weights)[0]
         state["kind"] = kind
         if kind == "pirate":
             state["pirates"] = [dataclasses.asdict(ship) for ship in generate_pirate_squadron(world, dest)]
+            back = returning_rival(world)
+            if back is not None:
+                # The contact turns out to be a ship the pilot knows. Drawn as
+                # any raider was, so the encounter's own draws are unchanged.
+                state["pirates"][0] = dataclasses.asdict(rival_ship(back))
+            owed = None if back is not None else favour_owed(world)
+            if owed is not None:
+                # A ship the pilot let go is with them. Drawn as any raiders
+                # were, so the encounter's own draws are unchanged; a rival
+                # with a score to settle is not turned by anyone's debt.
+                line = repay_favour(world, owed, len(state.pop("pirates")))
+                state.update(kind="waved", done=True, result=[line])
+                world.commit()
+                out_line(f"{p.wrong}Raider contact!{RESET}")
+                _show_result(p, world, [line])
+                return
             state["index"] = 0
             if len(state["pirates"]) == 2:
                 state["formation"] = {"version": 1, "engaged": False}
@@ -15560,9 +19774,14 @@ def _resolve_random_travel_encounter(p: Palette, world: World, dest: GalaxySyste
         _encounter_result(p, world, state, [])
 
 
-def encounter_danger(world: World) -> int:
+def encounter_system(world: World) -> GalaxySystem:
+    """The system an encounter on this jump belongs to: where the jump ends."""
     travel = world.save.pending_travel
-    return world.by_id[travel["destination"]].danger if travel is not None else world.here.danger
+    return world.by_id[travel["destination"]] if travel is not None else world.here
+
+
+def encounter_danger(world: World) -> int:
+    return encounter_system(world).danger
 
 
 def exploration_choice(p: Palette, world: World, title: str, lines: list[str], actions: str) -> str:
@@ -15590,7 +19809,7 @@ def derelict_terms(world: World) -> list[str]:
         f"{p.tone(danger_tone(danger))}{danger}/5{RESET}",
         section("OPTIONS"),
         f"{key_label('S', 'Salvage')}: {odds(0.70)} recovers {gain(f'60-{100 + max(0, danger) * 120}cr')}; "
-        f"{harm('30%')} ambush by one tier {span(max(0, danger - 1), min(4, danger + 1))} opponent.",
+        f"{harm('30%')} ambush by one tier {span(*raider_tier_span(world, danger, encounter_system(world)))} opponent.",
         f"{key_label('I', 'Ignore')}: no reward or penalty; continue your journey.",
         section("NOTES"),
         f"{p.slate}Boarding costs no fuel; fuel {ship.fuel}/{fuel_capacity(ship)}. "
@@ -15633,7 +19852,8 @@ def _encounter_derelict(p: Palette, world: World) -> None:
             _encounter_result(p, world, state, [f"Salvage recovered: {reward}cr."], scene=lambda w, h: _SalvageScene(
                 w, h, hull=world.save.ship.hull_class, credits=reward, site=None, seed=_scene_seed(world, "salvage")))
             return
-        state["ambush"] = dataclasses.asdict(generate_pirate(world, danger=encounter_danger(world)))
+        state["ambush"] = dataclasses.asdict(generate_pirate(world, danger=encounter_danger(world),
+                                                             system=encounter_system(world)))
         world.commit()
     out_line(f"{p.wrong}The wreck's defenses weren't as dead as they looked!{RESET}")
     screen_combat(p, world, Pirate(**state["ambush"]))
@@ -15814,6 +20034,12 @@ def _resolve_bounty(p: Palette, world: World, travel: dict) -> None:
         world.save.pilot.note(f"Bounty complete: {bounty.description} (+{reward}cr)")
         bump_accolade(world.save, "bounties")
         lines.append(f"Bounty complete! +{reward}cr")
+        served = (faction_contract(bounty) == FACTION_CONCORD
+                  and (state.get("warrant") is None or state["warrant"]["matches"]))
+        if served:
+            # The right ship, on the Navy's own warrant: that is worth standing.
+            adjust_reputation(world, FACTION_CONCORD, FACTION_CONTRACT_STANDING)
+            lines.append(f"Concord warrant served: +{FACTION_CONTRACT_STANDING} Concord standing")
         world.event_rng.random()  # Preserve the historical bounty-completion draw.
         if state.get("warrant") is not None and not state["warrant"]["matches"]:
             world.save.pilot.notoriety += NOTORIETY_PER_WRONG_BOUNTY_KILL
@@ -15847,12 +20073,19 @@ def screen_travel(p: Palette, world: World, dest_id: int) -> None:
     """
     travel = world.save.pending_travel
     if travel is None:
+        if (blocker := flight_blocker(world)) is not None:
+            # Every way to a departure asks first; this is the lock on the door.
+            set_status(blocker, "bad")
+            return
         origin = world.here
         dest = world.by_id[dest_id]
         burn = fuel_cost_for_jump(origin, dest, world.save.ship)
         world.save.ship.fuel -= burn
         world.save.turn += 1
+        spend_jump(world)
         world.ship_destroyed_this_hop = False
+        world.hop_kills = world.save.pilot.kills
+        world.hop_events = set()
         # The transition is shown as it happens but not retained: the deck keeps
         # outcomes, and "Jumping to" took one of its rows from them (#648).
         jumping = f"Jumping to {'the unknown' if not dest.discovered else dest.name}..."
@@ -15863,9 +20096,7 @@ def screen_travel(p: Palette, world: World, dest_id: int) -> None:
         credits_before = world.save.pilot.credits
         lines.extend(expire_missions(world))
         tick_price_reversion(world)
-        event_msg = tick_economy_event(world)
-        if event_msg:
-            lines.append(event_msg)
+        world.event_rng.random()  # the draw an economy event's chance took each day, kept: a quiet day's luck is what it was
         wage_messages = pay_crew_wages(world)
         wages = max(0, credits_before - world.save.pilot.credits)
         # The charge reads before what the day brought, which is the order the
@@ -15874,6 +20105,9 @@ def screen_travel(p: Palette, world: World, dest_id: int) -> None:
                      + (f"; crew wages {wages}cr." if wages else ".")
                      + f" {world.save.pilot.credits:,}cr on hand.")
         lines.extend(wage_messages)
+        arrived = deck_services_arriving(world)
+        if arrived:
+            lines.append("New on the deck: " + ", ".join(f"[{key}] {label}" for key, label in arrived) + ".")
         was_discovered = dest.discovered
         dest.discovered = True
         if not was_discovered:
@@ -15896,7 +20130,8 @@ def screen_travel(p: Palette, world: World, dest_id: int) -> None:
         world.hop_report = []
         play_scene(lambda w, h: _JumpScene(
             w, h, hull=world.save.ship.hull_class, destination=dest.name if was_discovered else None,
-            burn=burn, fuel=world.save.ship.fuel, day=world.save.turn, seed=_scene_seed(world, "jump")))
+            burn=burn, fuel=world.save.ship.fuel, day=world.save.turn, seed=_scene_seed(world, "jump"),
+            economy=dest.economy if was_discovered else None, world=dest.name if was_discovered else None))
         out_line(f"{p.gold}{jumping}{RESET}")
         _show_result(p, world, lines)
     dest_id = travel["destination"]
@@ -15926,23 +20161,42 @@ def screen_travel(p: Palette, world: World, dest_id: int) -> None:
         completed = paid = 0  # contracts this arrival finished, and what they paid
         if not world.ship_destroyed_this_hop:
             world.save.current_system = dest_id
-            lines = settle_futures_contracts(world)
             credits_before = world.save.pilot.credits
-            lines += check_mission_completions(
+            lines = check_mission_completions(
                 world, just_discovered=None if travel["was_discovered"] else dest_id,
             )
             completed = sum(1 for line in lines if line.startswith("Mission complete:"))
             paid = max(0, world.save.pilot.credits - credits_before)
+            voice = crew_voice(world, new_system=not travel["was_discovered"], kills_before=world.hop_kills)
+            if voice:
+                lines.append(voice)
+            rumour = dock_rumour(world)
+            if rumour:
+                lines.append(rumour)
+            told = sector_tale(world)
+            lines += told
+            lines += lamp_top_up(world)
+            news = faction_epilogues_due(world)
+            lines += news
+            if not (voice or rumour or told or news):
+                # A quiet arrival: what the dock is like, now and then.
+                heard = dock_voice(world)
+                if heard:
+                    lines.append(heard)
             if has_contraband(world) and dest.economy != "Haven":
                 chance = customs_risk_for(world, dest)
                 inspect = world.event_rng.random() < chance
+        else:
+            voice = crew_voice(world, new_system=False, kills_before=world.hop_kills, wrecked=True)
+            if voice:
+                lines.append(voice)
         travel["phase"] = "customs"
         travel["encounter"] = {"inspect": inspect}
         world.commit()
         if not world.ship_destroyed_this_hop:
             play_scene(lambda w, h: _DockScene(
                 w, h, economy=dest.economy, station=dest.station_name, system=dest.name,
-                charted=not travel["was_discovered"], seed=_scene_seed(world, "dock"),
+                charted=not travel["was_discovered"], seed=_scene_seed(world, "dock"), world=dest.name,
                 contracts=completed, paid=paid))
         _show_result(p, world, lines)
     if travel["encounter"].get("inspect"):
@@ -15982,7 +20236,7 @@ def combat_contact_rows(world: World, pirate: Pirate, pirate_hp: int, hull_hp: i
     cells = _gauge_cells()
     condition = hull_condition(dataclasses.replace(ship, hull_hp=max(0, hull_hp)))
     contact = [[_mission_plain(pirate.name), gauge(pirate_hp, pirate.hp_max, cells, tone="danger"),
-                f"{pirate_hp}/{pirate.hp_max}", f"tier {pirate.tier}"],
+                f"{pirate_hp}/{pirate.hp_max}", f"tier {pirate.tier} {tactical_profile(pirate.name)}"],
                ["Your hull", gauge(hull_hp, hull_hp_max(ship), cells),
                 f"{hull_hp}/{hull_hp_max(ship)}", condition]]
     return table(["", "", "", ""], contact, "llrl",
@@ -16017,12 +20271,126 @@ def cost(text: str) -> str:
     return f"{BOLD}{pal().ink}{text}{RESET}"
 
 
+def combat_option_rows(world: World, pirate: Pirate, *, patrol: bool, tactics: dict) -> list[str]:
+    """A fight's choices as a table: the key, what it does, what it risks.
+
+    One row an option, the figure that decides it in the middle column and its
+    price in the last, so a turn is read across and compared down. They were
+    six sentences, most of them the same clause about enemy fire, and at 80x24
+    they covered the fight they were about (the canopy's window is the bottom
+    ten rows). The sentences are on the Info page."""
+    p = pal()
+    ship, pilot = world.save.ship, world.save.pilot
+    used = sum(world.save.cargo.values())
+    intent = tactical_intent(tactics)
+    cover = squadron_cover(world)
+    low, high = (_tactical_incoming_damage(ship, pirate.tier, intent, roll, tactics, cover=cover) for roll in (4, 9))
+    taken = f"{p.slate}take{RESET} {harm(span(low, high))}"
+    missed = f"{p.slate}else take{RESET} {harm(span(low, high))}"
+
+    def dealt(guarded: bool) -> str:
+        weak, strong = (_tactical_outgoing_damage(ship, intent, roll, guarded=guarded) for roll in (9, 14))
+        return f"{p.slate}deal{RESET} {cost(span(weak, strong))}"
+
+    def escape(chance: float) -> str:
+        return f"{odds(chance)} {p.slate}escape{RESET}"
+
+    fire = [key_label("F", "Fire"), dealt(False), taken]
+    if _tactical_outgoing_damage(ship, intent, 9, guarded=False) >= pirate.hp:
+        fire[2] = gain("destroys it")
+    rows = [fire]
+    if tactics["brace_ready"]:
+        low_g, high_g = (_tactical_incoming_damage(ship, pirate.tier, intent, roll, tactics, braced=True, cover=cover)
+                         for roll in (4, 9))
+        rows.append([key_label("G", "Guard"), dealt(True), f"{p.slate}take{RESET} {harm(span(low_g, high_g))}"])
+    else:
+        rows.append([f"{p.slate}Guard{RESET}", f"{p.slate}recharging{RESET}", f"{p.slate}fire once first{RESET}"])
+    # The crew's stations, each once a fight, between the two verbs every
+    # ship has and the ways out.
+    stations = crew_stations(world, pirate, tactics)
+    if "C" in stations:
+        weak, strong = (_tactical_outgoing_damage(ship, intent, roll, called=True) for roll in (9, 14))
+        shot = [key_label("C", "Called shot"), f"{p.slate}deal{RESET} {cost(span(weak, strong))}",
+                f"{taken}{p.slate}; {station_calls_text(ship, tactics, 'C')}{RESET}"]
+        if weak >= pirate.hp:
+            shot[2] = gain("destroys it")
+        rows.append(shot)
+    if "M" in stations:
+        rows.append([key_label("M", "Mend"), f"{gain(f'+{mend_amount(ship)} hull')}", f"{taken}{p.slate}; {station_calls_text(ship, tactics, 'M')}, no shot{RESET}"])
+    if "N" in stations:
+        low_n, high_n = (low * SLIP_TAKEN_PERCENT // 100, high * SLIP_TAKEN_PERCENT // 100)
+        rows.append([key_label("N", "Slip"), dealt(False),
+                     f"{p.slate}take{RESET} {harm(span(low_n, high_n))}{p.slate}; "
+                     f"{station_calls_text(ship, tactics, 'N')}{RESET}"])
+    rows.append([key_label("E", "Evade"),
+                 escape(combat_evade_chance(world, pirate, dumped_cargo=False, tactics=tactics, patrol=patrol)), missed])
+    if patrol:
+        fine = notoriety_fine_cost(pilot.notoriety)
+        if pilot.credits >= fine:
+            rows.append([key_label("S", "Surrender"), f"{p.slate}pay{RESET} {cost(f'{fine}cr')}",
+                         f"{p.slate}clears notoriety, Concord +2{RESET}"])
+        else:
+            rows.append([f"{p.slate}Surrender{RESET}", f"{cost(f'{fine}cr')} {harm('UNAFFORDABLE')}", ""])
+        return _option_table(rows)
+    dump = None
+    if used:
+        units = dump_units(world, pirate, tactics)
+        chance = combat_evade_chance(world, pirate, dumped_cargo=True, tactics=tactics, cargo_units=max(0, used - units))
+        if outclassed(world, pirate, tactics):
+            dump = [key_label("D", "Dump"), escape(chance),
+                    f"{p.slate}costs half the hold ({units} of {used} units){RESET}"]
+        else:
+            dump = [key_label("D", "Dump"), escape(chance),
+                    f"{p.slate}{plural(units, 'unit')} overboard;{RESET} {missed}"]
+    # Against a raider that outclasses the hull, Dump is the answer the alert row
+    # points at, so it leads the options.
+    if dump is not None:
+        rows.insert(0 if outclassed(world, pirate, tactics) else len(rows), dump)
+    bribe = bribe_cost(pirate)
+    if pilot.credits >= bribe:
+        rows.append([key_label("P", "Pay bribe"),
+                     f"{odds(bribe_chance(world, pirate))} {p.slate}for{RESET} {cost(f'{bribe}cr')}",
+                     f"{p.slate}Blackwake +2;{RESET} {missed}"])
+    else:
+        rows.append([f"{p.slate}Pay bribe{RESET}", f"{cost(f'{bribe}cr')} {harm('UNAFFORDABLE')}", ""])
+    return _option_table(rows)
+
+
+def _option_table(rows: list[list[str]]) -> list[str]:
+    """Three aligned columns where they fit on a row; where they do not, each
+    option is one line that wraps. A stacked table would give every option
+    three rows at forty columns, which is a page for every two options."""
+    widths = [max(_visible_width(row[column]) for row in rows) for column in range(3)]
+    if sum(widths) + 4 <= _page_content_width():
+        return table(["", "", ""], rows, "lll", repeat_header=False)[1:]
+    p = pal()
+    return [f"{action}  {offer}" + (f" {p.deep}{glyph('dot')}{RESET} {price}" if price else "")
+            for action, offer, price in rows]
+
+
+def combat_intent_row(pirate: Pirate, tactics: dict, low: int, high: int, jump: tuple | None = None) -> str:
+    """The contact's pattern with the move it makes next picked out, and what
+    that move is worth: `harry > VOLLEY > recover   incoming 11-19`. The whole
+    cycle is on the row because reading it is the fight. `jump` is (move, low,
+    high, chance) where the contact may jump its pattern instead:
+    `incoming 11-19, or RECOVER 2-4 (30%)`. Whose pattern it is, is on the
+    contact's own row beside its tier."""
+    p = pal()
+    steps = [badge(step.upper(), "danger") if number == tactics["step"] else f"{p.slate}{step}{RESET}"
+             for number, step in enumerate(tactical_steps(tactics))]
+    row = f" {p.deep}>{RESET} ".join(steps) + f"   {p.slate}incoming{RESET} {harm(span(low, high))}"
+    if jump is not None:
+        move, low_j, high_j, chance = jump
+        row += (f"{p.slate}, or{RESET} {badge(move.upper(), 'caution')} {harm(span(low_j, high_j))} "
+                f"{p.slate}({chance:.0%}){RESET}")
+    return row
+
+
 def combat_display_lines(world: World, pirate: Pirate, result: list[str], *, patrol: bool, tactics: dict, details: bool = False, warrant: dict | None = None, hull_before: int | None = None) -> list[str]:
     """Read-only combat terms; no random draw or persisted presentation state."""
     ship, pilot = world.save.ship, world.save.pilot
     used = sum(world.save.cargo.values())
     p = pal()
-    cells = _gauge_cells()
     lines = []
     if result:
         lines.append(section("LAST EXCHANGE"))
@@ -16039,82 +20407,66 @@ def combat_display_lines(world: World, pirate: Pirate, result: list[str], *, pat
     # cells: which bar is longer *is* who is winning, and it used to be two
     # sentences with the numbers buried in the middle of them.
     lines += combat_contact_rows(world, pirate, pirate.hp, ship.hull_hp)
-    # Fuel and hold are the stakes of an escape and a dump, not readings that
-    # move in a fight: one row of chips rather than two more gauges, which is
-    # the row that let every option onto the first page at 80x24 (#28).
-    lots = plural(sum(1 for quantity in world.save.cargo.values() if quantity > 0), "lot")
-    lines.append("  ".join([chip("Fuel", f"{ship.fuel}/{fuel_capacity(ship)}"),
-                            chip("Hold", f"{used}/{cargo_capacity(ship)}", tone="value") + f" {p.slate}{lots}{RESET}",
-                            chip("day", str(world.save.turn))]))
-    # Whose pattern it is, said on the row: "Bulwark intent COVER" one row under
-    # "Ravage" read as a second contact or a ship class (#648).
-    lines.append(f"{p.ink}{_mission_plain(pirate.name)}{RESET} {p.slate}flies {tactics['profile']}; intent{RESET} "
-                 f"{badge(intent.upper(), 'danger')}  "
-                 f"{p.slate}incoming{RESET} {harm(span(low, high))} "
-                 f"{p.slate}if it survives or you fail to disengage{RESET}")
-    if tactics["brace_ready"]:
-        low, high = (_tactical_incoming_damage(ship, pirate.tier, intent, roll, tactics, braced=True, cover=squadron_cover(world)) for roll in (4, 9))
-        lines.append(f"{key_label('G', 'Guard')}{p.slate}: your shot at{RESET} {odds(0.55)}{p.slate}, incoming{RESET} "
-                     f"{harm(span(low, high))}{p.slate}. Fire recharges Guard.{RESET}")
-    else: lines.append("Guard recharging: fire once before using G again.")
+    read = tactical_read(ship, pirate.tier, tactics)
+    jump = None
+    if read < 1.0:
+        # The one thing on the panel that is not certain, said as a number and
+        # with what the other move is worth: a guess a pilot can weigh.
+        move = tactical_jump(tactics)
+        low_j, high_j = (_tactical_incoming_damage(ship, pirate.tier, move, roll, tactics, cover=squadron_cover(world),
+                                                   jumped=True)
+                         for roll in (4, 9))
+        jump = (move, low_j, high_j, 1.0 - read)
+    lines.append(combat_intent_row(pirate, tactics, low, high, jump))
     if not patrol and outclassed(world, pirate, tactics):
         # One row, said where the decision is made: the numbers above already
         # show it, but only to a pilot who knows what their hull is worth.
         lines.append(alert("danger", "OUTCLASSED", "two hits can break this hull; it wants your cargo"))
-    if details: lines.append(section("TACTICAL SYSTEMS"))
-    if details:
-        lines.append(f"{tactics['profile']} pattern: " + " > ".join(TACTICAL_PROFILES[tactics["profile"]]) + ".")
-        lines.append("Cover/harry reduce your shot; recovery exposes the enemy. Harry lowers escape chance by 10 percentage points, minimum 5%.")
     if ship.hull_hp * 3 <= hull_hp_max(ship):
-        paid = min(pilot.credits, salvage_fee(ship))
+        paid = min(pilot.credits, tug_fee(world))
         lines.append(f"LOW HULL: one third of maximum hull or less. Destruction: {paid}cr salvage fee, all cargo lost, tow to Freeport"
-                     + (f" with hull patched to {salvage_hull(ship, paid, hull_before)}/{hull_hp_max(ship)} (the fee is {salvage_fee(ship)}cr)." if paid < salvage_fee(ship) else "."))
+                     + (f" with hull patched to {salvage_hull(ship, paid, hull_before, tug_fee(world))}/{hull_hp_max(ship)} (the fee is {tug_fee(world)}cr)." if paid < tug_fee(world) else "."))
+    lines.append(section("OPTIONS"))
+    lines += combat_option_rows(world, pirate, patrol=patrol, tactics=tactics)
     travel = world.save.pending_travel
-    escort_at_stake = " Escaping fails the escort contract." if travel is not None and travel.get("phase") == "escorts" else ""
-    dump_row = None
-    if not patrol and used:
-        units = dump_units(world, pirate, tactics)
-        chance = combat_evade_chance(world, pirate, dumped_cargo=True, tactics=tactics, cargo_units=max(0, used - units))
-        what = (f"jettison half the hold ({units} of {used} units, chosen at random) for the raider to take"
-                if outclassed(world, pirate, tactics) else "jettison one unit of a random held commodity to try to break contact")
-        dump_row = f"{key_label('D', 'Dump')}: {what}; about {odds(chance)} success; failure draws fire." + escort_at_stake
-    # Against a raider that outclasses the hull, Dump is the answer the alert row
-    # points at, so it leads the options: listed fourth, it fell onto the second
-    # page at 80x24 while the row that names it stayed on the first (the gallery's
-    # "Combat, outclassed" panel is where that was seen).
-    dump_leads = dump_row is not None and outclassed(world, pirate, tactics)
-    lines += [section("OPTIONS")] + ([dump_row] if dump_leads else []) + [
-        f"{key_label('F', 'Fire')}: one shot; a surviving enemy returns fire.",
-        f"{key_label('E', 'Evade')}: about {odds(combat_evade_chance(world, pirate, dumped_cargo=False, tactics=tactics, patrol=patrol))} success; failure draws enemy fire.{escort_at_stake}",
-    ]
-    if patrol:
-        fine = notoriety_fine_cost(pilot.notoriety)
-        lines.append((f"{key_label('S', 'Surrender')}: pay {cost(f'{fine}cr')}, clear notoriety, Concord +2 and escape. "
-                      if pilot.credits >= fine else f"Surrender requires {cost(f'{fine}cr')}. ") +
-                     ("Available." if pilot.credits >= fine else harm("UNAFFORDABLE") + "; surrender unavailable."))
-    else:
-        if dump_row is not None and not dump_leads:
-            lines.append(dump_row)
-        bribe = bribe_cost(pirate)
-        lines.append((f"{key_label('P', 'Pay bribe')}: " if pilot.credits >= bribe else "Pay bribe unavailable: ") +
-                     f"{cost(f'{bribe}cr')} only if accepted (about {odds(bribe_chance(world, pirate))}); "
-                     "Blackwake +2 if accepted; refusal draws enemy fire."
-                     + ("" if pilot.credits >= bribe else " " + harm("UNAFFORDABLE") + "; bribe unavailable.")
-                     + (" An accepted bribe fails the escort contract." if escort_at_stake else ""))
+    if travel is not None and travel.get("phase") == "escorts":
+        lines.append(alert("caution", "ESCORT", "escaping fails the escort contract, and so does an accepted bribe"))
     if warrant is not None:
         # After the options it qualifies: as the page's opening paragraph it
         # pushed Bribe and Dump onto page two at 80x24 (#28).
         lines.append(section("IDENTIFICATION"))
         lines += bounty_identification_lines(world, warrant)
     if details:
-        lines += [f"Destruction: {salvage_fee(ship)}cr salvage fee, all cargo lost, tow to Freeport; paying less than the fee leaves the hull "
+        # Everything the table leaves out, in sentences, for the pilot who asks.
+        lots = plural(sum(1 for quantity in world.save.cargo.values() if quantity > 0), "lot")
+        lines += [section("TACTICAL SYSTEMS"),
+                  f"{tactics['profile']} pattern: " + " > ".join(tactical_steps(tactics)) + ".",
+                  "Cover/harry reduce your shot; recovery exposes the enemy. Harry lowers escape chance by 10 percentage points, minimum 5%.",
+                  (f"Read {tactical_read(ship, pirate.tier, tactics):.0%}: a contact of tier {READ_FIRST_TIER} or more may jump its pattern "
+                   "and make the move after the one shown; the table quotes the move shown. Each Long-Range Scanner tier reads 10% more."
+                   if tactical_read(ship, pirate.tier, tactics) < 1.0 else
+                   "Read 100%: this contact makes the move shown."),
+                  "Fire: one shot; a surviving enemy returns fire. Guard: your shot at 55%, incoming cut to a quarter; Fire recharges Guard.",
+                  "Crew stations, each once a fight: a gunner's Called shot is a Fire at half as much again that cover and harrying "
+                  "do not blunt; an engineer's Mend gives back a quarter of the hull for the turn's shot; a navigator's Slip is a Fire "
+                  "at full strength that the contact's move only grazes, a quarter of it landing."
+                  + (f" This {ship.hull_class} can call on {'one' if station_encores(ship) == 1 else 'two'} of them a second time."
+                     if station_encores(ship) and tactics["version"] >= ENCORE_RULESET_VERSION else ""),
+                  "Dump jettisons an eighth of the hold, one unit at least, chosen at random. A failed Evade or Dump draws "
+                  "enemy fire; a bribe's refusal draws it too. A bribe is charged only if accepted, and earns Blackwake +2."
+                  if not patrol else "A failed Evade draws enemy fire. Surrender: pay the fine, clear notoriety, Concord +2 and escape.",
+                  "  ".join([chip("Fuel", f"{ship.fuel}/{fuel_capacity(ship)}"),
+                             chip("Hold", f"{used}/{cargo_capacity(ship)}", tone="value") + f" {p.slate}{lots}{RESET}",
+                             chip("day", str(world.save.turn))]),
+                  f"Destruction: {tug_fee(world)}cr salvage fee, all cargo lost, tow to Freeport; paying less than the fee leaves the hull "
                   f"at a quarter of maximum plus the paid share of the rest, never full and never above the hull you brought into the fight; "
                   + (f"this patrol also collects your {notoriety_fine_cost(pilot.notoriety)}cr fine and clears notoriety only once both are paid."
                      if patrol else "notoriety stays."),
                   f"Shields Tier {ship.shield_tier}: reduce incoming damage by {ship.shield_tier * 3}, minimum 1.",
                   f"Weapons Tier {ship.weapon_tier}: +{ship.weapon_tier * 4} damage; gunner bonus +{gunner_bonus(ship)}.",
                   f"Notoriety {pilot.notoriety}. " + ("Destroying this patrol: notoriety +3, Concord -10, Blackwake +3; no salvage."
-                  if patrol else "Destroying this pirate earns salvage; Concord +2, Blackwake -1.")]
+                  if patrol else "Beating this raider leaves you its wreck: strip it, take its cargo, hand it to the "
+                                 "Navy or let it limp home.")]
     return lines
 
 
@@ -16123,7 +20475,8 @@ def combat_display_lines(world: World, pirate: Pirate, result: list[str], *, pat
 # `B` cannot be Brace, because `B` is Back everywhere and a stray Back must not
 # spend a combat turn -- hence Guard, which the key does spell.
 COMBAT_LABELS = {"F": "Fire", "G": "Guard", "E": "Evade", "D": "Dump", "P": "Pay bribe",
-                 "S": "Surrender", "V": "Verify", "R": "Report", "W": "Withdraw", "T": "Target"}
+                 "S": "Surrender", "V": "Verify", "R": "Report", "W": "Withdraw", "T": "Target",
+                 **{key: label for key, (_role, label) in CREW_STATIONS.items()}}
 
 
 COMBAT_DRAIN_STEPS = 8
@@ -16164,6 +20517,20 @@ def combat_action_bar(actions: str) -> str:
     return "".join(f"[{key}] {COMBAT_LABELS[key]} " for key in keys) + "[I] Info [<>] Page: "
 
 
+def _screen_prize(p: Palette, world: World, pirate: Pirate, combat: dict) -> None:
+    """Ask what becomes of a beaten raider, do it, and keep the answer with the fight."""
+    travel = world.save.pending_travel
+    # A warrant's target, met on the way to where the warrant said it would be.
+    bounty = travel is not None and travel["phase"] == "primary" and travel["primary"] == "bounty"
+    choice = prize_choice(p, world, pirate, prize_actions(world, pirate, bounty=bounty))
+    lines = take_prize(world, pirate, choice)
+    combat["prize"] = choice
+    combat["lines"] = combat["lines"] + lines
+    world.commit()
+    report_hop(world, lines)
+    for line in lines: out_line(f"  {line}")
+
+
 def _screen_combat_session(p: Palette, world: World, pirate: Pirate, *, patrol: bool) -> str:
     """Commit each decision's full effects and opponent HP before narration.
 
@@ -16174,8 +20541,10 @@ def _screen_combat_session(p: Palette, world: World, pirate: Pirate, *, patrol: 
     encounter = _travel_encounter(world)
     combat = encounter.get("combat")
     if combat is None:
+        known = None if patrol else rival(world.save, pirate.name)
         combat = encounter["combat"] = {
-            "pirate": dataclasses.asdict(pirate), "outcome": None, "lines": [], "tactics": new_tactics(pirate),
+            "pirate": dataclasses.asdict(pirate), "outcome": None, "tactics": new_tactics(pirate),
+            "lines": [f"The {pirate.name} again. {RIVAL_GREETING[known['how']]}"] if known else [],
             "hull_before": world.save.ship.hull_hp,
         }
         world.commit()
@@ -16185,6 +20554,8 @@ def _screen_combat_session(p: Palette, world: World, pirate: Pirate, *, patrol: 
         if combat["outcome"] is not None:
             report_hop(world, combat["lines"])
             for line in combat["lines"]: out_line(f"  {line}")
+            if combat.get("prize") == "open":
+                _screen_prize(p, world, pirate, combat)
             return combat["outcome"]
     warrant = encounter.get("warrant")
     formation = encounter.get("formation")
@@ -16202,6 +20573,8 @@ def _screen_combat_session(p: Palette, world: World, pirate: Pirate, *, patrol: 
             if cargo_aboard: actions += "/D"  # Dump only means something with cargo aboard (issue #414)
             if can_pay: actions += "/P"
         if tactics["brace_ready"]: actions = actions.replace("F/", "F/G/")
+        stations = crew_stations(world, pirate, tactics)
+        if stations: actions = actions.replace("/E", "/" + "/".join(stations) + "/E", 1)
         if warrant is not None and not warrant["engaged"]:
             if not warrant["checked"] and world.save.ship.fuel >= 1: actions += "/V"
             if warrant["checked"] and not warrant["matches"]: actions += "/R"
@@ -16232,11 +20605,14 @@ def _screen_combat_session(p: Palette, world: World, pirate: Pirate, *, patrol: 
             continue
         lines = []
         outcome, loot = None, 0
+        prize = False  # whether this turn's win leaves a wreck to decide about
+        shot = False  # whether the pilot fired this turn; what came back is read off the hull
         # What the two hulls read before the exchange, so the bars can be walked
         # to their new readings afterwards -- after the commit, never before it.
         opened_at = (pirate.hp, ship.hull_hp)
         was_outclassed = not patrol and outclassed(world, pirate, tactics)
         engaging = (action in ("F", "E") or (action == "G" and tactics["brace_ready"])
+                    or (action in ("C", "M", "N") and action in stations)
                     or (action == "D" and not patrol and cargo_aboard) or (action == "P" and not patrol and can_pay))
         if warrant is not None and engaging: warrant["engaged"] = True
         if formation is not None and engaging: formation["engaged"] = True
@@ -16244,8 +20620,11 @@ def _screen_combat_session(p: Palette, world: World, pirate: Pirate, *, patrol: 
             lines, outcome = ["You withdraw before engaging; the bounty remains active."], "escaped"
         elif action == "R" and warrant is not None and warrant["checked"] and not warrant["matches"] and not warrant["engaged"]:
             lines, outcome = ["Incorrect identity reported; closing this warrant without a fight."], "reported"
-        elif action == "F" or (action == "G" and tactics["brace_ready"]):
+        elif action == "M" and "M" in stations:
+            _, _, lines = tactical_mend(world, pirate, tactics)
+        elif action == "F" or (action == "G" and tactics["brace_ready"]) or (action in ("C", "N") and action in stations):
             _, _, lines = tactical_round(world, pirate, tactics, action)
+            shot = True
             if pirate.hp <= 0:
                 if world.save.pilot.kills == 0:
                     label = "Concord patrol vessel " if patrol else ""
@@ -16257,16 +20636,22 @@ def _screen_combat_session(p: Palette, world: World, pirate: Pirate, *, patrol: 
                     adjust_reputation(world, FACTION_BLACKWAKE, 3)
                     world.save.pilot.note("Destroyed a Concord patrol vessel -- notoriety rises further.")
                     lines.append(f"The {pirate.name} is destroyed -- Concord will not forget this.")
+                elif formation is not None and encounter["index"] + 1 < len(encounter["pirates"]):
+                    # A squadron's first ship: its wingman is still shooting,
+                    # so it is stripped as a kill always was.
+                    loot = prize_loot(pirate)
+                    lines += take_prize(world, pirate, "S")
                 else:
-                    loot = 40 + pirate.tier * 60
-                    world.save.pilot.credits += loot
-                    adjust_reputation(world, FACTION_CONCORD, 2)
-                    adjust_reputation(world, FACTION_BLACKWAKE, -1)
-                    lines.append(f"Salvage recovered: {loot}cr.")
+                    # Beaten, not blown apart: the exchange says so in place of
+                    # the line a kill has always ended on.
+                    prize = True
+                    lines = [line for line in lines if line != f"The {pirate.name} is destroyed!"]
+                    lines.append(f"The {pirate.name} is dead in space.")
                 outcome = "won"
                 # Counted with the kill, in the commit below: a resumed fight
                 # returns its kept outcome and never reaches here again.
                 if patrol: bump_accolade(world.save, "patrol_kills")
+                if not patrol and pirate.tier >= ELITE_TIER: bump_accolade(world.save, "elites")
                 if was_outclassed: bump_accolade(world.save, "giant_slayer")
                 if ship.hull_hp >= hull_before: bump_accolade(world.save, "flawless")
                 if 0 < ship.hull_hp * 20 < hull_hp_max(ship): bump_accolade(world.save, "close_calls")
@@ -16322,13 +20707,26 @@ def _screen_combat_session(p: Palette, world: World, pirate: Pirate, *, patrol: 
             lethal = 0
             lines.append(destroy_ship(world, patrol=patrol, hull_before=hull_before))
             outcome = "destroyed"
+        if not patrol:
+            # A raider that got the better of the pilot remembers; one that is
+            # destroyed with a score open against it settles that score.
+            if outcome == "won" and rival(world.save, pirate.name) is not None:
+                lines += settle_rival(world, pirate)
+            elif outcome == "destroyed":
+                remember_rival(world, pirate, "wreck")
+            elif outcome == "escaped" and action in ("E", "D", "P"):
+                remember_rival(world, pirate, "paid" if action == "P" else "ran")
         combat.update(pirate=dataclasses.asdict(pirate), outcome=outcome, lines=lines)
+        if prize:
+            combat["prize"] = "open"  # kept with the win: a resumed fight comes back to the question
         world.commit()
         closed_at = (max(0, pirate.hp), lethal if lethal is not None else max(0, ship.hull_hp))
         page = 0
         if canopy_active():
-            # The next combat page drains its own bars; a fight that just ended
-            # draws that page once more, so its last exchange is seen there too.
+            # The next combat page shows the shots cross and then drains its own
+            # bars; a fight that just ended draws that page once more, so its
+            # last exchange is seen there too.
+            volley_in_place_next(shot, lethal is not None or ship.hull_hp < opened_at[1])
             drain_in_place_next(lambda enemy, hull: combat_contact_rows(world, pirate, enemy, hull), opened_at, closed_at)
             if outcome is not None:
                 shown = combat_display_lines(world, pirate, lines, patrol=patrol, details=details, tactics=tactics,
@@ -16342,6 +20740,8 @@ def _screen_combat_session(p: Palette, world: World, pirate: Pirate, *, patrol: 
             play_combat_outcome_scene(world, pirate, outcome, action, patrol=patrol, loot=loot)
             report_hop(world, lines)
             for line in lines: out_line(f"  {line}")
+            if prize:
+                _screen_prize(p, world, pirate, combat)
             return outcome
 
 
@@ -16365,7 +20765,8 @@ def customs_display_lines(world: World) -> list[str]:
         f"notoriety unchanged.{RESET}",
         (f"{key_label('P', 'Pay bribe')}  " if credits >= cost else f"{badge('Bribe unavailable', 'danger')}  ")
         + f"{p.slate}offer{RESET} {p.gold}{cost}cr{RESET} {p.slate}at{RESET} "
-        f"{gauge(60, 100, 6, tone='caution')} {p.ink}60%{RESET} {p.slate}acceptance. "
+        f"{gauge(round(CUSTOMS_BRIBE_CHANCE * 100), 100, 6, tone='caution')} "
+        f"{p.ink}{CUSTOMS_BRIBE_CHANCE:.0%}{RESET} {p.slate}acceptance. "
         f"Pay only if accepted, keep all cargo, and leave standing and notoriety unchanged.{RESET}",
         section("IF THE BRIBE IS REFUSED"),
         f"{p.slate}If refused: all contraband is confiscated. Fine{RESET} {p.ink}{fine}cr{RESET}{p.slate}, "
@@ -16373,6 +20774,14 @@ def customs_display_lines(world: World) -> list[str]:
         f"{p.slate}Concord standing{RESET} {p.alarm}-5{RESET}{p.slate} down to its limit, "
         f"notoriety{RESET} {p.alarm}+{NOTORIETY_PER_CUSTOMS_BUST}{RESET}{p.slate}.{RESET}",
     ]
+
+
+#: How often a customs officer takes the bribe. At 60% the bribe lost to
+#: surrendering whatever was in the hold: it risks the cargo, a fine of the
+#: cargo's value and more, standing and notoriety to save half the cargo's
+#: value three times in five. At 75% it is the better bet for a hold worth
+#: more than about 900cr and still the worse one for a few units (review).
+CUSTOMS_BRIBE_CHANCE = 0.75
 
 
 def resolve_customs(world: World, action: str) -> list[str]:
@@ -16383,7 +20792,7 @@ def resolve_customs(world: World, action: str) -> list[str]:
     if action == "P":
         if world.save.pilot.credits < cost:
             raise ValueError(f"Insufficient credits: bribe requires {cost}cr. No cargo or credits changed.")
-        if world.event_rng.random() < 0.6:
+        if world.event_rng.random() < CUSTOMS_BRIBE_CHANCE:
             world.save.pilot.credits -= cost
             bump_accolade(world.save, "customs_bribes")
             return [f"{cost}cr changes hands quietly. Move along."]
@@ -16705,21 +21114,39 @@ def _run_game(info: dict) -> int:
             if callsign is None:
                 return 0
             save.pilot.handle = callsign
+            save.charter = info.get("charter", "standard")
             if outdated:
                 # The refused career keeps its slot until its replacement is
                 # confirmed; a cancelled registration changes nothing (#421).
                 replace_unsupported_career(save_dir, user_id, save)
+        # `save_dir` is the caller's own career's from here to the end of the
+        # session; a Regatta career has a directory of its own (`active_dir`).
         world = World(save, checkpoint=lambda current: persist(current, save_dir, user_id))
+        world.dispatch_clock = dispatch_day
+        world.flight_clock, world.flight_per_day = flight_day, flight_setting()
+        if (month := regatta_month()) is not None:
+            # The allowance is the caller's: what their Regatta career last
+            # recorded of it counts here before that career is ever opened.
+            recorded = peek_flight(regatta_dir(save_dir, month), user_id)
+            world.flight_sibling = lambda: recorded
         set_canopy_world(world)
         world.checkpoint()  # the launch tick prepares the station this career opens at
         # After that tick, never before: it is where a career first opened by
         # this build catches up on accolades, and those are history (#25).
         if (events := GameEvents.from_door_info(info, save_dir)) is not None:
             events.bind(world)
+        # The wire, live from here for the same reason: what the launch tick
+        # caught up on is history.
+        world.wire_events.clear()
+        world.wire_live, world.wire_user = True, user_id
+        world.wire_source = lambda: board_wire(_load_score_records(save_dir))
         # `notice` is what loading had to say (a career rolled back to its previous
         # checkpoint). It waits for the first deck with the rest, even when a
         # resumed journey comes first.
         world.launch_notes = ([notice] if notice else []) + launch_notes(world, is_new=is_new)
+        if not is_new and (told := regatta_notice(world)) is not None:
+            world.launch_notes.append(told)
+        own, active_dir = world, save_dir   # the caller's own career, and the directory of the one being flown
         if world.save.pending_travel is not None:
             # Held on a screen of its own: what follows is the encounter the
             # caller was cut off in, and its first panel clears the terminal.
@@ -16732,7 +21159,47 @@ def _run_game(info: dict) -> int:
             # panel they had scrolled off the top (issue #643).
 
         while True:
+            if world is not own and regatta_over(world):
+                # The month turned with its career open: the table is final, and
+                # the caller is back where their own career was left.
+                world.commit()
+                ended = regatta_month_name(world.save.regatta)
+                world, active_dir = own, save_dir
+                set_canopy_world(world)
+                apply_display_style(world.save.display_style)
+                set_status(f"{ended}'s Regatta has ended; your standing is final. This is your own career.", "info")
             choice = screen_station_menu(p, world)
+            if choice == "H":
+                choice = screen_hall_of_fame(p, world, active_dir, user_id)
+                if choice is None:
+                    continue
+            if choice == "R":
+                if regatta_month() is None or not screen_regatta(p, world, save_dir, user_id):
+                    continue
+                world.commit()
+                if world is own:
+                    entered = enter_regatta(p, own, save_dir, user_id)
+                    if entered is None:
+                        continue
+                    world, active_dir = entered, regatta_dir(save_dir, entered.save.regatta)
+                else:
+                    world, active_dir = own, save_dir
+                    set_status("Back in your own career.", "info")
+                set_canopy_world(world)
+                apply_display_style(world.save.display_style)
+                apply_display_encoding(world.save.display_encoding)
+                if world.save.pending_travel is not None:
+                    # A Regatta career left mid-journey: finished before its deck, as at any launch.
+                    draw_page(p, "Journey Resumed", journey_resumed_lines(world), 0, 1)
+                    pause(p)
+                    screen_travel(p, world, world.save.pending_travel["destination"])
+                continue
+            if choice == "Z":
+                # The lay-up page names deck keys and answers them: what it
+                # hands back is dealt with below as if pressed on the deck.
+                choice = screen_lay_up(p, world) if lay_up_open(world) else None
+                if choice is None:
+                    continue
             if choice == "O":
                 screen_display_options(p, world)
                 continue
@@ -16759,17 +21226,22 @@ def _run_game(info: dict) -> int:
                 if dest is not None:
                     screen_travel(p, world, dest)
             elif choice == "S":
-                screen_status(p, world, save_dir)
+                screen_status(p, world, active_dir)
                 continue
-            elif choice == "H":
-                screen_hall_of_fame(p, world, save_dir, user_id)
+            elif choice == "J":
+                if dispatch_order(world) is not None:
+                    screen_dispatch(p, world, active_dir, user_id)
                 continue
             elif choice == "N":
-                screen_archive(p, world)
+                screen_contacts(p, world)
                 continue
             elif choice == "L" and landmark_available_here(world):
                 screen_landmark(p, world)
                 continue
+            elif choice == "F":
+                if dock_work_open(world):
+                    screen_dock_work(p, world)
+                continue  # A shift checkpoints itself.
             elif choice == "D" and has_contraband(world):
                 screen_dump_contraband(p, world)
             elif choice == "P":
@@ -16781,6 +21253,8 @@ def _run_game(info: dict) -> int:
             elif choice == "Q":
                 world.commit()
                 out_line(f"{p.muted}Docking clamps engaged. Fly safe, {world.save.pilot.handle}.{RESET}")
+                if (farewell := flight_farewell(world)) is not None:
+                    out_line(f"{p.muted}{farewell}{RESET}")
                 return 0
             else:
                 continue

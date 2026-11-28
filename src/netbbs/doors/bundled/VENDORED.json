@@ -1,10 +1,10 @@
 {
   "lunar_lander.py": {
     "repository": "Thiesi/LunarLander",
-    "tag": "v0.7.3",
-    "commit": "52a080ca02432b2eb147b4c2e53f2634b41f60f3",
-    "git_blob": "66ffe4a32795578ed62eb5cccb429194c844f3c3",
-    "sha256": "b89b26921fb86c0b02875fa1ddb59e50356a5df3a211129b394841b159ccf5da"
+    "tag": "v0.8.1",
+    "commit": "0eeba5aa5bf3b96265af7514fd8c5010572ba9c1",
+    "git_blob": "90cc9a420be69c588e9c9ac9783d1160855898e4",
+    "sha256": "baf492b08e75ab4e5b0c956abfff2d3d7faf7edbae84e8ac28d3a5690f54a426"
   },
   "retro_trivia.py": {
     "repository": "Thiesi/RetroTrivia",
@@ -15,16 +15,16 @@
   },
   "voidrunner.py": {
     "repository": "Thiesi/Voidrunner",
-    "tag": "v1.7.2",
-    "commit": "08e59ce67f1f35ffdf12ef944a8c5547b5caa6cc",
-    "git_blob": "da93975ace544dcb1857d4fe8278399e7446e946",
-    "sha256": "144fb5b5d260b6e70348def2eb8a49e7629c6adade6f627ab8decc7e8e3b1500"
+    "tag": "v3.0.0",
+    "commit": "2cd88d771f8e81b4cb912df2e7de78b0c6067fbc",
+    "git_blob": "eabac0e416220589cabbfb0721b9312620b694d3",
+    "sha256": "f0e1385329de43c474b9bdbf8cb56e4d8ad7ac7bd6d05a25935f9bf68082dbbf"
   },
   "war_dialer.py": {
     "repository": "Thiesi/WarDialer",
-    "tag": "v1.5.1",
-    "commit": "8caf208265720dd0cd63b2dc7b3c928b67e0bd94",
-    "git_blob": "3c73e3a4f646fdef8e14c737c465df67977ea87b",
-    "sha256": "c9522158bc5b2b8511efd81a36365a4a08cb8e6364d056597ebd50c628b1393b"
+    "tag": "v2.1.0",
+    "commit": "3f000fbce4d716311018d6a1e2fb0809f169fd75",
+    "git_blob": "271fe81859e950198e3830ce6210c343d1448e38",
+    "sha256": "6a21ec51abde13710b0dcf582820116a043b47baefcc6b3f60c0211af67e5ae9"
   }
 }

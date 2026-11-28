@@ -85,6 +85,60 @@ def test_voidrunner_component_round_trip_preserves_every_retained_file(tmp_path,
     assert _retained_game_bytes(game) == expected
 
 
+
+def _populate_regatta(game):
+    """A month's Regatta careers sit in `regatta/<YYYY-MM>/`, laid out like the
+    save directory itself (Voidrunner v3.0.0). The career is written by the
+    bundled door's own storage, into the directory the door names for it."""
+    from netbbs.doors.bundled import voidrunner as vr
+    month = vr.regatta_dir(game, "2026-11")
+    month.mkdir(parents=True)
+    world = vr.World(vr._new_career("Regatta Pilot"))
+    vr.persist(world, month, 77)
+    world.save.pilot.credits += 100
+    vr.persist(world, month, 77)
+    assert (month / "77.json").is_file() and (month / "77.previous.json").is_file()
+    (month / "scores").mkdir(exist_ok=True)
+    (month / "77.recovery-retained.json").write_bytes(b"damaged regatta original")
+    (month / "scores" / "77.json").write_bytes(b'{"net worth": 1}')
+    (game / "regatta" / "2026-10" / "scores").mkdir(parents=True)
+    (game / "regatta" / "2026-10" / "scores" / "78.json").write_bytes(b'{"net worth": 2}')
+    return month
+
+
+def test_voidrunner_component_round_trip_keeps_the_regatta_careers(tmp_path, db_path, identity_dir):
+    game = _populate_voidrunner()
+    month = _populate_regatta(game)
+    expected = _retained_game_bytes(game)
+    assert "regatta/2026-11/scores/77.json" in expected and "regatta/2026-10/scores/78.json" in expected
+    (month / ".77-private.tmp").write_bytes(b"incomplete")
+    (month / "scores" / ".77-private.tmp").write_bytes(b"incomplete")
+    source = create_backup(db_path=db_path, identity_dir=identity_dir, destination=tmp_path / "backup")
+    manifest = json.loads((source / "manifest.json").read_text())
+    assert manifest["voidrunner"]["files"] == sorted(expected)
+    assert _retained_game_bytes(source / "voidrunner") == expected
+    assert not list((source / "voidrunner").rglob(".*"))
+    restored = tmp_path / "restored-games"
+    restored.mkdir()
+    restore_backup(source=source, db_path=db_path, identity_dir=identity_dir, voidrunner_to=restored)
+    assert _retained_game_bytes(restored) == expected
+
+
+@pytest.mark.parametrize("entry", ["regatta/november", "regatta/2026-13", "regatta/2026-11/notes.txt",
+                                   "regatta/2026-11/leaderboard.json", "regatta/2026-11/.77.lock",
+                                   "regatta/2026-11/regatta/2026-11/77.json"])
+def test_voidrunner_backup_refuses_unknown_regatta_entries(tmp_path, db_path, identity_dir, entry):
+    game = _populate_voidrunner()
+    _populate_regatta(game)
+    path = game / entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix:
+        path.write_bytes(b"x")
+    else:
+        path.mkdir(exist_ok=True)
+    with pytest.raises(BackupError, match="Unsupported Voidrunner"):
+        create_backup(db_path=db_path, identity_dir=identity_dir, destination=tmp_path / "backup")
+
 def test_voidrunner_capture_precedes_database_snapshot(tmp_path, db_path, identity_dir, monkeypatch):
     _populate_voidrunner()
     original = backup_module._snapshot_database_and_managed_dns_credentials
@@ -1794,7 +1848,11 @@ def test_war_dialer_sysop_competition_change_has_backup_and_preserves_identity(t
         assert conn.execute("SELECT npc_key,garrison FROM exchanges WHERE id=6").fetchone() == ("relay", 4)
         assert conn.execute("SELECT COUNT(*) FROM recon").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM exchanges WHERE controller_user_id IS NOT NULL").fetchone()[0] == 0
-        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == (0 if reset else (1 if legacy else 2))
+        # A current world keeps the retained receipt and gains the season-close
+        # receipt plus the badge it earned (War Dialer v2.0.0 added badges).
+        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == (0 if reset else (1 if legacy else 3))
+        if not (reset or legacy):
+            assert conn.execute("SELECT COUNT(*) FROM events WHERE summary_text LIKE 'Badge earned: PODIUM.%'").fetchone()[0] == 1
     audit = result["recent_operations"][-1]
     assert audit["action"] == ("reset competition" if reset else "advance season")
     assert audit["manifest_sha256"] == hashlib.sha256((destination / "manifest.json").read_bytes()).hexdigest()
