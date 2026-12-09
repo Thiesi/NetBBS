@@ -24,7 +24,6 @@ web/
   netbbs-retro-trivia.html -> https://www.netbbs.org/retro-trivia.html
   netbbs-karst41.html    -> https://www.netbbs.org/karst41.html
   netbbs-lunar-lander.html -> https://www.netbbs.org/lunar-lander.html
-  netbbs-fair-winds.html -> https://www.netbbs.org/fair-winds.html
   game-scenes.js        -> https://www.netbbs.org/game-scenes.js
   karst41-hero.png       -> https://www.netbbs.org/karst41-hero.png
   karst41-city-map.png   -> https://www.netbbs.org/karst41-city-map.png
@@ -34,7 +33,6 @@ web/
   karst41-lattice.png    -> https://www.netbbs.org/karst41-lattice.png
   karst41-og.jpg         -> https://www.netbbs.org/karst41-og.jpg  social preview
   lunar-lander-hero.jpg  -> https://www.netbbs.org/lunar-lander-hero.jpg
-  fair-winds-hero.png    -> https://www.netbbs.org/fair-winds-hero.png  also its social preview
   favicon.ico            -> https://www.netbbs.org/favicon.ico   the icon: a
   favicon.svg            -> https://www.netbbs.org/favicon.svg   terminal with a
   apple-touch-icon.png   -> https://www.netbbs.org/apple-touch-icon.png  prompt
@@ -95,7 +93,7 @@ what is live is what `main` says. Where it is hosted, how to reach that host,
 and the exact copy-and-install steps are operational details. They live in the
 maintainer's private operations notes, not in this public repository.
 
-The individual game pages also need `game-scenes.js`, the three hero images (Lunar Lander, Karst 41 and Fair Winds) and
+The individual game pages also need `game-scenes.js`, the two hero images (Lunar Lander and Karst 41) and
 Karst 41's two planned-look screens and three illustrated maps, and its social preview card, at the site root, under the exact names in
 the map above. Copy each of them and verify its hash alongside the HTML. The `shots/` files are source captures embedded into HTML;
 they do not need to be served for the game pages to work.
@@ -243,16 +241,8 @@ in development and not yet released: its page separates what is built from
 what is still coming and labels the status. It shows no terminal captures,
 only its labelled concept art, two labelled screens of its planned look and
 three labelled illustrated maps.
-Fair Winds is earlier still: its plan is complete and its build has just
-begun. Its page describes the planned game from the repository's design
-documents, says plainly that nothing is playable yet, and shows only the
-labelled banner, which also serves as its social preview card.
-`fair-winds-hero.png` is copied without modification from `Thiesi/FairWinds`
-at commit `ddd4242` (`art/banner.png`, 1280 x 640, BSD-2-Clause). It is
-pixel art drawn by the repository's own `art/render_art.py`, not a game
-screen. The page declares the concept-art capture kind.
 Never manufacture a screenshot, and never let a mockup pass for one.
-Their banners are copied without modification from
+The Karst 41 and Lunar Lander banners are copied without modification from
 `Thiesi/Karst41` at commit `0c6a505` (`docs/assets/blacksite-banner.png`,
 which kept its old file name) and
 `Thiesi/LunarLander` (`assets/lunar-lander-social.jpg`). Both repositories are
@@ -261,6 +251,11 @@ no captures at all may declare
 `<meta name="netbbs-capture-kind" content="concept-art">`; the page checker
 then requires labelled artwork and no terminal captures. Karst 41's page
 declares it.
+
+Fair Winds had a page here (`fair-winds.html`, with its banner
+`fair-winds-hero.png`) from November to December 2026, when the maintainer
+suspended its development. The page, the banner and every link to them were
+removed. `Thiesi/FairWinds` stays public.
 
 `karst41-tin-halo.png` and `karst41-lattice.png` are copied without
 modification from `Thiesi/Karst41` at commit `e04d31c`,
@@ -330,8 +325,8 @@ does not render SGR 2 (faint); remembered terrain shows in the game's own
 darker colours without the extra dimming a terminal adds. Those frames
 are box drawing, not half blocks, so they keep the stills' 1.55 line height.
 
-Lunar Lander's published screenshots come from the `v0.7.3` asset,
-`lunar_lander.py`, the release NetBBS 7.45.0 bundles. `website_capture_lunar_lander.py` keeps every release it
+Lunar Lander's published screenshots come from the `v0.8.1` asset,
+`lunar_lander.py`, the release NetBBS 7.46.0 bundles. `website_capture_lunar_lander.py` keeps every release it
 can capture in `PINS`, a table of tags and each release's `lunar_lander.py`
 digest from its `SHA256SUMS`, and refuses a source that matches none of them.
 To capture a new release, add its tag and digest there. It draws through the
@@ -350,9 +345,9 @@ capability, but the approach frame replaced it. Download the script and
 script against `SHA256SUMS`, then capture:
 
 ```sh
-gh release download v0.7.3 -R Thiesi/LunarLander -p lunar_lander.py -p SHA256SUMS -D /path/to/v0.7.3
-python scripts/website_capture_lunar_lander.py splash web/shots/raw-lunar_lander-splash.txt --source /path/to/v0.7.3/lunar_lander.py --tag v0.7.3
-python scripts/website_capture_lunar_lander.py briefing web/shots/raw-lunar_lander-briefing.txt --source /path/to/v0.7.3/lunar_lander.py --tag v0.7.3
+gh release download v0.8.1 -R Thiesi/LunarLander -p lunar_lander.py -p SHA256SUMS -D /path/to/v0.8.1
+python scripts/website_capture_lunar_lander.py splash web/shots/raw-lunar_lander-splash.txt --source /path/to/v0.8.1/lunar_lander.py --tag v0.8.1
+python scripts/website_capture_lunar_lander.py briefing web/shots/raw-lunar_lander-briefing.txt --source /path/to/v0.8.1/lunar_lander.py --tag v0.8.1
 ```
 
 From v0.1.0, the helper can also photograph a whole flight: `approach` (30 m
@@ -379,14 +374,14 @@ records except by the game. nova is a fixture pilot too, and so are all six on
 these screens; their captions say so.
 
 ```sh
-python scripts/website_capture_lunar_lander.py approach web/shots/raw-lunar_lander-approach.txt --source /path/to/v0.7.3/lunar_lander.py --tag v0.7.3
-python scripts/website_capture_lunar_lander.py launch web/shots/raw-lunar_lander-launch.txt --source /path/to/v0.7.3/lunar_lander.py --tag v0.7.3
-python scripts/website_capture_lunar_lander.py touchdown web/shots/raw-lunar_lander-touchdown.txt --source /path/to/v0.7.3/lunar_lander.py --tag v0.7.3
-python scripts/website_capture_lunar_lander.py debrief web/shots/raw-lunar_lander-debrief.txt --source /path/to/v0.7.3/lunar_lander.py --tag v0.7.3
-python scripts/website_capture_lunar_lander.py scores web/shots/raw-lunar_lander-scores.txt --source /path/to/v0.7.3/lunar_lander.py --tag v0.7.3
-python scripts/website_capture_lunar_lander.py program web/shots/raw-lunar_lander-program.txt --source /path/to/v0.7.3/lunar_lander.py --tag v0.7.3
-python scripts/website_capture_lunar_lander.py record web/shots/raw-lunar_lander-record.txt --source /path/to/v0.7.3/lunar_lander.py --tag v0.7.3
-python scripts/website_capture_lunar_lander.py achievements web/shots/raw-lunar_lander-achievements.txt --source /path/to/v0.7.3/lunar_lander.py --tag v0.7.3
+python scripts/website_capture_lunar_lander.py approach web/shots/raw-lunar_lander-approach.txt --source /path/to/v0.8.1/lunar_lander.py --tag v0.8.1
+python scripts/website_capture_lunar_lander.py launch web/shots/raw-lunar_lander-launch.txt --source /path/to/v0.8.1/lunar_lander.py --tag v0.8.1
+python scripts/website_capture_lunar_lander.py touchdown web/shots/raw-lunar_lander-touchdown.txt --source /path/to/v0.8.1/lunar_lander.py --tag v0.8.1
+python scripts/website_capture_lunar_lander.py debrief web/shots/raw-lunar_lander-debrief.txt --source /path/to/v0.8.1/lunar_lander.py --tag v0.8.1
+python scripts/website_capture_lunar_lander.py scores web/shots/raw-lunar_lander-scores.txt --source /path/to/v0.8.1/lunar_lander.py --tag v0.8.1
+python scripts/website_capture_lunar_lander.py program web/shots/raw-lunar_lander-program.txt --source /path/to/v0.8.1/lunar_lander.py --tag v0.8.1
+python scripts/website_capture_lunar_lander.py record web/shots/raw-lunar_lander-record.txt --source /path/to/v0.8.1/lunar_lander.py --tag v0.8.1
+python scripts/website_capture_lunar_lander.py achievements web/shots/raw-lunar_lander-achievements.txt --source /path/to/v0.8.1/lunar_lander.py --tag v0.8.1
 ```
 
 Convert at 80x24 with `website_ansi_to_html.py`. Lunar Lander's scenery uses
@@ -418,13 +413,13 @@ recapturing shows a different round. Keep its raw output with the converted
 fragment. `question` stops on the round's first question instead.
 
 Run the local page and wording checkers over **all** `web/netbbs-*.html` files
-when changing a game page; the live checkers include all six game URLs.
+when changing a game page; the live checkers include all five game URLs.
 `game-scenes.js` is the game pages' shared player; the older pages retain their
 own scripts for unrelated interactions.
 
 `doors.html` is the game overview: one real launch splash per playable game
-(Lunar Lander's included), the labelled concept art of Karst 41 and Fair Winds
-(they have no launch splash yet; Karst 41's planned-look screens are on its own page), a short description and a
+(Lunar Lander's included), the labelled concept art of Karst 41
+(it has no launch splash yet; Karst 41's planned-look screens are on its own page), a short description and a
 link to each dedicated page. Keep gameplay galleries and scene players on the
 individual pages. The landing page keeps at most one still per game in its
 general screenshot gallery. Every public page links to the overview.

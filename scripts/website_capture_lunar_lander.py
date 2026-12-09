@@ -63,6 +63,7 @@ PINS = {
     "v0.7.1": "612eff2bc9c6b3048cd4637f783bb78ae84dd49e9877fbf8dfc08eded89643ff",
     "v0.7.2": "caccdd55d3631b3b82620e042bf2d7e5257c54cc316bb23b2757d18400bf05fb",
     "v0.7.3": "b89b26921fb86c0b02875fa1ddb59e50356a5df3a211129b394841b159ccf5da",
+    "v0.8.1": "baf492b08e75ab4e5b0c956abfff2d3d7faf7edbae84e8ac28d3a5690f54a426",
 }
 DAY = "2026-10-24"
 EVENING = "T20:00:00+00:00"
