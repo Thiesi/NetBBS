@@ -16,6 +16,8 @@ Checks, in order of how often they have actually caught something:
 * **Encoding**: the charset meta must be present, because Apache serves these
   with no charset of its own; mojibake means it was lost.
 * **Outbound links** still resolving.
+* **The sitemap** (`web/sitemap.xml`) lists exactly the pages below, and
+  `robots.txt` names it.
 
 Exits non-zero if anything failed, so it can gate a deploy.
 """
@@ -43,6 +45,11 @@ PAGES = {
     "karst41.html": "https://www.netbbs.org/karst41.html",
     "lunar-lander.html": "https://www.netbbs.org/lunar-lander.html",
 }
+SITEMAP = "https://www.netbbs.org/sitemap.xml"
+ROBOTS = "https://www.netbbs.org/robots.txt"
+WEB = Path(__file__).resolve().parent.parent / "web"
+LOC = re.compile(r"<loc>([^<]*)</loc>")
+
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
         "meta", "param", "source", "track", "wbr"}
 
@@ -193,6 +200,24 @@ def check(label: str, raw: bytes) -> bool:
     return ok
 
 
+def check_sitemap(sitemap: bytes, robots: bytes, *, quiet: bool = False) -> bool:
+    """The sitemap must name every page in PAGES and nothing else."""
+    say = (lambda _line: None) if quiet else print
+    say("===== sitemap =====")
+    listed = [html.unescape(u) for u in LOC.findall(sitemap.decode("utf-8"))]
+    missing = sorted(set(PAGES.values()) - set(listed))
+    extra = sorted(set(listed) - set(PAGES.values()))
+    dupes = sorted({u for u in listed if listed.count(u) > 1})
+    named = f"Sitemap: {SITEMAP}" in robots.decode("utf-8").splitlines()
+    say(f"  urls listed         : {len(listed)}")
+    say(f"  missing             : {', '.join(missing) or 'none'}")
+    say(f"  not a known page    : {', '.join(extra) or 'none'}")
+    say(f"  listed twice        : {', '.join(dupes) or 'none'}")
+    say(f"  robots.txt names it : {'yes' if named else 'NO'}")
+    say("")
+    return not (missing or extra or dupes) and named
+
+
 def self_test() -> None:
     """Prove the detectors still detect.
 
@@ -212,6 +237,12 @@ def self_test() -> None:
     found = list(captures(sample))
     if [(t, sorted(c)) for t, c, _ in found] != [("t", ["shot", "shot-tall", "term"])]:
         raise AssertionError(f"capture discovery broke: {found}")
+    robots = f"Sitemap: {SITEMAP}\n".encode()
+    one = "".join(f"<url><loc>{u}</loc></url>" for u in PAGES.values())
+    if not check_sitemap(one.encode(), robots, quiet=True):
+        raise AssertionError("sitemap check rejects a complete sitemap")
+    if check_sitemap(one.replace(PAGES["doors.html"], "x").encode(), robots, quiet=True):
+        raise AssertionError("sitemap check accepts a sitemap missing a page")
 
 
 def main() -> int:
@@ -226,6 +257,8 @@ def main() -> int:
     if args.local:
         for path in args.local:
             ok &= check(str(path), path.read_bytes())
+        ok &= check_sitemap((WEB / "sitemap.xml").read_bytes(),
+                            (WEB / "robots.txt").read_bytes())
         return 0 if ok else 1
 
     texts = []
@@ -233,6 +266,9 @@ def main() -> int:
         raw = urllib.request.urlopen(url, timeout=30).read()
         texts.append(raw.decode("utf-8"))
         ok &= check(label, raw)
+
+    ok &= check_sitemap(urllib.request.urlopen(SITEMAP, timeout=30).read(),
+                        urllib.request.urlopen(ROBOTS, timeout=30).read())
 
     if not args.skip_links:
         print("===== outbound links =====")
