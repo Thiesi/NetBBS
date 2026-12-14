@@ -36,6 +36,8 @@ web/
   favicon.ico            -> https://www.netbbs.org/favicon.ico   the icon: a
   favicon.svg            -> https://www.netbbs.org/favicon.svg   terminal with a
   apple-touch-icon.png   -> https://www.netbbs.org/apple-touch-icon.png  prompt
+  sitemap.xml            -> https://www.netbbs.org/sitemap.xml   every page above
+  robots.txt             -> https://www.netbbs.org/robots.txt    allows all, names the sitemap
   shots/
     raw-*.txt            raw ANSI as the door wrote it
     shot-*.html          the same capture converted for embedding
@@ -48,6 +50,14 @@ grid in `scripts/website_favicon.py`, and `python scripts/website_favicon.py`
 redraws all three from it. Every page links them in its `<head>`. The site
 root's `favicon.ico` also serves pages that do not link it, such as the node
 pages under `/nodes/`, because a browser asks for it there by itself.
+
+**Adding or removing a page** means three edits besides the page itself: its
+entry in `PAGES` in both `scripts/website_check_pages.py` and
+`scripts/website_check_wording.py`, and its `<loc>` in `sitemap.xml`. The page
+checker fails if the sitemap and `PAGES` disagree, or if `robots.txt` stops
+naming the sitemap. The sitemap carries no `lastmod`, because nothing would
+keep it true. Deploy `sitemap.xml` and `robots.txt` like the icons, each to its
+own name at the site's top level, and verify their hashes.
 
 ## Rules that are easy to get wrong
 
