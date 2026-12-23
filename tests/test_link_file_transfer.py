@@ -213,6 +213,26 @@ def test_full_transfer_across_multiple_chunks_reassembles_correctly(
     assert remote_row["fetched_file_id"] == remote_file.file_id
 
 
+def test_a_fetched_file_is_dated_in_utc_even_when_its_entry_was_catalogued_with_an_offset(
+    origin_db, puller_db, origin_identity, puller_identity
+):
+    """Issue #1631: entries from before then are stored as their origin wrote
+    them."""
+    from netbbs.link.files import get_remote_file
+
+    _, remote_file = _linked_remote_file(origin_db, puller_db, origin_identity, puller_identity, content=b"x")
+    puller_db.connection.execute("UPDATE remote_files SET created_at = '2026-03-01T01:30:00+05:30'")
+    puller_db.connection.commit()
+    remote_file = get_remote_file(puller_db, remote_file.file_id)
+
+    _drive_transfer(
+        origin_db, puller_db, remote_file, requester_fingerprint=puller_identity.fingerprint, chunk_size=10,
+    )
+
+    (created_at,) = puller_db.connection.execute("SELECT created_at FROM files").fetchone()
+    assert created_at == "2026-02-28T20:00:00.000000Z"
+
+
 def test_partial_transfer_resumes_from_the_next_expected_chunk(
     origin_db, puller_db, origin_identity, puller_identity
 ):
@@ -308,7 +328,7 @@ def test_apply_received_chunk_rejects_content_not_matching_its_own_claimed_hash(
         origin_db, file_id=remote_file.file_id, chunk_index=0, max_chunk_size=transfer.chunk_size,
     )
 
-    with pytest.raises(FileTransferError):
+    with pytest.raises(FileTransferError, match="does not hash to its own claimed chunk_sha256"):
         apply_received_chunk(
             puller_db, transfer, chunk_index=0, chunk_bytes=chunk_bytes,
             claimed_chunk_sha256="0" * 64,  # doesn't match chunk_bytes' real hash
@@ -328,7 +348,7 @@ def test_apply_received_chunk_rejects_out_of_order_delivery(origin_db, puller_db
     chunk_bytes, _cs, _ts, is_last = build_chunk_for_serving(
         origin_db, file_id=remote_file.file_id, chunk_index=1, max_chunk_size=transfer.chunk_size,
     )
-    with pytest.raises(FileTransferError):
+    with pytest.raises(FileTransferError, match="received chunk_index 1, but expected 0"):
         apply_received_chunk(
             puller_db, transfer, chunk_index=1, chunk_bytes=chunk_bytes,
             claimed_chunk_sha256=hashlib.sha256(chunk_bytes).hexdigest(), is_last=is_last, remote_file=remote_file,
@@ -359,7 +379,7 @@ def test_finalize_rejects_a_reassembly_not_matching_the_catalogued_hash(
     )
     assert is_last  # the whole (small) file fits in one chunk
 
-    with pytest.raises(FileTransferError):
+    with pytest.raises(FileTransferError, match="its reassembled content hashes to"):
         apply_received_chunk(
             puller_db, transfer, chunk_index=0, chunk_bytes=chunk_bytes,
             claimed_chunk_sha256=hashlib.sha256(chunk_bytes).hexdigest(), is_last=is_last,
@@ -374,7 +394,7 @@ def test_finalize_rejects_a_reassembly_not_matching_the_catalogued_hash(
 
 def test_build_chunk_for_serving_rejects_unknown_file_id(origin_db, puller_db, origin_identity, puller_identity):
     _linked_remote_file(origin_db, puller_db, origin_identity, puller_identity, content=b"hello")
-    with pytest.raises(FileTransferError):
+    with pytest.raises(FileTransferError, match="no such file_id known to this node"):
         build_chunk_for_serving(origin_db, file_id="never-uploaded-file-id", chunk_index=0, max_chunk_size=1024)
 
 
@@ -382,7 +402,7 @@ def test_build_chunk_for_serving_rejects_an_out_of_range_chunk_index(
     origin_db, puller_db, origin_identity, puller_identity
 ):
     entry, remote_file = _linked_remote_file(origin_db, puller_db, origin_identity, puller_identity, content=b"hi")
-    with pytest.raises(FileTransferError):
+    with pytest.raises(FileTransferError, match="chunk_index 99 is out of range"):
         build_chunk_for_serving(origin_db, file_id=remote_file.file_id, chunk_index=99, max_chunk_size=1024)
 
 
@@ -525,7 +545,7 @@ def test_a_failed_transfer_can_be_retried(origin_db, puller_db, origin_identity,
     # A last chunk whose own hash is honest but whose bytes are not the
     # catalogued file: per-chunk verification passes, whole-file fails.
     wrong = os.urandom(len(content))
-    with pytest.raises(FileTransferError):
+    with pytest.raises(FileTransferError, match="its reassembled content hashes to"):
         apply_received_chunk(
             puller_db, transfer, chunk_index=0, chunk_bytes=wrong,
             claimed_chunk_sha256=hashlib.sha256(wrong).hexdigest(), is_last=True,
@@ -587,7 +607,7 @@ def test_a_chunk_from_before_a_reset_cannot_mutate_the_reopened_transfer(
     # This session's attempt fails whole-file verification, and the retry
     # reopens the transfer from zero.
     wrong = os.urandom(len(content))
-    with pytest.raises(FileTransferError):
+    with pytest.raises(FileTransferError, match="its reassembled content hashes to"):
         apply_received_chunk(
             puller_db, transfer, chunk_index=stale_index, chunk_bytes=wrong,
             claimed_chunk_sha256=hashlib.sha256(wrong).hexdigest(), is_last=True,

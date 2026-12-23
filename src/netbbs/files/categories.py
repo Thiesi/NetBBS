@@ -14,7 +14,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from netbbs.auth.users import User
-from netbbs.moderation.log import record_action
+from netbbs.moderation.log import record_action, record_action_without_commit
 from netbbs.storage.database import Database
 from netbbs.timeutil import utc_now_iso
 
@@ -214,24 +214,30 @@ def delete_category(db: Database, category: FileAreaCategory, *, deleted_by: Use
     """Permanently remove `category` -- mirrors
     `netbbs.boards.categories.delete_category` exactly, see that
     function's docstring for the full reasoning."""
-    record_action(
-        db, actor=deleted_by, action="delete_file_area_category", object_type="file_area_category",
-        object_id=category.id, detail=f"deleted category {category.name!r} (id {category.id})",
-    )
-    db.connection.execute("UPDATE file_areas SET category_id = NULL WHERE category_id = ?", (category.id,))
-    # Its sub-categories become top-level, after the existing ones and in
-    # their own order: their positions counted among their old siblings
-    # (Codex review on #799).
-    first = _next_position(db, None)
-    for offset, child in enumerate(list_subcategories(db, category.id)):
-        db.connection.execute(
-            "UPDATE file_area_categories SET parent_category_id = NULL, position = ? WHERE id = ?",
-            (first + offset, child.id),
+    # The audit entry and what it records, or neither (issue #1627).
+    db.connection.execute("BEGIN IMMEDIATE")
+    try:
+        record_action_without_commit(
+            db, actor=deleted_by, action="delete_file_area_category", object_type="file_area_category",
+            object_id=category.id, detail=f"deleted category {category.name!r} (id {category.id})",
         )
-    db.connection.execute(
-        "DELETE FROM user_sort_preferences WHERE resource_kind = 'file_area' AND category_id = ?", (category.id,)
-    )
-    db.connection.execute("DELETE FROM file_area_categories WHERE id = ?", (category.id,))
+        db.connection.execute("UPDATE file_areas SET category_id = NULL WHERE category_id = ?", (category.id,))
+        # Its sub-categories become top-level, after the existing ones and in
+        # their own order: their positions counted among their old siblings
+        # (Codex review on #799).
+        first = _next_position(db, None)
+        for offset, child in enumerate(list_subcategories(db, category.id)):
+            db.connection.execute(
+                "UPDATE file_area_categories SET parent_category_id = NULL, position = ? WHERE id = ?",
+                (first + offset, child.id),
+            )
+        db.connection.execute(
+            "DELETE FROM user_sort_preferences WHERE resource_kind = 'file_area' AND category_id = ?", (category.id,)
+        )
+        db.connection.execute("DELETE FROM file_area_categories WHERE id = ?", (category.id,))
+    except BaseException:
+        db.connection.rollback()
+        raise
     db.connection.commit()
 
 

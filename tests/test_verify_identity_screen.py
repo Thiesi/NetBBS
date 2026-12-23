@@ -233,7 +233,7 @@ def test_revoke_is_not_offered_while_the_draft_differs(db, sysop, alice):
 
 
 def test_attest_identity_is_all_or_nothing(db, sysop, alice):
-    with pytest.raises(AttestationError):
+    with pytest.raises(AttestationError, match="attested real name cannot be blank"):
         attest_identity(
             db, alice, verifier=sysop, birthdate=date(1990, 5, 1), real_name="  ",
             expected={"age": None, "name": None},

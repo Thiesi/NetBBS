@@ -67,7 +67,7 @@ from netbbs.ftn.binkp import MAX_FILE_BYTES, BatchContext, OutgoingFile, Session
 from netbbs.ftn.networks import FtnNetwork
 from netbbs.ftn.tic import matches_replaces
 from netbbs.storage.database import Database
-from netbbs.timeutil import utc_iso, utc_now_iso
+from netbbs.timeutil import content_date_for_display, utc_iso, utc_now_iso
 
 _logger = logging.getLogger(__name__)
 
@@ -264,7 +264,7 @@ def _servable_files(db: Database, areas: list[FileArea]) -> list[_Servable]:
             "SELECT f.filename, f.size_bytes, f.created_at, f.description, f.sha256 FROM files f "
             "JOIN file_areas a ON a.id = f.area_id WHERE f.area_id = ? AND f.status = 'approved' AND ("
             "f.exempt_from_expiry = 1 OR a.max_file_age_days IS NULL "
-            "OR julianday(f.created_at) >= julianday(?) - a.max_file_age_days) "
+            "OR COALESCE(julianday(f.created_at) >= julianday(?) - a.max_file_age_days, 1)) "
             "ORDER BY f.filename COLLATE NOCASE",
             (area.id, now),
         ).fetchall()
@@ -672,7 +672,8 @@ def _listing(db: Database, network: FtnNetwork, files: list[_Servable]) -> bytes
             current = item.area
             lines += ["", clean(item.area), "-" * min(len(clean(item.area)), 79)]
         description = clean((item.description or "").split("\n", 1)[0])[:40]
-        lines.append(f"{safe_file_name(item.name):<24} {_size(item.size):>10} {item.created_at[:10]}  {description}")
+        day = content_date_for_display(item.created_at, override_format="%Y-%m-%d")
+        lines.append(f"{safe_file_name(item.name):<24} {_size(item.size):>10} {day}  {description}")
     if not files:
         lines.append("No files are offered to file requests at the moment.")
     data = "\r\n".join(lines).encode("cp437", "replace") + b"\r\n"

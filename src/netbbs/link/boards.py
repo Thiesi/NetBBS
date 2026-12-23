@@ -95,7 +95,7 @@ from netbbs.link.remote_attestation import (
 from netbbs.link.trust import TrustSubject
 from netbbs.search import reindex_post
 from netbbs.storage.database import Database
-from netbbs.timeutil import utc_now_iso
+from netbbs.timeutil import carried_utc_iso, utc_now_iso
 
 if TYPE_CHECKING:
     # Deferred to type-checking only -- `netbbs.link.transport` imports
@@ -614,7 +614,7 @@ def materialize_carried_post(
         """,
         (
             post.content_id, board_local_id, parent_post_id, author_label,
-            payload["subject"], payload["body"], payload["created_at"], initial_status, post.content_id,
+            payload["subject"], payload["body"], carried_utc_iso(payload["created_at"]), initial_status, post.content_id,
         ),
     )
     if frozen_name is not None:
@@ -813,7 +813,7 @@ def materialize_carried_post_edit(
         """,
         (
             edit.content_id, board_local_id, root_row["parent_post_id"], author_label,
-            payload["subject"], payload["body"], payload["created_at"], status,
+            payload["subject"], payload["body"], carried_utc_iso(payload["created_at"]), status,
             payload["root_post_id"], payload["previous_event_id"],
         ),
     )
@@ -1062,7 +1062,7 @@ def materialize_carried_board_post_moderator_edit(
         (
             edit.content_id, root_row["board_id"], root_row["parent_post_id"],
             root_row["author_user_id"], root_row["author_label"], root_row["author_fingerprint"],
-            payload["subject"], payload["body"], payload["created_at"], status,
+            payload["subject"], payload["body"], carried_utc_iso(payload["created_at"]), status,
             local_root, local_previous,
         ),
     )
@@ -1134,8 +1134,8 @@ def materialize_carried_board_post_tombstone(
         (
             tombstone.content_id, root_row["board_id"], root_row["parent_post_id"],
             root_row["author_user_id"], root_row["author_label"], root_row["author_fingerprint"],
-            payload["subject"], payload["body"], payload["created_at"],
-            local_root, local_previous, payload["created_at"],
+            payload["subject"], payload["body"], carried_utc_iso(payload["created_at"]),
+            local_root, local_previous, carried_utc_iso(payload["created_at"]),
         ),
     )
     set_frozen_author_without_commit(db, tombstone.content_id, *frozen_author_of(root_row))

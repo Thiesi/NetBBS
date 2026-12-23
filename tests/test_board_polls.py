@@ -6,10 +6,12 @@ counting, locking, closing and cleanup -- against a real SQLite file.
 
 from __future__ import annotations
 
+import datetime
 import json
 
 import pytest
 
+from netbbs.attestation import attest_name, set_birthdate
 from netbbs.auth.users import create_user, delete_user
 from netbbs.boards import polls as polls_module
 from netbbs.boards import posts as posts_module
@@ -193,6 +195,60 @@ def test_only_callers_who_may_post_vote(db):
     assert tally(db, poll).voters == 1
 
 
+def test_a_vote_needs_the_age_the_board_asks_for(db):
+    sysop, bob = _user(db, "sysop", 255), _user(db, "bob")
+    board = create_board(db, "adults", creator=sysop, min_age=18)
+    _post, poll = _poll_post(db, board, sysop)
+    today = datetime.date.today()
+
+    set_birthdate(db, bob, today.replace(year=today.year - 15, day=1))
+    with pytest.raises(PollError, match="has an age requirement you do not meet"):
+        cast_vote(db, poll, board, bob, [0])
+    assert _rows(db, "board_poll_votes") == 0
+
+    set_birthdate(db, bob, today.replace(year=today.year - 30, day=1))
+    cast_vote(db, poll, board, bob, [0])
+    assert tally(db, poll).voters == 1
+
+
+def test_a_vote_needs_the_verified_name_the_board_asks_for(db):
+    sysop, bob = _user(db, "sysop", 255), _user(db, "bob")
+    board = create_board(db, "real names", creator=sysop, name_requirement="verified")
+    _post, poll = _poll_post(db, board, sysop)
+
+    with pytest.raises(PollError, match="voting here needs a verified name"):
+        cast_vote(db, poll, board, bob, [0])
+    assert _rows(db, "board_poll_votes") == 0
+
+    attest_name(db, bob, "Robert Example", verifier=sysop)
+    cast_vote(db, poll, board, bob, [0])
+    assert tally(db, poll).voters == 1
+
+
+@pytest.mark.parametrize(("column", "reason"), [
+    ("link_closed_at", "board 'general' is closed"),
+    ("link_hidden_at", "board 'general' is no longer available on this node"),
+])
+@pytest.mark.parametrize("action", ["vote", "close", "edit"])
+def test_a_poll_stays_as_it_was_when_its_board_closes_or_is_hidden(db, action, column, reason):
+    """Everybody here still holds the poll and the board from before it."""
+    alice, bob = _user(db, "alice"), _user(db, "bob")
+    board = create_board(db, "general", creator=alice)
+    _post, poll = _poll_post(db, board, alice)
+    db.connection.execute(f"UPDATE boards SET {column} = '2026-01-01T00:00:00.000000Z' WHERE id = ?", (board.id,))
+    db.connection.commit()
+
+    with pytest.raises(PollError, match=reason):
+        if action == "vote":
+            cast_vote(db, poll, board, bob, [0])
+        elif action == "close":
+            close_poll(db, poll, alice.id, board, closed_by=alice)
+        else:
+            update_poll(db, poll, alice.id, board, _spec("Yes", "No", "Maybe"), changed_by=alice)
+    assert get_poll(db, poll.root_post_id) == poll
+    assert _rows(db, "board_poll_votes") == 0
+
+
 def test_a_held_poll_takes_no_votes_until_it_is_approved(db):
     mod, alice, bob = _user(db, "mod", 255), _user(db, "alice"), _user(db, "bob")
     board = create_board(db, "held", creator=mod, moderated=True)
@@ -357,7 +413,7 @@ def test_a_post_that_failed_to_write_leaves_no_poll(db):
     board = create_board(db, "general", creator=alice)
     spec = _spec()
     create_post(db, board, alice, "Q", "x", poll=spec)
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="could not create post"):
         # The same text in the same instant: the content id clashes.
         posts_module.utc_now_iso = lambda: "2026-10-15T10:00:00.000001Z"
         create_post(db, board, alice, "Q", "x", poll=spec)

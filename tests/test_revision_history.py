@@ -120,10 +120,10 @@ def test_a_moderator_sees_every_version(db, clock, board, alice, mod):
 def test_history_is_for_moderators_only(db, clock, board, alice, reader):
     post = create_post(db, board, alice, "Plans", "v1")
     _edit(db, board, post, "v2", alice)
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="does not hold EDIT permission on this board"):
         list_post_revisions(db, post, board, requesting_user=reader)
     # Not even the author, without the board's edit permission.
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="does not hold EDIT permission on this board"):
         list_post_revisions(db, post, board, requesting_user=alice)
 
 

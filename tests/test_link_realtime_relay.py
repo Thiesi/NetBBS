@@ -41,6 +41,7 @@ from netbbs.link.transport import (
     LINK_REALTIME_PROTOCOL_TAG,
     LinkRealtimeServer,
     LinkRealtimeSessionRegistry,
+    LinkTransportError,
     attach_relayed_session,
     dial_realtime_session,
     decode_bridge_attach_record,
@@ -239,7 +240,7 @@ def test_bridge_attach_record_round_trips_and_is_distinct_from_noise():
     record = encode_bridge_attach_record(token)
     assert decode_bridge_attach_record(record[2:]) == token
     assert decode_bridge_attach_record(b"\x01" * 48) is None
-    with pytest.raises(Exception):
+    with pytest.raises(LinkTransportError, match="must be 32 lowercase hex characters"):
         encode_bridge_attach_record("not-hex")
 
 
@@ -250,16 +251,16 @@ def test_relay_and_direct_message_frames_validate_their_shapes():
     )
     validate_realtime_frame_payload(ready)
     assert build_relay_reject_frame(target_fingerprint="x", reason="declined", origin="party").payload["reason"] == "declined"
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="not a known relay rejection reason"):
         build_relay_reject_frame(target_fingerprint="x", reason="because", origin="relay")
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="relay_request payload target and requester must differ"):
         build_relay_request_frame(target_fingerprint="same", requester_fingerprint="same")
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="relay_ready payload.role must be initiator or responder"):
         validate_realtime_frame_payload(RealtimeFrame(
             type="relay_ready", message_id="m",
             payload={**ready.payload, "role": "relay"},
         ))
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="direct_message payload.body must not be blank"):
         build_direct_message_frame(
             to_user_id="bob", from_user_id="alice", from_display_label="alice", body="   ",
             created_at=utc_now_iso(),
@@ -516,7 +517,7 @@ def test_relay_cannot_pair_a_party_with_the_wrong_counterpart(tmp_path):
                 )
 
             c_task = asyncio.create_task(c_attaches())
-            with pytest.raises(LinkProtocolError):
+            with pytest.raises(LinkProtocolError, match="but authenticated as"):
                 await attach_relayed_session(
                     "127.0.0.1", relay.server.port, a.identity, attach_token="1" * 32, role="initiator",
                     expected_fingerprint=b.identity.fingerprint, on_frame=a.bridge.on_frame,
@@ -554,7 +555,7 @@ def test_relay_client_request_is_rejected_by_a_relay_reject_frame_without_socket
         await asyncio.sleep(0)
         assert sent and sent[0].type == "relay_request"
         await client.handle_frame(session, build_relay_reject_frame(target_fingerprint="peer", reason="at_capacity", origin="relay"))
-        with pytest.raises(RelayRendezvousError) as excinfo:
+        with pytest.raises(RelayRendezvousError, match="relay rendezvous failed: at_capacity") as excinfo:
             await task
         assert excinfo.value.reason == "at_capacity"
 
@@ -609,7 +610,7 @@ def test_client_ignores_relay_ready_it_never_asked_for_or_agreed_to():
         assert client.owns_frame(stranger, reject) is False
         assert client.owns_frame(relay, reject) is True
         await client.handle_frame(relay, reject)
-        with pytest.raises(RelayRendezvousError) as excinfo:
+        with pytest.raises(RelayRendezvousError, match="relay rendezvous failed: declined") as excinfo:
             await task
         assert excinfo.value.reason == "declined"
 
@@ -631,7 +632,7 @@ def test_client_honours_relay_ready_only_from_the_relay_it_asked_and_once():
         assert client.owns_frame(relay, ready) is True
         await client.handle_frame(relay, ready)
         await client.handle_frame(relay, ready)  # duplicate: no second attach
-        with pytest.raises(RelayRendezvousError) as excinfo:
+        with pytest.raises(RelayRendezvousError, match="attach_failed -- no socket in this test") as excinfo:
             await task
         assert excinfo.value.reason == "attach_failed"
         assert len(calls) == 1 and calls[0]["expected_fingerprint"] == "peer"
@@ -972,7 +973,7 @@ def test_reliable_node_fingerprints_normalizes_https_default_ports(tmp_path):
 
 
 def test_direct_message_frame_rejects_a_malformed_timestamp():
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="created_at is not a valid ISO 8601 timestamp"):
         build_direct_message_frame(
             to_user_id="bob", from_user_id="alice", from_display_label="Alice", body="hi", created_at="x",
         )
@@ -1137,7 +1138,7 @@ def test_client_ignores_a_late_answer_to_an_earlier_attempt():
     async def scenario():
         client = _client([], timeout=0.2)
         relay = _RecordingSession("relay")
-        with pytest.raises(RelayRendezvousError):
+        with pytest.raises(RelayRendezvousError, match="relay rendezvous failed: timeout"):
             await client.request_bridge(relay, "peer")  # times out
         stale_id = relay.sent[-1].message_id
         task = asyncio.create_task(client.request_bridge(relay, "peer"))  # the retry
@@ -1149,7 +1150,7 @@ def test_client_ignores_a_late_answer_to_an_earlier_attempt():
         )
         assert client.owns_frame(relay, fresh) is True
         await client.handle_frame(relay, fresh)
-        with pytest.raises(RelayRendezvousError) as excinfo:
+        with pytest.raises(RelayRendezvousError, match="relay rendezvous failed: declined") as excinfo:
             await task
         assert excinfo.value.reason == "declined"
 

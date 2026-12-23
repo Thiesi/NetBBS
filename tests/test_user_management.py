@@ -167,7 +167,7 @@ def test_set_user_level_records_audit_entry(db, sysop):
 
 
 def test_set_user_level_demote_refused_for_sole_active_sysop(db, sysop):
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="is the only active SysOp-level account on this node"):
         set_user_level(db, sysop, 10, changed_by=sysop)
     # Refused, not partially applied.
     assert count_sysops(db) == 1
@@ -196,7 +196,7 @@ def test_set_user_level_refuses_to_promote_a_pending_account_to_sysop(db, sysop)
     pending = create_user(
         db, "pending", password="hunter2", user_level=0, pending_approval=True
     )
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="registration is still pending approval"):
         set_user_level(db, pending, SYSOP_LEVEL, changed_by=sysop)
     assert count_sysops(db) == 1
 
@@ -209,11 +209,11 @@ def test_pending_sysop_level_row_does_not_defeat_last_sysop_protection(db, sysop
     pending = create_user(
         db, "pending", password="hunter2", user_level=SYSOP_LEVEL, pending_approval=True
     )
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="is the only active SysOp-level account on this node"):
         set_user_level(db, sysop, 10, changed_by=sysop)
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="is the only active SysOp-level account on this node"):
         set_user_disabled(db, sysop, True, changed_by=sysop)
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="is the only active SysOp-level account on this node"):
         delete_user(db, sysop, deleted_by=sysop)
     # The pending row itself is not protected -- it was never usable.
     updated = set_user_disabled(db, pending, True, changed_by=sysop)
@@ -239,7 +239,7 @@ def test_set_user_disabled_records_audit_entry(db, sysop):
 
 
 def test_set_user_disabled_refused_for_sole_active_sysop(db, sysop):
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="is the only active SysOp-level account on this node"):
         set_user_disabled(db, sysop, True, changed_by=sysop)
 
 
@@ -260,7 +260,7 @@ def test_delete_user_removes_the_account(db, sysop):
 
 
 def test_delete_user_refused_for_sole_active_sysop(db, sysop):
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="is the only active SysOp-level account on this node"):
         delete_user(db, sysop, deleted_by=sysop)
     # Refused, not partially applied.
     assert authenticate_password(db, "sysop", "hunter2").username == "sysop"

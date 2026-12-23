@@ -14,6 +14,7 @@ import pytest
 from netbbs.auth.users import (
     SYSOP_LEVEL,
     StaffPermission,
+    UserManagementError,
     create_user,
     get_user_by_username,
     set_automatic_promotion,
@@ -152,6 +153,25 @@ def test_a_level_set_by_hand_keeps_the_rules_away_until_turned_back_on(db, sysop
 
     mallory = set_automatic_promotion(db, mallory, True, changed_by=sysop)
     assert promote_at_login(db, mallory, now=LATER).user_level == 10
+
+
+def test_nobody_turns_the_rules_back_on_for_themselves(db, sysop, rules):
+    create_user(db, "mallory", password="hunter2", user_level=10)
+    mallory = set_user_level(db, get_user_by_username(db, "mallory"), 0, changed_by=sysop)
+    # A helper may do it for a caller, but not for a SysOp or for themselves.
+    create_user(db, "helper", password="hunter2")
+    helper = set_staff_permissions(
+        db, get_user_by_username(db, "helper"), int(StaffPermission.MANAGE_ACCOUNTS), changed_by=sysop
+    )
+
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
+        set_automatic_promotion(db, mallory, True, changed_by=mallory)
+    assert get_user_by_username(db, "mallory").level_set_by_hand
+    for target in (sysop, helper):
+        with pytest.raises(UserManagementError, match="only a SysOp can change that account"):
+            set_automatic_promotion(db, target, False, changed_by=helper)
+
+    assert not set_automatic_promotion(db, mallory, True, changed_by=helper).level_set_by_hand
 
 
 def test_the_rules_leave_the_guest_staff_disabled_and_pending_alone(db, sysop, rules):

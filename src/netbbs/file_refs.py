@@ -56,6 +56,7 @@ from netbbs.communities import (
 from netbbs.config import get_node_display_name
 from netbbs.rendering.sanitize import sanitize_text
 from netbbs.storage.database import Database
+from netbbs.timeutil import parse_utc_iso
 
 if TYPE_CHECKING:
     from netbbs.files.areas import FileArea
@@ -134,7 +135,11 @@ def past_its_age(entry: FileEntry, area: FileArea) -> bool:
     swept, so that checking a reference never writes."""
     if area.max_file_age_days is None or entry.exempt_from_expiry:
         return False
-    return entry.created_at < _cutoff_iso(area.max_file_age_days)
+    try:
+        created = parse_utc_iso(entry.created_at)
+    except ValueError:
+        return False  # as the sweep has it (issue #1631)
+    return created < parse_utc_iso(_cutoff_iso(area.max_file_age_days))
 
 
 def may_read_area(db: Database, user: User, area: FileArea) -> bool:

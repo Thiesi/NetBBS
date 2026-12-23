@@ -403,7 +403,7 @@ def test_a_refused_demotion_changes_nothing_live(db):
         session.feed("n", "s")
         await _until(lambda: _CONSOLE_TITLE in session.text())
         mark = len(session.written)
-        with pytest.raises(UserManagementError):
+        with pytest.raises(UserManagementError, match="is the only active SysOp-level account on this node"):
             set_user_level(db, sysop, 10, changed_by=sysop)  # the node's last SysOp
         registry.request_account_recheck("sysop")
         await asyncio.sleep(0.1)

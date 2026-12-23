@@ -27,6 +27,7 @@ from netbbs.auth.users import (
     PendingApprovalError,
     UserManagementError,
     approve_pending_user,
+    authenticate_keypair,
     authenticate_password_async,
     authorize_public_key,
     create_user,
@@ -105,6 +106,23 @@ def test_public_key_lookup_on_a_pending_account_stays_generic(db):
     with pytest.raises(AuthError) as caught:
         authorize_public_key(db, "lena_h", key)
     assert not isinstance(caught.value, PendingApprovalError)
+
+
+def test_a_pending_account_does_not_sign_in_with_its_key(db):
+    """The signature proves the key, so this caller is told why, as one with
+    the right password is."""
+    sysop = create_user(db, "sysop", password="hunter2pw", user_level=SYSOP_LEVEL)
+    key = nacl.signing.SigningKey.generate()
+    pending = create_user(db, "lena_h", verify_key=key.verify_key, pending_approval=True)
+    challenge = b"a challenge of this node's own"
+    signature = key.sign(challenge).signature
+
+    with pytest.raises(PendingApprovalError):
+        authenticate_keypair(db, "lena_h", challenge, signature)
+    assert get_user_by_username(db, "lena_h").last_login_at is None
+
+    approve_pending_user(db, pending, approved_by=sysop)
+    assert authenticate_keypair(db, "lena_h", challenge, signature).username == "lena_h"
 
 
 def test_pending_login_says_it_is_waiting_for_approval_and_ends_the_call(db):

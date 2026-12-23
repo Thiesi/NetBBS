@@ -240,7 +240,7 @@ def test_a_membership_list_waits_for_its_genesis_and_must_come_from_the_origin(t
     genesis = _genesis(alice.identity)
     members = _members(alice.identity, genesis, boards=["b1"])
 
-    with pytest.raises(MissingDependency):
+    with pytest.raises(MissingDependency, match="no verified community_genesis on file"):
         bob.handle_events(alice.fingerprint, [members.to_dict()])
     bob.handle_events(alice.fingerprint, [genesis.to_dict()])
     assert bob.handle_events(alice.fingerprint, [members.to_dict()]) == [members.content_id]
@@ -480,7 +480,7 @@ def test_a_community_is_offered_never_carried_on_arrival(db, origin):
     assert _offer(db, origin, genesis) == "offered"
     assert carry_decision_state(db, "communities", genesis.payload["community_id"]) == OFFERED
     assert list_communities(db) == []
-    with pytest.raises(CarryDecisionError):
+    with pytest.raises(CarryDecisionError, match="a Community is subscribed to"):
         accept_offer(db, "communities", genesis.payload["community_id"], actor=None)
 
 
