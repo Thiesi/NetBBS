@@ -5708,10 +5708,13 @@ MIGRATIONS = [
             WHERE attach_area_id IS NOT NULL AND attach_area_id NOT IN (SELECT id FROM file_areas);
         UPDATE ftn_attach_waits SET mail_id = 0
             WHERE mail_id != 0 AND mail_id NOT IN (SELECT id FROM mail_messages);
+        -- A grant for all of them has no number, and NULL NOT IN an empty
+        -- table is true in SQLite.
         DELETE FROM moderator_grants
-            WHERE (object_type = 'board' AND object_id NOT IN (SELECT id FROM boards))
+            WHERE object_id IS NOT NULL AND (
+                  (object_type = 'board' AND object_id NOT IN (SELECT id FROM boards))
                OR (object_type = 'file_area' AND object_id NOT IN (SELECT id FROM file_areas))
-               OR (object_type = 'channel' AND object_id NOT IN (SELECT id FROM channels));
+               OR (object_type = 'channel' AND object_id NOT IN (SELECT id FROM channels)));
         """,
     ),
     Migration(

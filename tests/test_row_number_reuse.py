@@ -579,3 +579,34 @@ def test_the_upgrade_clears_numbers_whose_item_is_already_gone(tmp_path, monkeyp
     assert [row[0] for row in waits] == [letter.id, 0]
     assert {grant.object_id for grant in list_grants_for_user(db, alice)} == {board.id, None}
     db.close()
+
+
+def test_the_upgrade_keeps_grants_for_everything_on_a_node_that_has_nothing_yet(tmp_path, monkeypatch):
+    """A grant for every board has no number, and in SQLite `NULL NOT IN` an
+    empty table is true."""
+    from netbbs.storage import database as database_module
+    from netbbs.storage.migrations import MIGRATIONS
+
+    index = next(i for i, m in enumerate(MIGRATIONS) if m.description.startswith("Issue #1626"))
+    monkeypatch.setattr(database_module, "MIGRATIONS", MIGRATIONS[:index])
+    old = Database(tmp_path / "node.db")
+    sysop = create_user(old, "sysop", password="hunter2pw", user_level=SYSOP_LEVEL)
+    alice = create_user(old, "alice", password="hunter2pw", user_level=10)
+    for table in ("boards", "file_areas", "channels"):
+        old.connection.execute(f"DELETE FROM {table}")
+    for object_type in ("board", "file_area", "channel"):
+        for object_id in (None, 99):
+            old.connection.execute(
+                "INSERT INTO moderator_grants (user_id, object_type, object_id, permissions, granted_by_user_id,"
+                " created_at) VALUES (?, ?, ?, 16, ?, '2026-01-01T00:00:00.000000Z')",
+                (alice.id, object_type, object_id, sysop.id),
+            )
+    old.connection.commit()
+    old.close()
+    monkeypatch.setattr(database_module, "MIGRATIONS", MIGRATIONS)
+
+    db = Database(tmp_path / "node.db")
+
+    kept = {(grant.object_type, grant.object_id) for grant in list_grants_for_user(db, alice)}
+    assert kept == {("board", None), ("file_area", None), ("channel", None)}
+    db.close()
