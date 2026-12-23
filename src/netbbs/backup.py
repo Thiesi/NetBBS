@@ -2188,8 +2188,10 @@ def _game_data_entries(directory: Path) -> list[Path]:
 
 
 def _switch_game(staged_path: Path, live_path: Path, rollback_dir: Path) -> None:
+    # One at a time: `mode` applies to the last directory only.
+    rollback_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     old = rollback_dir / "voidrunner"
-    old.mkdir(parents=True)
+    old.mkdir(mode=0o700)
     live_path.mkdir(parents=True, exist_ok=True)
     moved = []
     try:

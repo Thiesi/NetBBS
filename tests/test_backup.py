@@ -2096,10 +2096,15 @@ def test_a_backup_and_what_it_restores_are_the_owners_alone(tmp_path, db_path, i
             path.chmod(path.stat().st_mode | 0o044 | (0o011 if path.is_dir() else 0))
         target = tmp_path / "restored" / "node.db"
         target.parent.mkdir()
-        restore_backup(source=archive, db_path=target, identity_dir=target.parent / "identity",
-                       voidrunner_to=target.parent / "careers")
+        for _ in range(2):  # the second sets the first aside
+            restore_backup(source=archive, db_path=target, identity_dir=target.parent / "identity",
+                           voidrunner_to=target.parent / "careers")
     finally:
         os.umask(old_umask)
+    set_aside = list(target.parent.glob(".*rollback*"))
+    assert len(set_aside) == 2, set_aside  # the node's and the game's
+    assert [str(path) for path in (*set_aside, *set_aside[0].rglob("*"), *set_aside[1].rglob("*"))
+            if path.stat().st_mode & 0o077] == []
     restored = [target, *(target.parent / "identity").rglob("*"), *(target.parent / "careers").rglob("*.json")]
     assert len(restored) > 3
     assert [str(path) for path in restored if path.stat().st_mode & 0o077] == []
