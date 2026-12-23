@@ -2111,6 +2111,43 @@ def test_a_backup_and_what_it_restores_are_the_owners_alone(tmp_path, db_path, i
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_a_restore_is_private_while_it_runs(tmp_path, db_path, identity_dir, monkeypatch):
+    """Its working copies lie next to the live data, where others may look."""
+    _populate_voidrunner()
+    archive = create_backup(db_path=db_path, identity_dir=identity_dir, destination=tmp_path / "backup")
+    for path in (archive, *archive.rglob("*")):  # as archives were before
+        path.chmod(0o755 if path.is_dir() else 0o644)
+    target = tmp_path / "restored" / "node.db"
+    target.parent.mkdir()
+    seen = {}
+    real_copy, real_hash = shutil.copy2, backup_module._sha256_of_file
+
+    def look():
+        for path in target.parent.iterdir():
+            if "stag" in path.name:
+                seen.setdefault(path.name.split("netbbs-")[-1].rsplit("-", 1)[0], set()).add(path.stat().st_mode & 0o777)
+
+    def copy2(source, destination, **kwargs):
+        look()
+        return real_copy(source, destination, **kwargs)
+
+    def sha256_of_file(path):
+        look()
+        return real_hash(path)
+
+    monkeypatch.setattr(shutil, "copy2", copy2)
+    monkeypatch.setattr(backup_module, "_sha256_of_file", sha256_of_file)
+    old_umask = os.umask(0o022)
+    try:
+        restore_backup(source=archive, db_path=target, identity_dir=target.parent / "identity",
+                       voidrunner_to=target.parent / "careers")
+    finally:
+        os.umask(old_umask)
+    assert len(seen) == 2, seen  # the node's and the game's
+    assert set().union(*seen.values()) == {0o700}, seen
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
 def test_captured_door_installations_keep_their_modes(tmp_path):
     archive = tmp_path / "backup"
     game = archive / "door-installs" / "game"

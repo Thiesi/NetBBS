@@ -2440,15 +2440,23 @@ def restore_backup(*, source: Path, db_path: Path, identity_dir: Path,
             # database snapshot and make a good backup unrestorable.
             skip = ({_DOOR_INSTALLS_DIRNAME}
                     if manifest.get("door_installs") is not None else set())
-            shutil.copytree(source, staging_dir, dirs_exist_ok=True,
-                            ignore=lambda directory, names:
-                            skip if Path(directory).resolve() == source.resolve() else set())
+            # Entry by entry: copying the archive as a whole would give
+            # staging the archive's mode, and an older one may be open to
+            # everyone.
+            for entry in source.iterdir():
+                if entry.name in skip:
+                    continue
+                if entry.is_dir():
+                    shutil.copytree(entry, staging_dir / entry.name)
+                else:
+                    shutil.copy2(entry, staging_dir / entry.name)
             staged_manifest = _validate_backup_source(staging_dir, allow_migrate=True)
             _make_private(staging_dir, {})  # an archive from before it was private
             plan = _restore_switch_plan(staging_dir, db_path, identity_dir,
                                         _database_filename_from_manifest(staged_manifest))
             if target:
-                shutil.copytree(staging_dir / _VOIDRUNNER_DIRNAME, game_stage)
+                game_stage.mkdir(mode=0o700, parents=True)
+                shutil.copytree(staging_dir / _VOIDRUNNER_DIRNAME, game_stage, dirs_exist_ok=True)
                 # Verify the final filesystem-local staging copy too.
                 for relative in staged_manifest["voidrunner"]["files"]:
                     if _sha256_of_file(game_stage / relative) != staged_manifest["checksums"][f"voidrunner/{relative}"]:
@@ -2456,6 +2464,7 @@ def restore_backup(*, source: Path, db_path: Path, identity_dir: Path,
                 plan.append(("voidrunner", game_stage, target))
             for key, path in war_targets.items():
                 staged = war_stages[key]
+                staged.touch(mode=0o600, exist_ok=False)
                 shutil.copy2(staging_dir / _WAR_DIALER_DIRNAME / (key + ".db"), staged)
                 expected_hash = staged_manifest["checksums"][f"{_WAR_DIALER_DIRNAME}/{key}.db"]
                 if _sha256_of_file(staged) != expected_hash:
