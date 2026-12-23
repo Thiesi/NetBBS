@@ -674,7 +674,27 @@ def make_room(db: Database, recipient: User) -> bool:
     Each eviction is counted for the owner (issue #818), who is told at
     their next main menu how many old messages went
     (`pending_eviction_notice`); nothing about which ones, since the
-    notice line is all that is left of them."""
+    notice line is all that is left of them.
+
+    Takes the write lock before it counts, unless the caller has it, and
+    leaves the transaction open for the message (issue #1627): counted
+    first, two deliveries at once could both take the last place, or remove
+    a letter kept in between."""
+    opened = not db.connection.in_transaction
+    if opened:
+        db.connection.execute("BEGIN IMMEDIATE")
+    try:
+        has_room = _evict_if_full(db, recipient)
+    except BaseException:
+        if opened:
+            db.connection.rollback()
+        raise
+    if opened and not has_room:
+        db.connection.rollback()
+    return has_room
+
+
+def _evict_if_full(db: Database, recipient: User) -> bool:
     if inbox_count(db, recipient) < MAX_MAIL_PER_RECIPIENT:
         return True
 
@@ -1094,17 +1114,20 @@ def send_to_all_callers(
     caller with a full mailbox is: a letter to everyone is not held back by
     a few, and nobody is sent a file they cannot open."""
     subject = validate_mail_fields(subject, body)
-    if letter_already_sent(db, sender, group_id):
-        raise MailError(ALREADY_SENT_TEXT)
     files = list(files)
-    if files and sender is not None:
-        problem = sender_ref_problem(db, sender, files)
-        if problem is not None:
-            raise MailError(problem)
-    recipients, left_out = all_callers_recipients(db, sender)
     group = LetterGroup(id=group_id, to=encode_group_to(None))
     sent, full, no_access = [], [], []
+    # The lock before the first check: sent from two places at once, only one
+    # of them finds the letter not sent yet (issue #1627).
+    db.connection.execute("BEGIN IMMEDIATE")
     try:
+        if letter_already_sent(db, sender, group_id):
+            raise MailError(ALREADY_SENT_TEXT)
+        if files and sender is not None:
+            problem = sender_ref_problem(db, sender, files)
+            if problem is not None:
+                raise MailError(problem)
+        recipients, left_out = all_callers_recipients(db, sender)
         for recipient in recipients:
             if not mail_has_room(db, recipient):
                 full.append(recipient.username)
@@ -1588,7 +1611,20 @@ def set_kept(db: Database, user: User, letters: Sequence[int | MailKey], *, kept
     Moving letters back is never refused, and can take the Inbox past
     `MAX_MAIL_PER_RECIPIENT` by what was kept; the account still holds no
     more than the two bounds together, since new mail then arrives only by
-    evicting a read letter (`make_room`)."""
+    evicting a read letter (`make_room`).
+
+    Counted and moved in one write transaction (issue #1627)."""
+    db.connection.execute("BEGIN IMMEDIATE")
+    try:
+        count = _set_kept_without_commit(db, user, letters, kept=kept)
+    except BaseException:
+        db.connection.rollback()
+        raise
+    db.connection.commit()
+    return count
+
+
+def _set_kept_without_commit(db: Database, user: User, letters: Sequence[int | MailKey], *, kept: bool) -> int:
     count = 0
     now = utc_now_iso()
     mail_ids = _letter_ids(db, letters)
@@ -1630,7 +1666,6 @@ def set_kept(db: Database, user: User, letters: Sequence[int | MailKey], *, kept
                 (user.id, *chunk),
             )
         count += cursor.rowcount
-    db.connection.commit()
     return count
 
 

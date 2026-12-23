@@ -305,29 +305,34 @@ def revoke_permissions(
     logged) if target had no grant to begin with — same "idempotent
     removal" shape as `netbbs.moderation.blocklist.unblock_user`.
     """
+    from netbbs.moderation.log import record_action_without_commit
+
     enum_type = _validate_permission_type(object_type, permissions)
-    row = _get_grant_row(db, target.id, object_type, object_id, community_id)
-
-    if row is not None:
-        new_mask = row["permissions"] & ~int(permissions)
-        if new_mask == 0:
-            db.connection.execute("DELETE FROM moderator_grants WHERE id = ?", (row["id"],))
-        else:
-            db.connection.execute(
-                "UPDATE moderator_grants SET permissions = ? WHERE id = ?",
-                (new_mask, row["id"]),
-            )
-        db.connection.commit()
-
-    record_action(
-        db,
-        actor=revoked_by,
-        action="revoke",
-        object_type=object_type,
-        object_id=object_id,
-        target_user_id=target.id,
-        detail=_describe(enum_type, int(permissions)),
-    )
+    db.connection.execute("BEGIN IMMEDIATE")
+    try:
+        row = _get_grant_row(db, target.id, object_type, object_id, community_id)
+        if row is not None:
+            new_mask = row["permissions"] & ~int(permissions)
+            if new_mask == 0:
+                db.connection.execute("DELETE FROM moderator_grants WHERE id = ?", (row["id"],))
+            else:
+                db.connection.execute(
+                    "UPDATE moderator_grants SET permissions = ? WHERE id = ?",
+                    (new_mask, row["id"]),
+                )
+        record_action_without_commit(
+            db,
+            actor=revoked_by,
+            action="revoke",
+            object_type=object_type,
+            object_id=object_id,
+            target_user_id=target.id,
+            detail=_describe(enum_type, int(permissions)),
+        )
+    except BaseException:
+        db.connection.rollback()
+        raise
+    db.connection.commit()
     return _get_grant(db, target.id, object_type, object_id, community_id)
 
 

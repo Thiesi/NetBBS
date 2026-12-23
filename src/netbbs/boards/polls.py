@@ -28,6 +28,7 @@ board.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 from dataclasses import dataclass
@@ -421,11 +422,27 @@ def _refuse_if_board_unavailable(db: Database, board: Board) -> None:
         raise PollError(f"board {row['name']!r} is closed")
 
 
+@contextlib.contextmanager
+def _write_transaction(db: Database):
+    """The write lock from before the first read to the commit (design doc
+    §13), so that nothing changes between a check and what rests on it."""
+    db.connection.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        db.connection.rollback()
+        raise
+    db.connection.commit()
+
+
 def cast_vote(db: Database, poll: Poll, board: Board, voter: User, choices) -> tuple[int, ...]:
     """Record `voter`'s vote on `poll`, replacing any earlier one: `choices`
     are answer positions, one to `poll.max_choices` of them. Refused on a
     held poll, a closed one, or for a caller who may not post here.
-    Returns the vote as stored."""
+
+    `poll` is the poll as the voter saw it, and a position means the answer
+    it named then: once the answers have changed, the vote is refused
+    (issue #1627). Returns the vote as stored."""
     picked = sorted(set(choices))
     if not picked:
         raise PollError("pick an answer to vote")
@@ -435,27 +452,29 @@ def cast_vote(db: Database, poll: Poll, board: Board, voter: User, choices) -> t
         )
     if any(not 0 <= choice < len(poll.options) for choice in picked):
         raise PollError("no such answer")
-    _refuse_if_board_unavailable(db, board)
-    current = get_poll(db, poll.root_post_id)
-    if current is None:
-        raise PollError("this poll no longer exists")
-    if not poll_approved(db, current):
-        raise PollError("this poll waits for a moderator: it can be voted on once it is approved")
-    if poll_closed(db, current):
-        raise PollError("this poll is closed")
-    _require_may_vote(db, voter, board)
-    now = utc_now_iso()
-    encoded = json.dumps(picked)
-    updated = db.connection.execute(
-        "UPDATE board_poll_votes SET choices = ?, voted_at = ? WHERE root_post_id = ? AND user_id = ?",
-        (encoded, now, poll.root_post_id, voter.id),
-    ).rowcount
-    if not updated:
-        db.connection.execute(
-            "INSERT INTO board_poll_votes (root_post_id, user_id, choices, voted_at) VALUES (?, ?, ?, ?)",
-            (poll.root_post_id, voter.id, encoded, now),
-        )
-    db.connection.commit()
+    with _write_transaction(db):
+        _refuse_if_board_unavailable(db, board)
+        current = get_poll(db, poll.root_post_id)
+        if current is None:
+            raise PollError("this poll no longer exists")
+        if not poll_approved(db, current):
+            raise PollError("this poll waits for a moderator: it can be voted on once it is approved")
+        if poll_closed(db, current):
+            raise PollError("this poll is closed")
+        if (current.options, current.max_choices) != (poll.options, poll.max_choices):
+            raise PollError("its author changed the answers meanwhile. Go back and open the poll again to vote")
+        _require_may_vote(db, voter, board)
+        now = utc_now_iso()
+        encoded = json.dumps(picked)
+        updated = db.connection.execute(
+            "UPDATE board_poll_votes SET choices = ?, voted_at = ? WHERE root_post_id = ? AND user_id = ?",
+            (encoded, now, poll.root_post_id, voter.id),
+        ).rowcount
+        if not updated:
+            db.connection.execute(
+                "INSERT INTO board_poll_votes (root_post_id, user_id, choices, voted_at) VALUES (?, ?, ?, ?)",
+                (poll.root_post_id, voter.id, encoded, now),
+            )
     return tuple(picked)
 
 
@@ -519,35 +538,35 @@ def update_poll(
     author and the board's moderators."""
     if not may_manage_poll(db, poll, post_author_user_id, board, changed_by):
         raise PollError("only the poll's author or a moderator can change it")
-    _refuse_if_board_unavailable(db, board)
-    current = get_poll(db, poll.root_post_id)
-    if current is None:
-        raise PollError("this poll no longer exists")
-    if current.spec == spec:
-        return current
-    if poll_closed(db, current):
-        raise PollError("this poll is closed")
-    locked = answers_locked(db, current)
-    answers_changed = (
-        tuple(o.strip() for o in spec.options) != current.options
-        or spec.max_choices != current.max_choices
-        or spec.results != current.results
-    )
-    if locked and answers_changed:
-        raise PollError(
-            "the answers can no longer change: "
-            + ("the poll travels to other BBSes" if current.link_root_id is not None else "someone has voted")
+    with _write_transaction(db):
+        _refuse_if_board_unavailable(db, board)
+        current = get_poll(db, poll.root_post_id)
+        if current is None:
+            raise PollError("this poll no longer exists")
+        if current.spec == spec:
+            return current
+        if poll_closed(db, current):
+            raise PollError("this poll is closed")
+        locked = answers_locked(db, current)
+        answers_changed = (
+            tuple(o.strip() for o in spec.options) != current.options
+            or spec.max_choices != current.max_choices
+            or spec.results != current.results
         )
-    validate_poll_spec(spec)
-    db.connection.execute(
-        "UPDATE board_polls SET max_choices = ?, closes_at = ?, results = ? WHERE root_post_id = ?",
-        (spec.max_choices, spec.closes_at, spec.results, poll.root_post_id),
-    )
-    if answers_changed:
-        db.connection.execute("DELETE FROM board_poll_options WHERE root_post_id = ?", (poll.root_post_id,))
-        db.connection.executemany(
-            "INSERT INTO board_poll_options (root_post_id, position, label) VALUES (?, ?, ?)",
-            [(poll.root_post_id, position, label.strip()) for position, label in enumerate(spec.options)],
+        if locked and answers_changed:
+            raise PollError(
+                "the answers can no longer change: "
+                + ("the poll travels to other BBSes" if current.link_root_id is not None else "someone has voted")
+            )
+        validate_poll_spec(spec)
+        db.connection.execute(
+            "UPDATE board_polls SET max_choices = ?, closes_at = ?, results = ? WHERE root_post_id = ?",
+            (spec.max_choices, spec.closes_at, spec.results, poll.root_post_id),
         )
-    db.connection.commit()
+        if answers_changed:
+            db.connection.execute("DELETE FROM board_poll_options WHERE root_post_id = ?", (poll.root_post_id,))
+            db.connection.executemany(
+                "INSERT INTO board_poll_options (root_post_id, position, label) VALUES (?, ?, ?)",
+                [(poll.root_post_id, position, label.strip()) for position, label in enumerate(spec.options)],
+            )
     return get_poll(db, poll.root_post_id)
