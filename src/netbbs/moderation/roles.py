@@ -192,10 +192,10 @@ def grant_permissions(
     refuse one that already has a successor.
     """
     enum_type = _validate_permission_type(object_type, permissions)
-    if _is_moderator_grant(object_type, int(permissions)):
-        _refuse_guest_moderator(db, target)
     db.connection.execute("BEGIN IMMEDIATE")
     try:
+        if _is_moderator_grant(object_type, int(permissions)):
+            _refuse_guest_moderator(db, target)
         if object_id is not None and not row_exists(db, object_type, object_id, object_key):
             raise ModeratorGrantError(f"that {_OBJECT_NOUNS[object_type]} no longer exists")
         _require_community(db, community_id, community_key)
@@ -255,10 +255,10 @@ def grant_everywhere(
     )
     for object_type, permissions in wanted:
         _validate_permission_type(object_type, permissions)
-    if any(_is_moderator_grant(object_type, int(permissions)) for object_type, permissions in wanted):
-        _refuse_guest_moderator(db, target)
     db.connection.execute("BEGIN IMMEDIATE")
     try:
+        if any(_is_moderator_grant(object_type, int(permissions)) for object_type, permissions in wanted):
+            _refuse_guest_moderator(db, target)
         _require_community(db, community_id, community_key)
         for object_type, permissions in wanted:
             row = _get_grant_row(db, target.id, object_type, None, community_id)
@@ -307,29 +307,34 @@ def revoke_permissions(
     logged) if target had no grant to begin with — same "idempotent
     removal" shape as `netbbs.moderation.blocklist.unblock_user`.
     """
+    from netbbs.moderation.log import record_action_without_commit
+
     enum_type = _validate_permission_type(object_type, permissions)
-    row = _get_grant_row(db, target.id, object_type, object_id, community_id)
-
-    if row is not None:
-        new_mask = row["permissions"] & ~int(permissions)
-        if new_mask == 0:
-            db.connection.execute("DELETE FROM moderator_grants WHERE id = ?", (row["id"],))
-        else:
-            db.connection.execute(
-                "UPDATE moderator_grants SET permissions = ? WHERE id = ?",
-                (new_mask, row["id"]),
-            )
-        db.connection.commit()
-
-    record_action(
-        db,
-        actor=revoked_by,
-        action="revoke",
-        object_type=object_type,
-        object_id=object_id,
-        target_user_id=target.id,
-        detail=_describe(enum_type, int(permissions)),
-    )
+    db.connection.execute("BEGIN IMMEDIATE")
+    try:
+        row = _get_grant_row(db, target.id, object_type, object_id, community_id)
+        if row is not None:
+            new_mask = row["permissions"] & ~int(permissions)
+            if new_mask == 0:
+                db.connection.execute("DELETE FROM moderator_grants WHERE id = ?", (row["id"],))
+            else:
+                db.connection.execute(
+                    "UPDATE moderator_grants SET permissions = ? WHERE id = ?",
+                    (new_mask, row["id"]),
+                )
+        record_action_without_commit(
+            db,
+            actor=revoked_by,
+            action="revoke",
+            object_type=object_type,
+            object_id=object_id,
+            target_user_id=target.id,
+            detail=_describe(enum_type, int(permissions)),
+        )
+    except BaseException:
+        db.connection.rollback()
+        raise
+    db.connection.commit()
     return _get_grant(db, target.id, object_type, object_id, community_id)
 
 

@@ -38,7 +38,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from netbbs.auth.users import User
-from netbbs.moderation.log import record_action
+from netbbs.moderation.log import record_action, record_action_without_commit
 from netbbs.storage.database import Database
 from netbbs.age_requirement import UNCHANGED, check_age_requirement, row_age_requirement, store_age_requirement
 from netbbs.timeutil import utc_now_iso
@@ -271,23 +271,29 @@ def delete_community(db: Database, community: Community, *, deleted_by: User) ->
     boards/channels/areas all survive too (just losing this Community,
     same as above), unaffected by this function.
     """
-    record_action(
-        db, actor=deleted_by, action="delete_community", object_type="community", object_id=community.id,
-        detail=f"deleted Community {community.name!r} (id {community.id})",
-    )
-    db.connection.execute("UPDATE boards SET community_id = NULL WHERE community_id = ?", (community.id,))
-    db.connection.execute("UPDATE channels SET community_id = NULL WHERE community_id = ?", (community.id,))
-    db.connection.execute("UPDATE file_areas SET community_id = NULL WHERE community_id = ?", (community.id,))
-    # Doors joined Communities later (#172) and were missed here: their
-    # reference has no ON DELETE clause, so a Community holding a door
-    # could not be deleted at all.
-    db.connection.execute("UPDATE doors SET community_id = NULL WHERE community_id = ?", (community.id,))
-    db.connection.execute("DELETE FROM moderator_grants WHERE community_id = ?", (community.id,))
-    db.connection.execute(
-        "DELETE FROM user_follows WHERE object_type = 'community' AND object_id = ?", (community.id,)
-    )
-    db.connection.execute("DELETE FROM user_sort_preferences WHERE community_id = ?", (community.id,))
-    db.connection.execute("DELETE FROM communities WHERE id = ?", (community.id,))
+    # The audit entry and what it records, or neither (issue #1627).
+    db.connection.execute("BEGIN IMMEDIATE")
+    try:
+        record_action_without_commit(
+            db, actor=deleted_by, action="delete_community", object_type="community", object_id=community.id,
+            detail=f"deleted Community {community.name!r} (id {community.id})",
+        )
+        db.connection.execute("UPDATE boards SET community_id = NULL WHERE community_id = ?", (community.id,))
+        db.connection.execute("UPDATE channels SET community_id = NULL WHERE community_id = ?", (community.id,))
+        db.connection.execute("UPDATE file_areas SET community_id = NULL WHERE community_id = ?", (community.id,))
+        # Doors joined Communities later (#172) and were missed here: their
+        # reference has no ON DELETE clause, so a Community holding a door
+        # could not be deleted at all.
+        db.connection.execute("UPDATE doors SET community_id = NULL WHERE community_id = ?", (community.id,))
+        db.connection.execute("DELETE FROM moderator_grants WHERE community_id = ?", (community.id,))
+        db.connection.execute(
+            "DELETE FROM user_follows WHERE object_type = 'community' AND object_id = ?", (community.id,)
+        )
+        db.connection.execute("DELETE FROM user_sort_preferences WHERE community_id = ?", (community.id,))
+        db.connection.execute("DELETE FROM communities WHERE id = ?", (community.id,))
+    except BaseException:
+        db.connection.rollback()
+        raise
     db.connection.commit()
 
 
