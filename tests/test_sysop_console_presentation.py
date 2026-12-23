@@ -20,7 +20,9 @@ from pathlib import Path
 
 import pytest
 
+from netbbs.net import admin_flow
 from netbbs.net.admin_flow import admin_menu
+from netbbs.net.notices import announce
 from netbbs.rendering import LABEL_COLOR, METADATA_COLOR, fg
 from netbbs.rendering.width import display_width
 from netbbs.storage.database import Database
@@ -121,6 +123,36 @@ def test_a_banner_screen_fits_a_terminal_narrower_than_72_columns(node, name, wi
     rows, _styled = _screen(node, _PANELS[name], width=width, height=24)
     assert len(rows) <= 24, f"{name} at {width}x24: {len(rows)} rows\n" + "\n".join(rows)
     assert all(display_width(row) <= width for row in rows), "\n".join(rows)
+
+
+@pytest.mark.parametrize("notice", [False, True], ids=["quiet", "notice"])
+@pytest.mark.parametrize("size", [(80, 24), (80, 25), (71, 24), (64, 24)], ids=lambda size: f"{size[0]}x{size[1]}")
+def test_the_landing_page_of_a_busy_linked_node_keeps_its_heading(node, monkeypatch, size, notice):
+    """Issue #1639: with Link counts to attend to, the compact panel over an
+    undescribed menu was the last thing tried, one or two rows too tall, and
+    neither the "Descriptions hidden" note nor a carried outcome was counted."""
+    lane, sysop, root = node
+    quiet = admin_flow._link_health_snapshot
+    monkeypatch.setattr(admin_flow, "_link_health_snapshot", lambda db, link_context: {
+        **quiet(db, link_context), "peers_on_probation": 1, "dead_letters": 2, "carried_to_review": 3, "carry_offers": 4,
+    })
+    session = ScriptedSession([], width=size[0], height=size[1])
+    if notice:
+        announce(session, "Saved.")
+    with pytest.raises(_Exhausted):
+        asyncio.run(admin_menu(
+            session, lane, sysop,
+            node_controls=_gallery.node_controls(root), link_context=_gallery.link_context(),
+        ))
+    rows = session.on_terminal()
+    screen = "\n".join(rows)
+
+    assert len(rows) <= size[1], f"{len(rows)} rows\n{screen}"
+    assert rows[0].endswith("SysOp operations console"), screen
+    assert ("Saved." in screen) == notice
+    controls, link = _gallery.node_controls(root), _gallery.link_context()
+    for entry in (entry for section in admin_flow._admin_menu_entries(controls, link) for entry in section):
+        assert _SGR.sub("", entry.label) in screen, screen
 
 
 def test_a_banner_screen_keeps_its_described_menu_where_it_fits(node):
