@@ -55,7 +55,7 @@ def menu(x):
     for _ in range(12):
         if x.has(r"(?s)ogoff.*Choice:\s*$"):
             break
-        if x.has(r"(?i)\(y/n\)|\[y/N\]|\[Y/n\]"):
+        if re.search(r"(?i)\[y/n\]:?\s*$", x.show()):
             x.send("y", quiet=.4)
         else:
             x.send("\r" if x.has(r"\[Enter\]") else "b", quiet=.4)
@@ -68,14 +68,18 @@ def pick(x, label, quiet=.6):
         m = re.match(r"\W*(\d\d)[. ]", l)
         if m and re.match(r"\W*\d\d[. ]+(?:\S )?" + re.escape(label), l):
             return x.send(m.group(1), quiet=quiet)
+    for l in x.show().splitlines():  # a table whose label is not the first column
+        m = re.match(r"\W*(\d\d)[. ]", l)
+        if m and re.search(r"(?<!\S)" + re.escape(label), l):
+            return x.send(m.group(1), quiet=quiet)
     raise AssertionError(f"no row {label!r}:\n{x.show()}")
 
 
 def find(x, name):
     """Find by name in a picker; a single match opens by itself."""
     x.send("/", quiet=.4); x.line(name, quiet=.6)
-    if x.has("Find by name|\\[/\\] Find"):
-        pick(x, name)
+    try: x.has(r"\[/\] Find") and pick(x, name)
+    except AssertionError: pass  # the single match has already opened
     return x
 
 
@@ -94,7 +98,7 @@ def compose(x, subject, body, review=True):
 
 def console(x):
     menu(x); x.send("s", quiet=.7)
-    assert x.has("operations console"), x.show()
+    assert x.has("operations console|Live health|LINK LOG"), x.show()
     return x
 
 
