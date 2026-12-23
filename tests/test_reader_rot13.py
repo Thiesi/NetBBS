@@ -76,6 +76,9 @@ def test_the_toggle_holds_for_the_post_on_screen_only(db, alice):
     board = create_board(db, "general", creator=alice)
     create_post(db, board, alice, "First", "Nycun")
     create_post(db, board, alice, "Second", "Oenib")
+    # Stored in the same millisecond, they would be listed in either order.
+    db.connection.execute("UPDATE posts SET created_at = '2026-01-0' || id || 'T12:00:00.000000Z'")
+    db.connection.commit()
     session = ReaderSession(["0", "1", "d", "n", "p", "b", "b"])
 
     asyncio.run(board_flow._show_board(session, db, board, alice))
