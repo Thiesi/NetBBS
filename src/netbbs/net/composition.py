@@ -386,6 +386,7 @@ async def edit_line_body(
     keep_pasted_color: bool = False,
     offer_recovery: bool = True,
     start_at: int | None = None,
+    keep_draft: bool = False,
 ) -> str | None:
     """Edit a logical-line body without cursor-addressed terminal UI.
 
@@ -419,6 +420,12 @@ async def edit_line_body(
     commands. Finishing normally (`/done`/two blank lines) deletes the
     draft too: the body is being handed back for real persistence, so the
     temporary autosave has nothing left to recover.
+
+    `keep_draft` (issue #1624) is for a caller that shows the text again
+    before storing it: finishing writes the finished text to the draft
+    instead of deleting it, and the caller deletes it once the text is
+    posted, sent or discarded. A connection lost on that later screen then
+    loses nothing.
 
     `keep_pasted_color` (issue #754) -- as for
     `netbbs.net.prose_editor.edit_prose`: pasted SGR color is typed in
@@ -525,7 +532,10 @@ async def edit_line_body(
                 await session.write_line(colored("Body cannot be blank.", fg_color=MUTED_COLOR))
                 continue
             if draft_path is not None:
-                delete_draft(draft_path)
+                if keep_draft:
+                    save_draft(draft_path, body)
+                else:
+                    delete_draft(draft_path)
             return body
         blank_pending = False
         if lowered == "/cancel":

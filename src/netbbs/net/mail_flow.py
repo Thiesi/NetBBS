@@ -166,7 +166,7 @@ from netbbs.net.composition import (
 )
 from netbbs.net.confirm import prompt_yes_no
 from netbbs.net.draft_storage import (
-    delete_draft, delete_draft_fields, load_draft, load_draft_fields, save_draft_fields,
+    delete_draft, delete_draft_fields, draft_under_review, load_draft, load_draft_fields, save_draft_fields,
 )
 from netbbs.net.editor_preference import fullscreen_editor_enabled
 from netbbs.net.menu_description_preference import menu_description_level
@@ -2854,12 +2854,15 @@ async def write_to_all_callers(
             continue
         if action is ReviewAction.EDIT_BODY:
             keep_fields()
-            revised = await _compose_mail_body(
-                session, lane, user, initial_text=body, header=editor_header(), draft_path=draft_path,
-            )
+            with draft_under_review(draft_path):
+                revised = await _compose_mail_body(
+                    session, lane, user, initial_text=body, header=editor_header(), draft_path=draft_path,
+                    revising=True,
+                )
+                left = revised is None and draft_path.exists()
             if revised is not None:
                 body = revised
-            elif draft_path.exists():
+            elif left:
                 announce(session, kept_notice, tone="muted")
                 return False
             else:
@@ -3271,6 +3274,15 @@ async def _compose_mail(
             },
         )
 
+    async def send_letter(job: Callable[[Database], None]) -> None:
+        # Sent and no longer a draft in one lane job (issue #1624): a caller
+        # whose connection drops meanwhile is not offered a letter that went.
+        def _send(db: Database) -> None:
+            job(db)
+            _forget_letter(draft_path)
+
+        await lane.run(_send)
+
     keep_fields()
     # A reply starts on the quote, with the cursor under it (issue #675); a
     # resumed letter where it was left off. A fresh forward starts above
@@ -3382,22 +3394,24 @@ async def _compose_mail(
             if edited != recipient_label:
                 reply_address = None
                 recipient_text, recipient_label = await settle_recipient(edited)
+                keep_fields()
             continue
         if action is ReviewAction.EDIT_SUBJECT:
             subject = await read_subject(
                 session, max_bytes=MAX_MAIL_SUBJECT_BYTES, current=subject, place=review_places.get("u"),
             )
+            keep_fields()
             continue
         if action is ReviewAction.EDIT_BODY:
-            # A letter kept from here keeps the To and Subject review
-            # changed, not the ones it was started with.
-            keep_fields()
-            revised = await _compose_mail_body(
-                session, lane, user, initial_text=body, header=editor_header(), draft_path=draft_path,
-            )
+            with draft_under_review(draft_path):
+                revised = await _compose_mail_body(
+                    session, lane, user, initial_text=body, header=editor_header(), draft_path=draft_path,
+                    revising=True,
+                )
+                left = revised is None and draft_path.exists()
             if revised is not None:
                 body = revised
-            elif draft_path.exists():
+            elif left:
                 # "Keep draft & exit" or /exit while revising: the whole
                 # letter is kept for later, as on a board (issue #149).
                 announce(session, kept_notice, tone="muted")
@@ -3430,12 +3444,11 @@ async def _compose_mail(
             attach = files if may_attach_files(user) else []
             try:
                 ftn_body = body if attach else await lane.run(body_with_link_text, body, files)
-                await lane.run(lambda db: send_netmail(db, user, recipient_text, subject, ftn_body,
-                                                       flavour=flavour, attach=attach))
+                await send_letter(lambda db: send_netmail(db, user, recipient_text, subject, ftn_body,
+                                                          flavour=flavour, attach=attach))
             except MailError as exc:
                 announce(session, f"Could not send: {exc}", tone="error")
                 continue
-            _forget_letter(draft_path)
             announce(session, await lane.run(sent_outcome, recipient_text, flavour, len(attach)))
             return True
 
@@ -3467,16 +3480,14 @@ async def _compose_mail(
             try:
                 # Files go to another BBS as text only (issue #830).
                 link_body = await lane.run(body_with_link_text, body, files)
-                await lane.run(
-                    compose_link_message, user, technical_recipient, subject, link_body,
-                    node_identity=link_context.node_identity,
-                )
+                await send_letter(lambda db: compose_link_message(
+                    db, user, technical_recipient, subject, link_body, node_identity=link_context.node_identity,
+                ))
             except (LinkMailError, MailError) as exc:
                 announce(session, f"Could not send: {exc}", tone="error")
                 continue
             if resend_of:
                 await lane.run(record_resend, user, list(resend_of), [technical_recipient])
-            _forget_letter(draft_path)
             announce(session, "Message sent.")
             return True
 
@@ -3486,7 +3497,7 @@ async def _compose_mail(
             announce(session, f"Could not send: no such user {recipient_text!r}.", tone="error")
             continue
         try:
-            await lane.run(lambda db: send_mail(db, user, recipient, subject, body, files=files))
+            await send_letter(lambda db: send_mail(db, user, recipient, subject, body, files=files))
         except MailboxFullError:
             announce(session, f"{recipient.username}'s mailbox is full and cannot accept new mail right now.", tone="error")
             continue
@@ -3495,7 +3506,6 @@ async def _compose_mail(
             continue
         # Issue #823: a recipient online now hears of it now.
         nudge(recipient.username)
-        _forget_letter(draft_path)
         announce(session, "Message sent.")
         return True
 
@@ -4019,6 +4029,7 @@ def _too_long_to_send(subject: str, body: str) -> str | None:
 async def _compose_mail_body(
     session: Session, lane: DatabaseLane, user: User, *, initial_text: str | None, draft_path: Path,
     cursor_at_end: bool = False, header: EditorHeader | None = None, start_at_top: bool = False,
+    revising: bool = False,
 ) -> str | None:
     """Enter or revise one mail body through the user's chosen editor.
 
@@ -4035,7 +4046,10 @@ async def _compose_mail_body(
     keep the text as it is typed and offer "Keep draft & exit" / `/exit`.
     Neither asks about a draft found there: `_compose_mail` has already
     offered it and passes it in as `initial_text`. `None` with the draft
-    still on disk means the letter was kept; without it, cancelled.
+    still on disk means the letter was kept; without it, cancelled. The
+    finished text stays there too (issue #1624), until the caller has sent
+    or stored it and deletes the draft. `revising`: `initial_text` is the
+    text the review screen holds (`edit_prose`).
 
     Pasted color is kept as pipe codes (issue #809), as on a board that
     allows color: mail shows it (`_mail_body_mode`).
@@ -4044,7 +4058,7 @@ async def _compose_mail_body(
         return await edit_prose(
             session, initial_text=initial_text, draft_path=draft_path, max_bytes=MAX_MAIL_BODY_BYTES,
             unicode_style=await lane.run(unicode_style_enabled, user), cursor_at_end=cursor_at_end,
-            header=header, offer_recovery=False, keep_pasted_color=True,
+            header=header, offer_recovery=False, keep_pasted_color=True, keep_draft=True, revising=revising,
         )
     return await edit_line_body(
         session,
@@ -4055,4 +4069,5 @@ async def _compose_mail_body(
         offer_recovery=False,
         keep_pasted_color=True,
         start_at=0 if start_at_top else None,
+        keep_draft=True,
     )

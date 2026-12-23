@@ -127,7 +127,16 @@ from netbbs.net.composition import (
 )
 from netbbs.net.confirm import prompt_yes_no
 from netbbs.net.detail_view import show_detail
-from netbbs.net.draft_storage import delete_draft, drafts_directory, load_draft
+from netbbs.net.draft_storage import (
+    delete_draft,
+    draft_under_review,
+    drafts_directory,
+    forget_draft,
+    load_draft,
+    load_draft_fields,
+    offer_draft_recovery,
+    save_draft_fields,
+)
 from netbbs.net.editor_preference import fullscreen_editor_enabled
 from netbbs.net.file_ref_view import (
     attached_rows,
@@ -1780,7 +1789,9 @@ async def _board_screen(
         `resumed` (issue #814): `initial_body` is the saved new-post draft,
         which stays on disk until the editor replaces it -- a subject left
         empty, or a connection dropped before the first keystroke, no
-        longer loses it."""
+        longer loses it. A reply's saved draft is offered here instead, before
+        its subject is asked: the subject it was kept with (issue #1624) is
+        the one to start from, but only if the draft is taken up."""
         # `[P]ost` is a hotkey followed straight by a line prompt: an Enter
         # typed right behind it ("P<Enter>") would otherwise be read as a
         # blank subject and cancel the post. Same guard as mail's compose.
@@ -1790,27 +1801,33 @@ async def _board_screen(
         compose_title = "Reply" if reply_to is not None else "New post"
         # Its own screen, not a prompt under the post list (issue #813).
         await _compose_screen(compose_title)
-        # Checked as it is typed, not at Publish (issue #812).
-        subject = await read_subject(
-            session, max_bytes=MAX_SUBJECT_BYTES, blank_cancels=True,
-            current=reply_subject(reply_to.subject, max_bytes=MAX_SUBJECT_BYTES) if reply_to is not None else None,
-        )
-        if not subject:
-            if resumed:
-                announce(session, _SAVED_DRAFT_KEPT_NOTICE, tone="muted")
-                return False
-            announce(session, "Reply cancelled." if reply_to else "Post cancelled.", tone="muted")
-            return False
         if reply_to is None:
             draft_path = _post_draft_path(db, kind="new", board=board, user=user)
             draft_saved_notice = "Draft saved -- you'll be offered it next time you visit this message board."
+            draft_kept_notice = _SAVED_DRAFT_KEPT_NOTICE
             cancelled_notice = "Post cancelled."
         else:
             draft_path = _post_draft_path(db, kind="reply", board=board, user=user, root_post_id=reply_to.root_post_id)
             draft_saved_notice = "Draft saved -- you'll be offered it when you reply to this post again."
+            draft_kept_notice = draft_saved_notice
             cancelled_notice = "Reply cancelled."
-            if initial_body is None:
+            if draft_path.exists():
+                resumed = await _take_up_draft(session, draft_path)
+            if resumed:
+                initial_body = load_draft(draft_path)
+            elif initial_body is None:
                 initial_body = _reply_quote(db, reply_to, board, name_requirement=name_requirement) or None
+        starting_subject = load_draft_fields(draft_path).get("subject") if resumed else None
+        if starting_subject is None and reply_to is not None:
+            starting_subject = reply_subject(reply_to.subject, max_bytes=MAX_SUBJECT_BYTES)
+        # Checked as it is typed, not at Publish (issue #812).
+        subject = await read_subject(
+            session, max_bytes=MAX_SUBJECT_BYTES, blank_cancels=True, current=starting_subject,
+        )
+        if not subject:
+            announce(session, draft_kept_notice if resumed else cancelled_notice, tone="muted")
+            return False
+        save_draft_fields(draft_path, {"subject": subject})
         published = {"done": False}
         # [T]o boards (issue #1298): a new post only, never a reply.
         targets = _crosspost_targets("prose") if reply_to is None else None
@@ -1857,6 +1874,7 @@ async def _board_screen(
             if draft_path.exists():
                 announce(session, draft_saved_notice, tone="muted")
             else:
+                forget_draft(draft_path)
                 announce(session, cancelled_notice, tone="muted")
             return False
         await _review_and_commit(
@@ -1889,10 +1907,14 @@ async def _board_screen(
         if _art_canvas(session, resumed) is None:
             return False
         await _compose_screen("New art post")
-        subject = await read_subject(session, max_bytes=MAX_SUBJECT_BYTES, blank_cancels=True)
+        subject = await read_subject(
+            session, max_bytes=MAX_SUBJECT_BYTES, blank_cancels=True,
+            current=load_draft_fields(draft_path).get("subject") if resumed is not None else None,
+        )
         if not subject:
             announce(session, "Post cancelled.", tone="muted")
             return False
+        save_draft_fields(draft_path, {"subject": subject})
         body = await _draw_body(session, db, user, initial_text=resumed, draft_path=draft_path)
         if body is None:
             announce(session, "Post cancelled.", tone="muted")
@@ -2050,7 +2072,7 @@ async def _board_screen(
                 await session.write_line("")
                 return False
             if choice == "d":
-                delete_draft(draft_path)
+                forget_draft(draft_path)
                 announce(session, "Draft deleted.", tone="muted")
                 if from_post:
                     await _compose_new_post()
@@ -2415,15 +2437,21 @@ async def _edit_existing_post(
     # anything is asked (Codex review on #753).
     art = post.layout == "art"
     initial_body = post.body
+    initial_subject = post.subject
+    edit_draft_path = _post_draft_path(
+        db, kind="art_edit" if art else "edit", board=board, user=user, root_post_id=post.root_post_id
+    )
     if art:
-        art_draft = _post_draft_path(db, kind="art_edit", board=board, user=user, root_post_id=post.root_post_id)
-        choice = await _art_draft_choice(session, db, user, art_draft)
+        choice = await _art_draft_choice(session, db, user, edit_draft_path)
         if choice == "back":
             return
         if choice == "resume":
             # The drawing from the draft, under this post's own signature.
             signature_block = split_signature(post.body)[1]
-            initial_body = _recovered_drawing(art_draft) + (f"\x1b[0m{signature_block}" if signature_block else "")
+            initial_body = _recovered_drawing(edit_draft_path) + (
+                f"\x1b[0m{signature_block}" if signature_block else ""
+            )
+            initial_subject = load_draft_fields(edit_draft_path).get("subject") or post.subject
         if _art_canvas(session, split_signature(initial_body)[0]) is None:
             return  # said why; the draft stays
 
@@ -2469,15 +2497,18 @@ async def _edit_existing_post(
             collapsed=breadcrumb_collapsed_enabled(db, user),
             header_color=effective_header_color(session, db), accent_color=effective_accent_color(session, db),
         )
-        subject = await read_subject(session, max_bytes=MAX_SUBJECT_BYTES, current=post.subject)
+        if not art and edit_draft_path.exists() and await _take_up_draft(session, edit_draft_path):
+            initial_body = load_draft(edit_draft_path)
+            initial_subject = load_draft_fields(edit_draft_path).get("subject") or post.subject
+        subject = await read_subject(session, max_bytes=MAX_SUBJECT_BYTES, current=initial_subject)
+        save_draft_fields(edit_draft_path, {"subject": subject})
 
-    edit_draft_path = _post_draft_path(
-        db, kind="art_edit" if art else "edit", board=board, user=user, root_post_id=post.root_post_id
-    )
     draft_saved_notice = "Draft saved -- you'll be offered it next time you edit this post."
     editor = _draw_body if art else partial(
         _compose_body, keep_pasted_color=board.allow_color,
         header=_editor_header(session, db, board, "Edit post", subject),
+        # Offered above, before the subject; a poll's is left to the editor.
+        offer_recovery=poll is not None,
     )
     body = await editor(session, db, user, initial_text=initial_body, draft_path=edit_draft_path)
     if body is None:
@@ -2490,6 +2521,7 @@ async def _edit_existing_post(
         if edit_draft_path.exists():
             announce(session, draft_saved_notice, tone="muted")
         else:
+            forget_draft(edit_draft_path)
             announce(session, "Edit cancelled.", tone="muted")
         return
 
@@ -2523,8 +2555,7 @@ async def _edit_existing_post(
                 poll_change=carried_poll_change,
             )
         except PostError as exc:
-            # Back to review with the revision intact: the editor already
-            # deleted its draft on /done, so returning here would lose it.
+            # Back to review with the revision intact.
             announce(session, f"Could not save edit: {exc}", tone="muted")
             return False
         if link_context is not None:
@@ -2615,9 +2646,12 @@ async def _review_and_commit(
 
     `commit` returns whether the composition is finished. A `False`
     (the domain refused it -- a subject over the byte cap, a board
-    closed meanwhile) keeps the caller in review with the text intact:
-    the editor deleted its draft when it handed the body back, so this
-    loop is the only copy left.
+    closed meanwhile) keeps the caller in review with the text intact.
+
+    The text is a draft for as long as this lasts (issue #1624): the editor
+    leaves it on disk, the subject is kept beside it, and both go once the
+    post is stored or the caller discards it. A connection lost here, or a
+    caller sent away from the board, loses nothing.
 
     The draft is previewed as `board`'s readers will see it: in color
     where the board allows it and the caller wants it (issue #711).
@@ -2734,22 +2768,27 @@ async def _review_loop(
                 file_lane.close()
             continue
         if action is ReviewAction.CANCEL:
+            forget_draft(draft_path)
             announce(session, cancelled_notice, tone="muted")
             return
         if action is ReviewAction.EDIT_SUBJECT:
             subject = await read_subject(
                 session, max_bytes=MAX_SUBJECT_BYTES, current=subject, place=review_places.get("u"),
             )
+            save_draft_fields(draft_path, {"subject": subject})
             continue
         if action is ReviewAction.EDIT_BODY:
             editor = _draw_body if layout == "art" else partial(
                 _compose_body, keep_pasted_color=board.allow_color,
-                header=_editor_header(session, db, board, title, subject),
+                header=_editor_header(session, db, board, title, subject), offer_recovery=False, revising=True,
             )
-            revised = await editor(session, db, user, initial_text=body, draft_path=draft_path)
+            with draft_under_review(draft_path):
+                revised = await editor(session, db, user, initial_text=body, draft_path=draft_path)
+                # The art editor has no way to leave with the drawing kept.
+                left = revised is None and layout != "art" and draft_path.exists()
             if revised is not None:
                 body = revised
-            elif draft_path.exists():
+            elif left:
                 # /exit or /quit while revising -- issue #149: this
                 # leaves the whole in-progress composition as a saved
                 # draft, not just "keep the previous body and stay in
@@ -2762,6 +2801,7 @@ async def _review_loop(
         if too_long is not None:
             continue
         if await commit(subject, body, files):
+            forget_draft(draft_path)
             return
 
 
@@ -2901,6 +2941,15 @@ def _post_draft_path(db: Database, *, kind: str, board: Board, user: User, root_
     return drafts_directory(db) / f"{kind}_{board.id}_{user.id}{suffix}.draft"
 
 
+async def _take_up_draft(session: Session, draft_path: Path) -> bool:
+    """Offer the draft at `draft_path`; declining deletes it, with the
+    subject kept beside it."""
+    if await offer_draft_recovery(session):
+        return True
+    forget_draft(draft_path)
+    return False
+
+
 # The smallest canvas the art editor opens on: the project's 40x12
 # terminal floor, less the editor's status rows (Codex review on #753).
 _ART_MIN_WIDTH = 40
@@ -2996,7 +3045,7 @@ async def _art_draft_choice(session: Session, db: Database, user: User, draft_pa
             return "resume"
         if choice == "d":
             await session.write_line("")
-            delete_draft(draft_path)
+            forget_draft(draft_path)
             announce(session, "Drawing deleted.", tone="muted")
             return "discard"
         if choice == "b":
@@ -3048,11 +3097,13 @@ async def _draw_body(
         unicode_style=unicode_style_enabled(db, user),
         collapsed=breadcrumb_collapsed_enabled(db, user),
         offer_recovery=False,
+        keep_draft=True,
     )
     if data is None:
         return None
     drawn = art_body_from_editor(data)
     if not drawn:
+        delete_draft(draft_path)
         return None
     return f"{drawn}\x1b[0m{signature_block}" if signature_block else drawn
 
@@ -3076,6 +3127,7 @@ async def _compose_body(
     cursor_at_end: bool = False,
     header: EditorHeader | None = None,
     offer_recovery: bool = True,
+    revising: bool = False,
 ) -> str | None:
     """The single place a post body (or an edit of one) is actually
     entered: the fullscreen prose editor if `user` has opted in,
@@ -3092,12 +3144,18 @@ async def _compose_body(
     where they are text, it is dropped rather than left as ``|04``.
 
     `offer_recovery` False: `initial_text` already is the saved draft
-    (issue #814), so neither editor asks about it again."""
+    (issue #814), so neither editor asks about it again. `revising`: it is
+    the text the review screen holds (`edit_prose`).
+
+    The finished text stays on disk as the draft (issue #1624): every
+    caller shows it on the review screen, which deletes the draft once the
+    text is posted or discarded."""
     if fullscreen_editor_enabled(db, user):
         return await edit_prose(
             session, initial_text=initial_text, draft_path=draft_path, max_bytes=MAX_BODY_BYTES,
             unicode_style=unicode_style_enabled(db, user), keep_pasted_color=keep_pasted_color,
             cursor_at_end=cursor_at_end, header=header, offer_recovery=offer_recovery,
+            keep_draft=True, revising=revising,
         )
     return await edit_line_body(
         session,
@@ -3107,6 +3165,7 @@ async def _compose_body(
         draft_path=draft_path,
         keep_pasted_color=keep_pasted_color,
         offer_recovery=offer_recovery,
+        keep_draft=True,
     )
 
 

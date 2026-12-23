@@ -2598,6 +2598,14 @@ may call persistence, and fullscreen-editor save output enters this identical
 state. A fullscreen cancel while revising a body means "keep the reviewed body
 unchanged"; cancellation of the overall composition remains a review action.
 
+A composition with a review step passes the editors `keep_draft=True` and
+owns the draft from then on (issue #1624): it calls `forget_draft` after the
+commit or a discard, and nowhere else. Reopening the editor on a reviewed
+text goes through `draft_storage.draft_under_review`, because an editor
+cancelled there deletes the file while review still holds the text. Without
+`keep_draft` the editors delete the draft on finishing, which is right only
+where the caller stores the text at once (bio, signature, file descriptions).
+
 ### Confirmation and visual interaction primitives
 
 `read_key()` deliberately swallows CR/LF and must keep doing so for ordinary
@@ -6350,30 +6358,11 @@ same two questions this one already answers: what already-constructed
 objects hold a stale reference to the old identity, and what already-
 established sessions/connections were authenticated using it.
 
-**A caller-facing "resume a saved draft?" prompt must consume (delete) the
-draft file before handing its text to the editor as `initial_text`, or the
-editor's own crash-recovery check double-prompts for the same file.**
-Issue #149's board-entry prompt (`board_flow._offer_saved_draft_if_any`) and
-both editors' pre-existing crash-recovery offer
-(`edit_line_body`/`edit_prose`'s own `draft_path.exists()` check, via
-`netbbs.net.draft_storage.offer_draft_recovery`) read the *same* file
-convention (`board_flow._post_draft_path`) for two genuinely different
-purposes -- proactively announcing an intentional `/exit`/"Keep draft &
-exit" the moment the board is entered, versus recovering from a connection
-that simply dropped mid-edit. Both fire from the identical trigger
-(`draft_path.exists()`), so if the board-entry prompt's own "[E]dit"
-choice left the file in place while also passing its contents through as
-`initial_text`, the editor it opens into would immediately re-offer
-"a draft was found, resume it?" for the very draft the outer prompt just
-handed over -- a redundant second prompt for the same content. The fix is
-ordering, not a flag: read the file, delete it, *then* call into the
-editor with the loaded text as `initial_text`. This also means the two
-recovery paths never overlap in practice for a `kind="new"` draft --
-whichever one reaches the file first (board entry, if `can_post`, else
-whatever later re-enters the editor) always consumes it -- while a
-`kind="edit"` draft (one specific existing post) has no board-entry
-counterpart at all and is only ever recoverable through the editor's own
-crash-recovery path when that exact post is reopened.
+**A screen that offers a saved draft itself passes the text to the editor with
+`offer_recovery=False`, and leaves the file in place.** The screens' own offers
+and the editors' recovery prompt look at the same file, so without the flag the
+caller is asked twice. Deleting the file first also stops the second question,
+but loses the draft if the line drops before the first keystroke.
 
 **Ctrl-H cannot be given new meaning inside any `read_line()`-editable
 context, only at `read_key()`'s single-keystroke layer -- both send the
