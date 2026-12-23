@@ -12,6 +12,7 @@ from netbbs.access_map import LevelContext, level_context
 from netbbs.auth.users import User, acting_person_label, get_user_by_id
 from netbbs.chat.moderation import (
     ChannelRestriction,
+    ChatModerationError,
     list_active_channel_restrictions,
     unban_user,
     unmute_user,
@@ -1062,10 +1063,14 @@ async def _channel_restrictions_screen(session: Session, lane: DatabaseLane, act
             _announce_line(session, colored("That account no longer exists.", fg_color=MUTED_COLOR))
             continue
 
-        if selected.kind == "mute":
-            await lane.run(unmute_user, channel, target, unmuted_by=actor)
-        else:
-            await lane.run(unban_user, channel, target, unbanned_by=actor)
+        try:
+            if selected.kind == "mute":
+                await lane.run(unmute_user, channel, target, unmuted_by=actor)
+            else:
+                await lane.run(unban_user, channel, target, unbanned_by=actor)
+        except ChatModerationError as exc:  # the channel was deleted meanwhile (issue #1626)
+            _announce_line(session, colored(f"Not lifted: {exc}.", fg_color=MUTED_COLOR))
+            return
         _announce_line(session, f"Lifted the {selected.kind} on {target_label!r}.")
 
 

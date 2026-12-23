@@ -1086,10 +1086,10 @@ async def _read_file_choice(
     return action
 
 
-def _follow_area(db: Database, user: User, area: FileArea) -> None:
+def _set_follow(db: Database, user: User, area: FileArea, following: bool) -> None:
     if not still_exists(db, "file_area", area):
         raise FileAreaGoneError("this file area no longer exists")
-    follow(db, user, "file_area", area.id)
+    (follow if following else unfollow)(db, user, "file_area", area.id)
 
 
 @records_activity(lambda args: args["area"].name)
@@ -1570,11 +1570,10 @@ async def _area_screen(
                 await _render_and_advance_cursor(page, highlighted=highlighted)
                 continue
             elif kind == "follow":
+                await lane.run(_set_follow, user, area, not follows["on"])
                 if follows["on"]:
-                    await lane.run(unfollow, user, "file_area", area.id)
                     announce(session, "No longer following this file area.", tone="muted")
                 else:
-                    await lane.run(_follow_area, user, area)
                     announce(session, "Following this file area: New scan lists it first.")
                 follows["on"] = not follows["on"]
                 await _render_and_advance_cursor(page, highlighted=highlighted)
@@ -1824,11 +1823,10 @@ async def _area_screen(
             return
         if choice == "f":
             await session.write_line("")
+            await lane.run(_set_follow, user, area, not follows["on"])
             if follows["on"]:
-                await lane.run(unfollow, user, "file_area", area.id)
                 announce(session, "No longer following this file area.", tone="muted")
             else:
-                await lane.run(_follow_area, user, area)
                 announce(session, "Following this file area: New scan lists it first.")
             follows["on"] = not follows["on"]
             # The bar again, so its label says what [F] now does.
