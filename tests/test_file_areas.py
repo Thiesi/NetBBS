@@ -606,7 +606,7 @@ def test_describing_someone_elses_file_needs_edit_permission(db, alice, bob):
     area = create_file_area(db, "docs", creator=alice)
     entry = upload_file(db, area, alice, "game.zip", b"payload")
 
-    with pytest.raises(FileEntryError):
+    with pytest.raises(FileEntryError, match="does not hold EDIT permission on this area"):
         set_file_description(db, entry, "not mine", changed_by=bob)
 
     grant_permissions(
@@ -649,9 +649,9 @@ def test_an_over_long_description_is_refused_rather_than_truncated(db, alice):
     area = create_file_area(db, "docs", creator=alice)
     entry = upload_file(db, area, alice, "game.zip", b"payload", description="keep me")
 
-    with pytest.raises(FileEntryError):
+    with pytest.raises(FileEntryError, match="at most 10 lines"):
         set_file_description(db, entry, "\n".join(f"line {i}" for i in range(40)), changed_by=alice)
-    with pytest.raises(FileEntryError):
+    with pytest.raises(FileEntryError, match="at most 4096 bytes"):
         set_file_description(db, entry, "x" * 5000, changed_by=alice)
 
     assert get_file(db, entry.file_id).description == "keep me"
@@ -665,7 +665,7 @@ def test_an_uploaded_description_is_normalized(db, alice):
 
 def test_an_over_long_upload_description_is_refused(db, alice):
     area = create_file_area(db, "docs", creator=alice)
-    with pytest.raises(FileEntryError):
+    with pytest.raises(FileEntryError, match="at most 10 lines"):
         upload_file(
             db, area, alice, "game.zip", b"payload",
             description="\n".join(f"line {i}" for i in range(40)),
@@ -685,7 +685,7 @@ def test_an_uploader_cannot_rewrite_an_approved_description_in_a_moderated_area(
     entry = upload_file(db, area, alice, "game.zip", b"payload", description="honest")
     approved = approve_file(db, entry, approved_by=bob)
 
-    with pytest.raises(FileEntryError):
+    with pytest.raises(FileEntryError, match="does not hold EDIT permission on this area"):
         set_file_description(db, approved, "spam once nobody is looking", changed_by=alice)
     assert get_file(db, entry.file_id).description == "honest"
 

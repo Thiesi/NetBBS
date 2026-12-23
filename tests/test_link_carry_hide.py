@@ -184,7 +184,7 @@ def test_purge_deletes_for_real_stays_excluded_and_restore_takes_it_on_again(db,
     assert db.connection.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 0
     [decision] = list_carry_decisions(db, EXCLUDED)
     assert (decision.reason, decision.hidden) == ("purged", False)
-    with pytest.raises(CarryDecisionError):
+    with pytest.raises(CarryDecisionError, match="only a hidden resource can be purged"):
         purge_excluded(db, "boards", BOARD_ID, actor=sysop)
 
     restore_excluded(db, "boards", BOARD_ID, actor=sysop)

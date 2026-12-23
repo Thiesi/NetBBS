@@ -204,6 +204,10 @@ def test_only_a_sysop_decides(db, sysop, alice):
     with pytest.raises(UserManagementError, match="only a SysOp"):
         rename_user(db, alice, "quill", renamed_by=get_user_by_id(db, helper.id))
     assert get_user_by_id(db, alice.id).username == "alice"
+    with pytest.raises(UserManagementError, match="only a SysOp"):
+        refuse_username_request(db, request.id, refused_by=get_user_by_id(db, helper.id), reason="No.")
+    assert open_username_request(db, alice) is not None
+    assert pending_refusal_notices(db, alice) == ([], [])
 
 
 # -- refusing -----------------------------------------------------------------

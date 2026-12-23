@@ -5577,6 +5577,16 @@ This is especially important for:
 - protocol ordering and deduplication;
 - security rendering boundaries.
 
+**A refusal test names the reason (issue #1638).** A request usually meets
+several checks, and a bare `pytest.raises(LinkProtocolError)` passes whichever
+of them speaks first. Several tests passed only because their request was
+too old, came from a stranger, was signed with the wrong key or had the wrong
+protocol version, and the check in their name could be deleted unnoticed. Give
+`match=`, or compare the status and `reason_code`. Make everything else about
+the request valid, and show that the same request passes without the one thing
+under test. Only an error whose wording is the same for every cause by design,
+such as "login failed", has no reason to name.
+
 ### Test the path, not merely the final symptom
 
 Scripted UI tests can keep passing after a signature or menu migration while

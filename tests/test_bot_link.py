@@ -296,13 +296,17 @@ def test_presence_refuses_fabricated_authors_before_retention_and_capacity_is_no
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("kind,payload", [
-    ("bot_request", {"channel_id": "c", "bot": "alice", "caller": "bob", "text": "help"}),
-    ("bot_request", {"channel_id": "c", "bot": "Baud.bot", "caller": "bob", "text": "x" * 4001}),
-    ("bot_presence", {"channel_id": "c", "author_node_fingerprint": "n", "labels": ["Baud.bot"] * 17}),
-    ("bot_presence", {"channel_id": "c", "author_node_fingerprint": "n", "labels": ["Human"]}),
-    ("bot_result", {"request_id": "r", "error": "x" * 501}),
+@pytest.mark.parametrize("kind,payload,reason", [
+    ("bot_request", {"channel_id": "c", "bot": "alice", "caller": "bob", "text": "help"},
+     "needs a canonical bot label"),
+    ("bot_request", {"channel_id": "c", "bot": "Baud.bot", "caller": "bob", "text": "x" * 4001},
+     "text exceeds 4000 bytes"),
+    ("bot_presence", {"channel_id": "c", "author_node_fingerprint": "n", "labels": ["Baud.bot"] * 17},
+     "at most 16 bot labels"),
+    ("bot_presence", {"channel_id": "c", "author_node_fingerprint": "n", "labels": ["Human"]},
+     "needs a canonical bot label"),
+    ("bot_result", {"request_id": "r", "error": "x" * 501}, "error exceeds 500 bytes"),
 ])
-def test_bot_wire_bounds(kind, payload):
-    with pytest.raises(LinkProtocolError):
+def test_bot_wire_bounds(kind, payload, reason):
+    with pytest.raises(LinkProtocolError, match=reason):
         build_bot_frame(kind, payload)

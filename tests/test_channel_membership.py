@@ -73,7 +73,7 @@ def test_not_a_member_by_default(db, bob, channel):
 
 
 def test_add_member_requires_manage_members(db, alice, bob, channel):
-    with pytest.raises(MembershipError):
+    with pytest.raises(MembershipError, match="does not hold manage-members permission on this channel"):
         add_member(db, channel, bob, granted_by=alice)
     assert is_member(db, channel, bob) is False
 
@@ -96,7 +96,7 @@ def test_remove_member_requires_manage_members(db, alice, bob, channel):
     add_member(db, channel, bob, granted_by=alice)
 
     carol = create_user(db, "carol", password="hunter2", user_level=10)
-    with pytest.raises(MembershipError):
+    with pytest.raises(MembershipError, match="does not hold manage-members permission on this channel"):
         remove_member(db, channel, bob, removed_by=carol)
     assert is_member(db, channel, bob) is True
 
@@ -141,7 +141,7 @@ def test_no_pending_invitation_by_default(db, bob, channel):
 
 
 def test_create_invitation_requires_manage_members_or_membership_plus_opt_in(db, alice, bob, channel):
-    with pytest.raises(MembershipError):
+    with pytest.raises(MembershipError, match="may not invite users to this channel"):
         create_invitation(db, channel, bob, invited_by=alice)
     assert has_pending_invitation(db, channel, bob) is False
 
@@ -172,7 +172,7 @@ def test_create_invitation_via_member_opt_in(db, alice, bob, channel):
 def test_create_invitation_via_member_opt_in_requires_actually_being_a_member(db, alice, bob, channel):
     open_channel = create_channel(db, "welcoming", creator=alice, allow_member_invites=True)
     # bob is not a member of open_channel and holds no grant on it.
-    with pytest.raises(MembershipError):
+    with pytest.raises(MembershipError, match="may not invite users to this channel"):
         create_invitation(db, open_channel, bob, invited_by=bob)
 
 
@@ -183,7 +183,7 @@ def test_create_invitation_without_opt_in_is_refused_even_for_a_member(db, alice
     add_member(db, channel, bob, granted_by=alice)
 
     carol = create_user(db, "carol", password="hunter2", user_level=10)
-    with pytest.raises(MembershipError):
+    with pytest.raises(MembershipError, match="may not invite users to this channel"):
         create_invitation(db, channel, carol, invited_by=bob)
 
 
@@ -192,7 +192,7 @@ def test_revoke_invitation_requires_manage_members(db, alice, bob, channel):
     create_invitation(db, channel, bob, invited_by=alice)
 
     carol = create_user(db, "carol", password="hunter2", user_level=10)
-    with pytest.raises(MembershipError):
+    with pytest.raises(MembershipError, match="does not hold manage-members permission on this channel"):
         revoke_invitation(db, channel, bob, revoked_by=carol)
     assert has_pending_invitation(db, channel, bob) is True
 
@@ -206,7 +206,7 @@ def test_revoke_invitation_clears_pending_status(db, alice, bob, channel):
 
 def test_revoke_invitation_with_none_pending_raises(db, alice, bob, channel):
     _grant_manage_members(db, alice, channel)
-    with pytest.raises(MembershipError):
+    with pytest.raises(MembershipError, match="no pending invitation for 'bob'"):
         revoke_invitation(db, channel, bob, revoked_by=alice)
 
 
@@ -373,7 +373,7 @@ def test_accept_invitation_raises_if_the_row_stopped_being_pending_before_its_ow
 
     monkeypatch.setattr(db, "connection", _ProxyConnection(real_connection, _on_execute))
     try:
-        with pytest.raises(MembershipError):
+        with pytest.raises(MembershipError, match="invitation was no longer pending"):
             accept_invitation(db, channel, bob)
     finally:
         monkeypatch.undo()

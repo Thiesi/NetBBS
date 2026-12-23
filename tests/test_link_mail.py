@@ -159,7 +159,7 @@ def test_compose_link_message_persists_a_pending_outbound_row_with_plaintext_for
 
 def test_compose_link_message_rejects_an_unknown_peer_node(db, alice, node_identity, remote_node_identity):
     # no _seed_peer -- this node has never said hello to remote_node_identity
-    with pytest.raises(LinkMailError):
+    with pytest.raises(LinkMailError, match="this BBS is not linked with"):
         compose_link_message(
             db, alice, f"bob@{remote_node_identity.fingerprint}", "hello", "world",
             node_identity=node_identity,
@@ -167,7 +167,7 @@ def test_compose_link_message_rejects_an_unknown_peer_node(db, alice, node_ident
 
 
 def test_compose_link_message_rejects_a_malformed_address(db, alice, node_identity):
-    with pytest.raises(LinkMailError):
+    with pytest.raises(LinkMailError, match="is not in user@node-fingerprint form"):
         compose_link_message(db, alice, "not-a-valid-address", "hello", "world", node_identity=node_identity)
 
 
@@ -218,7 +218,7 @@ def test_compose_link_message_refuses_a_sender_name_nobody_could_type_back(
 
 
 def test_compose_link_message_to_an_unlinked_node_says_what_to_do(db, alice, node_identity, remote_node_identity):
-    with pytest.raises(LinkMailError) as excinfo:
+    with pytest.raises(LinkMailError, match="this BBS is not linked with") as excinfo:
         compose_link_message(
             db, alice, f"bob@{remote_node_identity.fingerprint}", "hello", "world",
             node_identity=node_identity,

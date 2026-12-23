@@ -184,13 +184,13 @@ def test_repeated_edits_all_chain_to_the_same_root(db, alice):
 
 def test_create_post_rejects_an_oversized_subject(db, alice):
     board = create_board(db, "general", creator=alice)
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="subject too long"):
         create_post(db, board, alice, "x" * (MAX_SUBJECT_BYTES + 1), "Body")
 
 
 def test_create_post_rejects_an_oversized_body(db, alice):
     board = create_board(db, "general", creator=alice)
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="body too long"):
         create_post(db, board, alice, "Subject", "x" * (MAX_BODY_BYTES + 1))
 
 
@@ -203,7 +203,7 @@ def test_create_post_allows_exactly_the_maximum_body_size(db, alice):
 def test_edit_post_rejects_an_oversized_body(db, alice):
     board = create_board(db, "general", creator=alice)
     post = create_post(db, board, alice, "Subject", "Body")
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="body too long"):
         edit_post(db, post, board, subject="Subject", body="x" * (MAX_BODY_BYTES + 1), edited_by=alice)
 
 
@@ -220,7 +220,7 @@ def test_author_can_edit_their_own_post_with_no_grant(db, alice):
 def test_non_author_without_edit_grant_cannot_edit(db, alice, bob):
     board = create_board(db, "general", creator=alice)
     post = create_post(db, board, alice, "Subject", "Body")
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="does not hold EDIT permission on this board"):
         edit_post(db, post, board, subject="Subject", body="Hijacked", edited_by=bob)
 
 
@@ -268,7 +268,7 @@ def test_edit_on_a_moderated_board_starts_pending_and_old_content_stays_shown(db
 def test_cannot_edit_a_post_with_no_currently_approved_version(db, alice):
     board = create_board(db, "general", creator=alice, moderated=True)
     post = create_post(db, board, alice, "Subject", "Body")  # starts 'pending', never approved
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="no currently-approved version"):
         edit_post(db, post, board, subject="Subject", body="New", edited_by=alice)
 
 

@@ -15,6 +15,7 @@ from netbbs.boards.posts import (
     PostError,
     approve_post,
     count_visible_posts,
+    create_labelled_post,
     create_post,
     delete_post,
     edit_post,
@@ -93,7 +94,7 @@ def test_create_post_is_refused_on_a_closed_board(db, alice):
     )
     db.connection.commit()
 
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="is closed and no longer accepts new posts"):
         create_post(db, board, alice, "Hello", "Body")
 
 
@@ -105,8 +106,28 @@ def test_create_post_reply_is_also_refused_on_a_closed_board(db, alice):
     )
     db.connection.commit()
 
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="is closed and no longer accepts new posts"):
         create_post(db, board, alice, "Re: Hello", "Reply", parent_post_id=parent.post_id)
+
+
+@pytest.mark.parametrize(("column", "reason"), [
+    ("link_closed_at", "is closed and no longer accepts new posts"),
+    ("link_hidden_at", "is no longer available on this node"),
+])
+@pytest.mark.parametrize("author", ["an account", "a label"])
+def test_no_post_reaches_a_closed_or_hidden_board(db, alice, author, column, reason):
+    """A label is what a door or a network writes under: another function,
+    with checks of its own."""
+    board = create_board(db, "general", creator=alice)
+    db.connection.execute(f"UPDATE boards SET {column} = '2026-01-01T00:00:00.000000Z' WHERE id = ?", (board.id,))
+    db.connection.commit()
+
+    with pytest.raises(PostError, match=reason):
+        if author == "an account":
+            create_post(db, board, alice, "Hello", "Body")
+        else:
+            create_labelled_post(db, board, "The Door", "Hello", "Body")
+    assert db.connection.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 0
 
 
 def test_pending_post_is_hidden_from_normal_listing(db, alice, bob):
@@ -151,7 +172,7 @@ def test_list_pending_posts_empty_for_uninvolved_user(db, alice, bob):
 def test_approve_post_requires_approve_permission(db, alice, bob):
     board = create_board(db, "reviewed", moderated=True, creator=alice)
     post = create_post(db, board, bob, "Hello", "Body")
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="does not hold APPROVE permission on this board"):
         approve_post(db, post, approved_by=bob)
 
 
@@ -183,7 +204,7 @@ def test_approve_post_is_logged(db, sysop, alice, bob):
 def test_delete_post_requires_delete_permission(db, alice, bob):
     board = create_board(db, "general", creator=alice)
     post = create_post(db, board, bob, "Hello", "Body")
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="does not hold DELETE permission on this board"):
         delete_post(db, post, deleted_by=bob)
 
 
@@ -231,7 +252,7 @@ def test_delete_post_with_a_reply_is_refused_not_crashed(db, sysop, alice, bob):
     parent = create_post(db, board, bob, "Parent", "Body")
     create_post(db, board, alice, "Reply", "Body", parent_post_id=parent.post_id)
 
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="it has one or more replies"):
         delete_post(db, parent, deleted_by=sysop)
     still_there = get_post(db, parent.post_id)
     assert still_there.status == "approved"
@@ -244,7 +265,7 @@ def test_delete_post_that_was_edited_is_refused(db, sysop, alice):
     original = create_post(db, board, alice, "Subject", "Original")
     edit_post(db, original, board, subject="Subject", body="Revised", edited_by=alice)
 
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="it is the root of an edit chain"):
         delete_post(db, original, deleted_by=sysop)
 
 
@@ -258,7 +279,7 @@ def test_delete_intermediate_edit_referenced_by_a_later_edit_is_refused(db, syso
     _age_post(db, v2, days_old=1)  # not real-time timing between fast successive calls
     edit_post(db, get_post(db, v2.post_id), board, subject="Subject", body="v3", edited_by=alice)
 
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="referenced as the predecessor of a later edit"):
         delete_post(db, v2, deleted_by=sysop)
 
 
@@ -278,7 +299,7 @@ def test_delete_post_with_no_references_still_works(db, sysop, alice, bob):
 def test_tombstone_post_requires_delete_permission(db, alice, bob):
     board = create_board(db, "general", creator=alice)
     post = create_post(db, board, bob, "Hello", "Body")
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="does not hold DELETE permission on this board"):
         tombstone_post(db, post, board, tombstoned_by=bob)
 
 
@@ -287,7 +308,7 @@ def test_tombstone_post_requires_delete_permission_even_for_the_original_author(
     doc §9.5) -- unlike edit_post, tombstoning is never self-service."""
     board = create_board(db, "general", creator=alice)
     post = create_post(db, board, alice, "Hello", "Body")
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="does not hold DELETE permission on this board"):
         tombstone_post(db, post, board, tombstoned_by=alice)
 
 
@@ -329,7 +350,7 @@ def test_tombstone_post_is_refused_once_already_tombstoned(db, sysop, alice, bob
     post = create_post(db, board, bob, "Hello", "Body")
     tombstoned = tombstone_post(db, post, board, tombstoned_by=sysop)
 
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="this post has already been tombstoned"):
         tombstone_post(db, tombstoned, board, tombstoned_by=sysop)
 
 
@@ -343,7 +364,7 @@ def test_edit_post_is_refused_once_tombstoned(db, sysop, alice, bob):
     post = create_post(db, board, bob, "Hello", "Body")
     tombstone_post(db, post, board, tombstoned_by=sysop)
 
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="has been tombstoned and can no longer be edited"):
         edit_post(db, post, board, subject="Hello", body="new body", edited_by=sysop)
 
 
@@ -353,7 +374,7 @@ def test_edit_post_is_refused_once_tombstoned(db, sysop, alice, bob):
 def test_set_post_pinned_requires_edit_permission(db, alice, bob):
     board = create_board(db, "general", creator=alice)
     post = create_post(db, board, bob, "Hello", "Body")
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="does not hold EDIT permission on this board"):
         set_post_pinned(db, post, True, changed_by=bob)
 
 
@@ -369,7 +390,7 @@ def test_set_post_pinned_marks_post_pinned(db, sysop, alice, bob):
 def test_set_post_exempt_requires_edit_permission(db, alice, bob):
     board = create_board(db, "general", creator=alice)
     post = create_post(db, board, bob, "Hello", "Body")
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="does not hold EDIT permission on this board"):
         set_post_exempt(db, post, True, changed_by=bob)
 
 

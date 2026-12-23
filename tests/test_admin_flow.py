@@ -855,7 +855,7 @@ def test_trust_editors_back_leaves_policy_untouched(db, lane, sysop):
 
     session = FakeSession([
         "s", "p",
-        "d", "a", "i", "half-typed", "b", "y", "b",  # domain editor, then discard
+        "d", "a", "0", "1", "half-typed", "0", "2", "A Domain", "b", "y", "b",  # domain editor, then discard
         "r", "a", "b", "b",
         "e", "a", "b", "b",
         "b", "b", "b",
@@ -864,7 +864,12 @@ def test_trust_editors_back_leaves_policy_untouched(db, lane, sysop):
     assert list_trust_domains(db) == []
     assert list_trusted_reporters(db) == []
     assert list_sole_authorities(db) == []
-    assert "saved and audited" not in _written_text(session)
+    text = _visible(_written_text(session))
+    assert "saved and audited" not in text
+    # Each form was opened, and the one that was filled in asked first.
+    assert "Domain ID:    half-typed" in text and "Display name: A Domain" in text
+    assert text.count("Discard unsaved changes?") == 1
+    assert text.count("Discard the draft, nothing saved") >= 3
 
 
 def test_trust_override_rejected_save_keeps_the_draft(db, lane, sysop):
@@ -6800,8 +6805,10 @@ def test_backing_out_of_a_changed_color_leaves_the_override_unset(db, lane, syso
     from netbbs.net.node_theme import header_color_override
 
     # Change a field, then [B]ack and confirm discarding the draft.
-    session = FakeSession(["s", "c", "h", "0,255,0", "b", "y", "b", "b"])
+    session = FakeSession(["s", "c", "0", "2", "0,255,0", "b", "y", "b", "b"])
     _run(session, lane, sysop)
+    assert "Header: 0,255,0" in _visible(_written_text(session))  # there was a draft to discard
+    assert "Discard unsaved changes?" in _visible(_written_text(session))
     assert "updated." not in _written_text(session)
     assert header_color_override(db) is None
 
@@ -6827,8 +6834,11 @@ def test_an_out_of_range_rgb_component_is_rejected_with_no_change(db, lane, syso
 def test_blank_input_makes_no_change(db, lane, sysop):
     from netbbs.net.node_theme import accent_color_override
 
-    session = FakeSession(["s", "c", "a", "", "b", "b", "b"])
+    session = FakeSession(["s", "c", "0", "1", "", "b", "b", "b"])
     _run(session, lane, sysop)
+    assert "Accent color: R,G,B" in _visible(_written_text(session))  # the field was opened
+    assert "Discard unsaved changes?" not in _visible(_written_text(session))
+    assert "Not a valid" not in _written_text(session)  # blank is an answer, not a wrong one
     assert "updated." not in _written_text(session)
     assert accent_color_override(db) is None
 
@@ -6853,8 +6863,10 @@ def test_backing_out_of_a_clear_leaves_the_override_in_place(db, lane, sysop):
     from netbbs.net.node_theme import clock_color_override, set_clock_color_override
 
     set_clock_color_override(db, (10, 20, 30))
-    session = FakeSession(["s", "c", "c", "default", "b", "y", "b", "b"])
+    session = FakeSession(["s", "c", "0", "3", "default", "b", "y", "b", "b"])
     _run(session, lane, sysop)
+    assert "Clock:  default" in _visible(_written_text(session))  # there was a draft to discard
+    assert "Discard unsaved changes?" in _visible(_written_text(session))
     assert "reverted" not in _written_text(session)
     assert clock_color_override(db) == (10, 20, 30)
 
@@ -7549,8 +7561,14 @@ def test_timestamp_settings_screen_blank_leaves_both_unchanged(db, lane, sysop):
     # Visit both fields but decline each -- a blank format answer keeps
     # it unchanged; backing out of the timezone picker without picking
     # anything (pick_item's own "b") does the same for that field.
-    session = FakeSession(["s", "t", "f", "", "z", "b", "b", "b", "b"])
+    session = FakeSession(["s", "t", "0", "1", "", "0", "2", "b", "b", "b", "b"])
     _run(session, lane, sysop)
+    text = _visible(_written_text(session))
+    assert "Timestamp format (Enter saves" in text and "Timestamp display › Timezone" in text  # both were opened
+    assert "invalid" not in text
+    assert db.connection.execute(
+        "SELECT COUNT(*) FROM moderation_log WHERE action LIKE 'set_display_%'"
+    ).fetchone()[0] == 0
     assert resolve_display_preferences(db) == before
 
 

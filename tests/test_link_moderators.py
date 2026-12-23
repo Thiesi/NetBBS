@@ -245,7 +245,7 @@ def test_a_roster_of_an_unknown_origin_waits_and_a_forged_one_is_refused(tmp_pat
     stranger = spawn_node(tmp_path, "stranger")
     mallory = spawn_node(tmp_path, "mallory")
     bob = _bob_knowing(tmp_path, clock, alice, mallory)
-    with pytest.raises(MissingDependency):
+    with pytest.raises(MissingDependency, match="received a link_moderators of .* no completed hello"):
         bob.handle_events(alice.fingerprint, [_roster(stranger.identity, []).to_dict()])
     forged = build_link_moderators(
         signing_identity=mallory.identity.signing_key, origin_fingerprint=alice.fingerprint,

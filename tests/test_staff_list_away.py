@@ -93,7 +93,7 @@ def test_a_staff_member_may_be_away_and_a_plain_caller_may_not(db, sysop):
     helper = _staff(db, sysop, "helper", StaffPermission.APPROVE_ACCOUNTS)
     set_away(db, helper, "Exams", None)
     carol = create_user(db, "carol", password="hunter2")
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp or a staff member can mark themselves away"):
         set_away(db, carol, "Holiday", None)
 
 

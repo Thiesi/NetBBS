@@ -450,7 +450,7 @@ def test_reply_references_parent(db, alice):
 
 def test_reply_to_nonexistent_parent_fails(db, alice):
     board = create_board(db, "general", creator=alice)
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="not found on this board"):
         create_post(db, board, alice, "Re: Hello", "A reply", parent_post_id="nonexistent")
 
 
@@ -458,7 +458,7 @@ def test_reply_to_parent_on_different_board_fails(db, alice):
     board_a = create_board(db, "board-a", creator=alice)
     board_b = create_board(db, "board-b", creator=alice)
     parent = create_post(db, board_a, alice, "Hello", "Body")
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="not found on this board"):
         create_post(db, board_b, alice, "Re: Hello", "A reply", parent_post_id=parent.post_id)
 
 

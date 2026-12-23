@@ -113,12 +113,16 @@ def _write_nothing(db, target):
     return None, "nothing"
 
 
-@pytest.mark.parametrize("target_name", ["sysop", "otto", "mia"])
-def test_write_as_staff_refuses_a_sysop_staff_or_yourself(db, sysop, alice, target_name):
+@pytest.mark.parametrize(("target_name", "reason"), [
+    ("sysop", "only a SysOp can change that account"),
+    ("otto", "only a SysOp can change that account"),
+    ("mia", "change your own Profile from the main menu"),
+])
+def test_write_as_staff_refuses_a_sysop_staff_or_yourself(db, sysop, alice, target_name, reason):
     manager = _manager(db, sysop)
     _manager(db, sysop, name="otto", permissions=StaffPermission.APPROVE_ACCOUNTS)
     target = next(u for u in (get_user_by_id(db, i) for i in range(1, 10)) if u and u.username == target_name)
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match=reason):
         write_as_staff(db, manager, target, _write_nothing)
 
 
@@ -145,7 +149,7 @@ def test_a_change_whose_record_fails_is_not_kept(db, sysop, alice, monkeypatch):
 
 def test_write_as_staff_refuses_plain_staff(db, sysop, alice):
     approver = _manager(db, sysop, name="otto", permissions=StaffPermission.APPROVE_ACCOUNTS)
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         write_as_staff(db, approver, alice, _write_nothing)
     assert _profile_edits(db, alice) == []
 
@@ -173,7 +177,7 @@ def test_a_sysop_disabled_while_the_screen_is_open_no_longer_writes_the_guest_de
 
 
 def test_a_sysop_editing_their_own_account_here_is_refused(db, sysop):
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="change your own Profile from the main menu"):
         write_as_staff(db, sysop, sysop, _write_nothing)
 
 

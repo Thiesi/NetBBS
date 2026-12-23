@@ -1493,7 +1493,7 @@ def test_remote_file_withdrawal_signed_by_anyone_but_the_origin_changes_nothing(
                 original = transport_module.request_file_chunk
                 transport_module.request_file_chunk = refuse_as_gone
                 try:
-                    with pytest.raises(LinkProtocolError):
+                    with pytest.raises(LinkProtocolError, match="file_withdrawal from origin .* does not verify"):
                         await fetch_next_file_chunk(
                             seed_node, session, f"http://127.0.0.1:{dialer_server.port}",
                             seed.lane, remote_file,
@@ -1683,7 +1683,7 @@ def test_remote_file_withdrawal_cannot_be_spoofed_with_the_files_own_descriptor(
                     # Refused while still being parsed, so it never even
                     # reaches the withdrawal path -- an ordinary failed
                     # fetch, not a RemoteFileWithdrawnError.
-                    with pytest.raises(LinkTransportError) as raised:
+                    with pytest.raises(LinkTransportError, match="sent no usable withdrawal: expected") as raised:
                         await fetch_next_file_chunk(
                             seed_node, session, f"http://127.0.0.1:{dialer_server.port}",
                             seed.lane, remote_file,
@@ -1783,12 +1783,17 @@ def test_remote_file_withdrawal_issued_to_another_node_or_gone_stale_changes_not
 
                 original = transport_module.request_file_chunk
                 try:
-                    for build in (issued_elsewhere, other_transfer, replayed_nonce, stale):
+                    for build, reason in (
+                        (issued_elsewhere, "was issued to 'somebody-else', not this node"),
+                        (other_transfer, "not this node's fetch of that file"),
+                        (replayed_nonce, "does not echo the nonce"),
+                        (stale, "is outside the 300-second freshness window"),
+                    ):
                         async def refuse(node, session, base_url, chunk_request, _b=build, **kwargs):
                             raise transport_module.RemoteFileWithdrawnError("gone", _b(chunk_request))
 
                         transport_module.request_file_chunk = refuse
-                        with pytest.raises(LinkProtocolError):
+                        with pytest.raises(LinkProtocolError, match=reason):
                             await fetch_next_file_chunk(
                                 seed_node, session, f"http://127.0.0.1:{dialer_server.port}",
                                 seed.lane, remote_file,
@@ -1954,7 +1959,7 @@ def test_a_withdrawal_is_refused_when_the_origin_is_no_longer_a_peer(tmp_path):
                 original = transport_module.request_file_chunk
                 transport_module.request_file_chunk = drop_the_peer_then_report_gone
                 try:
-                    with pytest.raises(LinkProtocolError):
+                    with pytest.raises(LinkProtocolError, match="is no longer a completed peer"):
                         await fetch_next_file_chunk(
                             seed_node, session, f"http://127.0.0.1:{dialer_server.port}",
                             seed.lane, remote_file,

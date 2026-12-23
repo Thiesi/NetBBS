@@ -157,9 +157,9 @@ def test_an_account_manager_corrects_a_members_details(db, sysop, carol):
 
 def test_staff_without_manage_accounts_are_refused(db, sysop, carol):
     helper = _staff(db, sysop, "helper", APPROVE)
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         change_display_name(db, carol, "Caro", changed_by=helper)
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         change_birthdate(db, carol, date(1990, 5, 1), changed_by=helper)
     assert get_display_name(db, carol) is None
 
@@ -168,15 +168,15 @@ def test_a_manager_never_reaches_the_sysop_other_staff_or_themselves(db, sysop):
     helper = _staff(db, sysop, "helper", MANAGE)
     other = _staff(db, sysop, "other", APPROVE)
     for target in (sysop, other, helper):
-        with pytest.raises(UserManagementError):
+        with pytest.raises(UserManagementError, match="only a SysOp can change that account"):
             change_display_name(db, target, "Someone", changed_by=helper)
-        with pytest.raises(UserManagementError):
+        with pytest.raises(UserManagementError, match="only a SysOp can change that account"):
             change_birthdate(db, target, date(1990, 5, 1), changed_by=helper)
 
 
 def test_a_plain_account_changes_nobodys_details(db, carol):
     dave = create_user(db, "dave", password="hunter2pw")
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         change_display_name(db, carol, "Caro", changed_by=dave)
 
 
