@@ -22,6 +22,7 @@ from netbbs.config import get_config, set_config_without_commit
 from netbbs.guest import is_guest_account
 from netbbs.link.enforcement import LinkPolicyAction, decide_node_action, decide_user_authorship
 from netbbs.moderation.log import record_action_without_commit
+from netbbs.optional_deps import why_unavailable
 from netbbs.rendering import sanitize_text
 
 CONFIG_KEY = "bot_model_settings"
@@ -184,8 +185,8 @@ def save_settings_without_commit(db, value, *, actor, api_key=None):
     if value.enabled:
         try:
             import aiohttp  # noqa: F401
-        except ImportError:
-            raise BotError("Install the optional netbbs[bots] extra before enabling model conversation.") from None
+        except ImportError as exc:
+            raise BotError(f"Model conversation can't be enabled: {why_unavailable(exc, 'aiohttp', 'bots')}.") from None
     value = replace(value, revision=uuid.uuid4().hex)
     set_config_without_commit(db, CONFIG_KEY, json.dumps(asdict(value)))
     if api_key is not None:

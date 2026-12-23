@@ -1552,7 +1552,8 @@ plus 512: 1024 for the default 256 MiB guest.
 **MANUAL — outside NetBBS:** `examples/doors/vm/build-alpine-guest.sh` builds a
 minimal x86_64 Linux guest from Alpine Linux's own packages: its `virt`
 kernel, a static BusyBox, the 9p modules and `examples/doors/vm/init` as the
-guest's PID 1. It installs nothing on the host.
+guest's PID 1. It installs nothing on the host. It needs `curl`, `tar`, `gzip`,
+Python 3 and `pax` or `cpio`; set `PYTHON` if it doesn't find your Python.
 
 ```sh
 sudo -u netbbs sh examples/doors/vm/build-alpine-guest.sh /var/games/netbbs/vm
