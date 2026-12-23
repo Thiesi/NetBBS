@@ -1407,7 +1407,7 @@ class MrcBridge:
         held back by `_announce`'s one-room rule), now rather than on the
         next keepalive tick, and let its notice be sent again if the
         conflict ever recurs."""
-        for mapping in self._by_channel.values():
+        for mapping in list(self._by_channel.values()):  # may change during a read
             if not mapping.active or username in self._announced.get(mapping.channel.id, {}):
                 continue
             if not self._hub.participants_for_username(mapping.channel.name, username):
@@ -1438,13 +1438,12 @@ class MrcBridge:
         if message.kind not in ("message", "action") or not message.body:
             return False, False
         username = message.author_label
-        nicks = self._announced.setdefault(channel.id, {})
-        nick = nicks.get(username)
-        if nick is None:
+        if username not in self._announced.get(channel.id, {}):
             await self._ensure_nick_color(username)
-            if not self._announce(mapping, username):
+            mapping, settings = self._by_channel.get(channel.id), self._settings
+            if mapping is None or settings is None or not self._announce(mapping, username):
                 return False, False
-            nick = nicks[username]
+        nick = self._announced[channel.id][username]
         body = protocol.sanitize_body(message.body)
         if not body:
             return False, False
@@ -1471,20 +1470,22 @@ class MrcBridge:
         return True, truncated
 
     def _announce(self, mapping: MrcChannelMapping, username: str) -> bool:
-        """Announce `username` in `mapping`'s room. `False` when the
-        account has left the channel, or its one MRC identity is already
-        announced in another room
-        (issue #300 review: two occupied local channels mapped or
+        """Announce `username` in `mapping`'s room. `False` when the link, the
+        mapping or the account's presence in the channel ended while their
+        Profile was read, or when the account's one MRC identity is already
+        announced in another room (issue #300 review: two occupied local channels mapped or
         unpaused by the SysOp would otherwise both announce the same
         nick); the caller is told through `_notify_identity_held`."""
         settings = self._settings
-        if settings is None:
+        current = self._by_channel.get(mapping.channel.id)
+        if settings is None or self._state is not MrcState.CONNECTED or current is None or not current.active:
             return False
-        nicks = self._announced.setdefault(mapping.channel.id, {})
-        if username in nicks:
+        mapping = current
+        if username in self._announced.get(mapping.channel.id, {}):
             return True
         if not self._hub.participants_for_username(mapping.channel.name, username):
-            return False  # they left while their Profile was read
+            return False
+        nicks = self._announced.setdefault(mapping.channel.id, {})
         for other_id, other_nicks in self._announced.items():
             if other_id != mapping.channel.id and username in other_nicks:
                 return False
@@ -1584,9 +1585,10 @@ class MrcBridge:
             return
 
     def _is_inside(self, username: str) -> bool:
-        """Whether the account has a session in any mapped channel."""
+        """Whether the account has a session in a channel it could be
+        announced from."""
         return any(
-            self._hub.participants_for_username(mapping.channel.name, username)
+            mapping.active and self._hub.participants_for_username(mapping.channel.name, username)
             for mapping in self._by_channel.values()
         )
 
@@ -1821,7 +1823,7 @@ class MrcBridge:
             self._announced.pop(channel_id, None)
             self._announced_rooms.pop(channel_id, None)
         self._prune_caller_caches()
-        for mapping in self._by_channel.values():
+        for mapping in list(self._by_channel.values()):  # may change during a read
             if not mapping.active:
                 continue
             usernames = {pid.username for pid in self._hub.participant_ids(mapping.channel.name)}
