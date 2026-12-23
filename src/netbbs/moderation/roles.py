@@ -99,7 +99,9 @@ class ModeratorGrant:
     object_type: str
     object_id: int | None  # None == blanket (local- or Community-), see module docstring
     permissions: int
-    granted_by_user_id: int
+    # None once that account was deleted (issue #1642), with its name in
+    # `granted_by_label`.
+    granted_by_user_id: int | None
     created_at: str
     # None == local-blanket (or a per-object grant); set == Community-
     # blanket, scoped to one Community's membership (design doc §16).
@@ -108,6 +110,7 @@ class ModeratorGrant:
     # by grant_permissions, since a specific object's own community_id
     # already answers that question without needing it duplicated here.
     community_id: int | None
+    granted_by_label: str | None = None
 
     def has(self, permission: IntFlag) -> bool:
         return bool(self.permissions & int(permission))
@@ -521,4 +524,5 @@ def _row_to_grant(row: sqlite3.Row) -> ModeratorGrant:
         granted_by_user_id=row["granted_by_user_id"],
         created_at=row["created_at"],
         community_id=row["community_id"],
+        granted_by_label=row["granted_by_label"],
     )

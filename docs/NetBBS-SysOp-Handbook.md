@@ -1019,6 +1019,13 @@ Mail and a disabled or pending account:
   stay in the other person's Sent or Inbox. Their Sent shows the deleted
   recipient as, for example, `bob (deleted account)`.
 
+When you delete a SysOp or moderator, what they placed on others stays:
+
+- Login blocks, channel bans and mutes, channel memberships and moderator
+  grants stay in force. The console shows who placed a block, ban or mute as,
+  for example, `kim (deleted)`. Lift or revoke one as usual.
+- Channel invitations the account sent are withdrawn.
+
 > [!CAUTION]
 > Once your node has run NetBBS Link, deleting an account also **retires its
 > username**: nobody can register it again. The one exception is a

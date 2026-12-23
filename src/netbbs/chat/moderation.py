@@ -143,9 +143,12 @@ class ChannelRestriction:
     user_id: int
     kind: str  # "mute" | "ban"
     expires_at: str | None  # None == indefinite
-    imposed_by_user_id: int
+    # None once that account was deleted (issue #1642); the label then
+    # keeps its name, see `netbbs.auth.users.acting_person_label`.
+    imposed_by_user_id: int | None
     reason: str | None
     created_at: str
+    imposed_by_label: str | None = None
 
 
 def mute_user(
@@ -281,6 +284,7 @@ def _impose(
         ON CONFLICT(channel_id, user_id, kind) DO UPDATE SET
             expires_at = excluded.expires_at,
             imposed_by_user_id = excluded.imposed_by_user_id,
+            imposed_by_label = NULL,
             reason = excluded.reason,
             created_at = excluded.created_at
         """,
@@ -366,4 +370,5 @@ def _row_to_restriction(row: sqlite3.Row) -> ChannelRestriction:
         imposed_by_user_id=row["imposed_by_user_id"],
         reason=row["reason"],
         created_at=row["created_at"],
+        imposed_by_label=row["imposed_by_label"],
     )

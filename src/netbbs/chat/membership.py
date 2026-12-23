@@ -107,6 +107,7 @@ def add_member(db: Database, channel: Channel, target: User, *, granted_by: User
         VALUES (?, ?, ?, ?)
         ON CONFLICT(channel_id, user_id) DO UPDATE SET
             granted_by_user_id = excluded.granted_by_user_id,
+            granted_by_label = NULL,
             created_at = excluded.created_at
         """,
         (channel.id, target.id, granted_by.id, utc_now_iso()),
@@ -373,6 +374,7 @@ def accept_invitation(db: Database, channel: Channel, user: User) -> bool:
             VALUES (?, ?, ?, ?)
             ON CONFLICT(channel_id, user_id) DO UPDATE SET
                 granted_by_user_id = excluded.granted_by_user_id,
+                granted_by_label = NULL,
                 created_at = excluded.created_at
             """,
             (channel.id, user.id, row["invited_by_user_id"], utc_now_iso()),
