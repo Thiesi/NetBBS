@@ -23,6 +23,7 @@ from netbbs.backup import (
     door_data_left_behind,
     door_installs_included,
     set_door_installs_included,
+    stored_file_warnings,
     voidrunner_save_directory,
     get_last_backup_summary,
 )
@@ -666,6 +667,7 @@ async def _run_install(
         await _fail("backup", str(exc))
         return
     await lane.run(lambda db: record_action(db, actor=actor, action="create_backup", detail=str(backup_path)))
+    await _announce_stored_file_warnings(session, backup_path)
 
     await session.write_line(colored("Installing (this can take a few minutes)...", fg_color=MUTED_COLOR))
 
@@ -871,6 +873,14 @@ async def _create_live_backup_owned(
         raise cancelled
 
 
+async def _announce_stored_file_warnings(session: Session, backup_path: Path) -> None:
+    """Say which files a finished backup had to leave out (issue #1620). A
+    few by name: the screen below still has to fit."""
+    lines = await asyncio.to_thread(stored_file_warnings, backup_path, limit=3)
+    for index, line in enumerate(lines):
+        _announce(session, line, color=MUTED_COLOR if index else WARNING_COLOR)
+
+
 def _backup_door_sections(voidrunner_dir: Path, installs_on: bool) -> list[Section]:
     """The Backup page's door sections, for a node that has doors."""
     return [
@@ -966,8 +976,9 @@ async def _backup_status_screen(
 
         # One successful run is already the "Last backup" above; a lone
         # failed or skipped scheduled run is not, and would otherwise stay
-        # invisible until a second run (Codex review, issue #727).
-        if len(history) > 1 or (history and not history[0].outcome.startswith("succeeded")):
+        # invisible until a second run (Codex review, issue #727). Nor is
+        # what a successful one had to leave out (issue #1620).
+        if len(history) > 1 or (history and history[0].outcome not in ("succeeded", "succeeded (scheduled)")):
             sections.append(Section("Recent backups", [Table(
                 ("When", "Outcome"),
                 [
@@ -1110,6 +1121,7 @@ async def _backup_status_screen(
                 + colored("  Created: ", fg_color=LABEL_COLOR)
                 + colored(sanitize_text(str(created)), fg_color=METADATA_COLOR),
             )
+            await _announce_stored_file_warnings(session, created)
             try:
                 await lane.run(
                     lambda db: record_action(

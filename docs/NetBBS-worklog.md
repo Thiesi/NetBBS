@@ -828,6 +828,15 @@ File contents are content-addressed filesystem blobs; SQLite stores metadata.
 Deleting metadata does not automatically mean a blob is unreferenced. Blob
 garbage collection is a separate operation.
 
+A blob's presence proves neither that it is whole nor that it is unclaimed
+(issue #1619). Both ways into storage (`store_bytes`,
+`move_temp_file_into_storage`) write elsewhere and rename, accept an existing
+blob only when its size matches, and renew its modification time when they
+reuse it. Clean-up relies on that time: it covers the gap between storing the
+bytes and inserting the row, so a new path that reuses a blob must renew it
+too. Clean-up reads the reference first and the time last; the other order
+misses a reuse that lands in between.
+
 Incoming transfers:
 
 - stream directly to a same-filesystem `.incoming` path;
@@ -4718,7 +4727,15 @@ so a door's own files there are counted in the manifest and left alone rather
 than captured.
 
 This ordering can leave harmless unreferenced blobs, but must not leave a
-restored database referring to blobs absent from the backup.
+restored database referring to blobs absent from the backup. Content lost on the
+node's own disk, or deleted while the backup runs, still can (issue #1620,
+design doc §13.4): ask the live database first and the disk second, because an
+entry that is still listed had its content before it had its row.
+
+Open a database inside a backup only through `_open_snapshot`. A snapshot keeps
+the live file's WAL mode, and even a `mode=ro` connection to a WAL database
+creates `-wal` and `-shm` beside it and can't remove them. `immutable=1`
+prevents that, and must never be used on a live database.
 
 Restoration resumes the same node identity. Running the old and restored
 instances simultaneously is unsupported and can produce two active instances
