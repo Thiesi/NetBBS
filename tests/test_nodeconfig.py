@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ast
+import re
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -613,7 +616,7 @@ def test_toml_link_seeds_and_sync_interval(tmp_path):
 def test_toml_link_seeds_must_be_a_list_of_strings(tmp_path):
     config_file = tmp_path / "netbbs.toml"
     config_file.write_text("[telnet]\nenabled = true\n\n[link]\nseeds = [1, 2]\n")
-    with pytest.raises(ConfigError, match="link.seeds"):
+    with pytest.raises(ConfigError, match=r"\[link\] seeds must be a list of strings"):
         load_config(["--config", str(config_file)])
 
 
@@ -1257,7 +1260,7 @@ def test_web_trusted_proxies_are_read_and_normalized(tmp_path):
     [
         ("web", '"127.0.0.1"', "must be a list"),
         ("web", '["proxy.example.org"]', "not an IP address or network"),
-        ("web", "[8080]", "must be strings"),
+        ("web", "[8080]", "must be a list of strings"),
         ("telnet", '["127.0.0.1"]', "unknown setting"),
         ("ssh", '["127.0.0.1"]', "unknown setting"),
     ],
@@ -1269,3 +1272,154 @@ def test_bad_trusted_proxies_are_refused(tmp_path, section, value, message):
     path.write_text(f"[{section}]\ntrusted_proxies = {value}\n", encoding="utf-8")
     with pytest.raises(ConfigError, match=message):
         load_config(["--config", str(path)])
+
+
+# -- every section is checked the same way (issue #1630) -----------------------
+
+#: One key of each section with a value of the wrong type, and what the
+#: message must say about the value and the type it wants.
+_WRONG_TYPES = [
+    ("database", "path", "5", "text in quotes), got 5"),
+    ("node", "identity_dir", "true", "text in quotes), got true"),
+    ("node", "name", "5", "text in quotes), got 5"),
+    ("telnet", "enabled", '"false"', 'true or false, without quotes, got "false"'),
+    ("ssh", "enabled", "0", "true or false, without quotes, got 0"),
+    ("ssh", "port", '"abc"', 'a whole number, without quotes, got "abc"'),
+    ("ssh", "port", "true", "a whole number, without quotes, got true"),
+    ("ssh", "host", "{a = 1}", "text in quotes), got a section"),
+    ("web", "port", "8080.5", "a whole number, without quotes, got 8080.5"),
+    ("web", "public_url", "[1]", "text in quotes), got [1]"),
+    ("link", "enabled", '"false"', 'true or false, without quotes, got "false"'),
+    ("link", "outgoing_only", '"false"', 'true or false, without quotes, got "false"'),
+    ("link", "advertised_port", '"7862"', 'a whole number, without quotes, got "7862"'),
+    ("link", "max_peers", "1" + "0" * 400, "a whole number, without quotes, got 1"),
+    ("link", "seeds", '"http://a:7862"', 'a list of strings (each in quotes, all inside square brackets), got "http'),
+    ("throttle", "global_capacity", '"100"', 'a number, without quotes, got "100"'),
+    ("throttle", "max_tracked_keys", "1.5", "a whole number, without quotes, got 1.5"),
+    ("shutdown", "graceful_delay_seconds", '"60"', 'a number, without quotes, got "60"'),
+    ("managed_dns", "service_url", "8080", "text in quotes), got 8080"),
+    ("managed_dns", "admin_token", "8675309", "text in quotes), got (value not shown)"),
+]
+
+_SECTION_NAMES = ["database", "node", "telnet", "ssh", "web", "link", "throttle", "shutdown", "managed_dns"]
+
+
+def _refusal(tmp_path, text: str) -> str:
+    path = tmp_path / "netbbs.toml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError) as caught:
+        load_config(["--config", str(path)])
+    return str(caught.value)
+
+
+@pytest.mark.parametrize(("section", "key", "value", "expected"), _WRONG_TYPES)
+def test_a_wrong_type_is_refused_in_every_section(tmp_path, section, key, value, expected):
+    message = _refusal(tmp_path, f"[{section}]\n{key} = {value}\n")
+    assert message.startswith(f"[{section}] {key} must be ")
+    assert expected in message
+
+
+@pytest.mark.parametrize("section", _SECTION_NAMES)
+def test_an_unknown_key_is_refused_in_every_section(tmp_path, section):
+    message = _refusal(tmp_path, f"[{section}]\nbogus = 1\n")
+    shown = "(value not shown)" if section == "managed_dns" else "1"
+    assert message.startswith(f"[{section}] bogus = {shown} is an unknown setting; this section takes ")
+
+
+def test_the_tables_above_cover_every_section():
+    from netbbs.net import nodeconfig
+
+    assert set(_SECTION_NAMES) == set(nodeconfig._SECTIONS) == {row[0] for row in _WRONG_TYPES}
+
+
+@pytest.mark.parametrize("section", _SECTION_NAMES)
+def test_a_section_that_is_not_one_is_refused(tmp_path, section):
+    assert f"[{section}] must be one section of settings, got true" in _refusal(tmp_path, f"{section} = true\n")
+    assert f"[{section}] must be one section of settings" in _refusal(tmp_path, f"[[{section}]]\n")
+
+
+def test_misspellings_are_named_with_what_was_meant(tmp_path):
+    assert _refusal(tmp_path, '[database]\npaht = "x.db"\n') == (
+        '[database] paht = "x.db" is an unknown setting; did you mean path?'
+    )
+    assert _refusal(tmp_path, "[telnett]\nenabled = false\n") == "unknown section [telnett]; did you mean [telnet]?"
+    assert _refusal(tmp_path, "[[telnett]]\nenabled = false\n") == "unknown section [telnett]; did you mean [telnet]?"
+    assert "port = 2323 is not in any section" in _refusal(tmp_path, "port = 2323\n[telnet]\nenabled = true\n")
+
+
+def test_every_mistake_in_a_file_is_reported_at_once(tmp_path):
+    message = _refusal(tmp_path, '[databse]\n[telnet]\nenabled = "no"\nprot = 1\n[shutdown]\ngraceful_delay_seconds = "x"\n')
+    for part in ("[databse]", "[telnet] enabled", "[telnet] prot", "[shutdown] graceful_delay_seconds"):
+        assert part in message
+
+
+@pytest.mark.parametrize("text", [
+    "[managed_dns]\nadmin_token = 8675309\n",
+    "[managed_dns]\nadmin_token = [\"8675309\"]\n",
+    '[managed_dns]\nadmn_tkn = "8675309"\n',
+    '[node]\nadmin_token = "8675309"\n',
+    'admin_token = "8675309"\n',
+    '[[managed_dns]]\nadmin_token = "8675309"\n',
+    'managed_dns = [[{admin_token = "8675309"}]]\n',
+    '[managed_dns]\nservice_url = ["https://sysop:8675309@dns.example.org"]\n',
+])
+def test_a_secret_is_never_quoted_back(tmp_path, text):
+    assert "8675309" not in _refusal(tmp_path, text)
+
+
+@pytest.mark.parametrize("key", ["database.path", "node.identity_dir"])
+def test_an_empty_path_is_refused(tmp_path, key):
+    section, name = key.split(".")
+    assert _refusal(tmp_path, f'[{section}]\n{name} = " "\n') == f'[{section}] {name} must name a path, got " "'
+
+
+@pytest.mark.parametrize("key", ["throttle.login_deadline_seconds", "shutdown.graceful_delay_seconds"])
+@pytest.mark.parametrize("value", ["inf", "nan", "0"])
+def test_a_limit_must_be_a_finite_positive_number(tmp_path, key, value):
+    section, name = key.split(".")
+    assert f"{key} must be a finite number greater than 0" in _refusal(tmp_path, f"[{section}]\n{name} = {value}\n")
+
+
+def test_a_whole_number_is_accepted_where_a_fraction_is_allowed(tmp_path):
+    path = tmp_path / "netbbs.toml"
+    path.write_text("[shutdown]\ngraceful_delay_seconds = 5\n[throttle]\nglobal_capacity = 50\n", encoding="utf-8")
+    config = load_config(["--config", str(path)])
+    assert config.shutdown.graceful_delay_seconds == 5.0 and config.throttle.global_capacity == 50.0
+
+
+def _documented_configurations():
+    """Every TOML block in the documentation, and the two files
+    `scripts/link_quickstart_smoke_test.py` starts nodes with. Published
+    release notes are history, and may show single lines without their
+    section."""
+    root = Path(__file__).resolve().parents[1]
+    fence = re.compile(r"^([ \t]*)```toml[ \t]*\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL)
+    for folder in ("docs", "examples", "services", "web"):
+        for path in sorted((root / folder).rglob("*.md")):
+            if "release-notes" in path.name:
+                continue
+            text = path.read_text(encoding="utf-8")
+            for match in fence.finditer(text):
+                line = text.count("\n", 0, match.start()) + 1
+                yield pytest.param(textwrap.dedent(match[2]), id=f"{path.name}:{line}")
+    script = root / "scripts" / "link_quickstart_smoke_test.py"
+    for node in ast.parse(script.read_text(encoding="utf-8")).body:
+        name = getattr(node.targets[0], "id", "") if isinstance(node, ast.Assign) else ""
+        if name.endswith("_TOML"):
+            yield pytest.param(node.value.value, id=name)
+
+
+_DOCUMENTED = list(_documented_configurations())
+
+
+def test_the_documented_configurations_are_found():
+    names = " ".join(param.id for param in _DOCUMENTED)
+    for source in ("SysOp-Handbook", "Developer-Handbook", "README.md", "NODE_A_TOML", "NODE_B_TOML"):
+        assert source in names
+
+
+@pytest.mark.parametrize("text", _DOCUMENTED)
+def test_every_documented_configuration_loads(tmp_path, text):
+    path = tmp_path / "netbbs.toml"
+    path.write_text(text, encoding="utf-8")
+    load_config(["--config", str(path)])

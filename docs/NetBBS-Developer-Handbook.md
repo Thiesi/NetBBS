@@ -959,8 +959,9 @@ Link configuration additionally includes seeds, sync interval, advertised
 addresses, relay consent/capacity, real-time listener settings, peer/carried-resource
 caps, request rate/burst, and trust transport limits. The field definitions,
 TOML loader, and validation in `LinkConfig`/`NodeConfig` are the complete
-reference for accepted names and ranges. Unknown invented fields do not enable
-a missing feature. Read [nodeconfig tests](../tests/test_nodeconfig.py) for
+reference for accepted names and ranges. Every section is checked in one place,
+`_checked_sections`, against the types of the config dataclasses: an unknown
+section or setting, or a value of the wrong type, is refused. Read [nodeconfig tests](../tests/test_nodeconfig.py) for
 precedence, invalid values, and compatibility cases.
 
 Use distinct state paths for concurrent test nodes. Relative paths are relative

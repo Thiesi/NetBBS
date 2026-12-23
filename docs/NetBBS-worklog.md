@@ -5100,7 +5100,12 @@ Invariants that are easy to break:
 - **Between install and restart, the old process runs over new files.**
   Anything imported for the first time in that window is the new code. The
   restart shutdown follows the install immediately for that reason.
-- **pip, the version check and the record are one uncancellable unit.**
+- **The configuration check runs old code against the new version.**
+  `update_apply.config_check_command` calls `netbbs.net.nodeconfig.load_config`
+  and `ConfigError` in the version just installed. Every later release must keep
+  both names and `load_config(argv)`, or console updates to it stop before the
+  restart.
+- **pip, the version and configuration checks and the record are one uncancellable unit.**
   `_run_to_completion` keeps them running when the SysOp's session is
   cancelled (Who, a shutdown's `disconnect_all`), because pip killed
   mid-replacement, or a missing record after it, leaves a changed
