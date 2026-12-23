@@ -390,7 +390,12 @@ def header_flag(fields: dict[str, str], key: str) -> bool:
     return fields.get(key, "").strip().lower() in ("true", "yes", "1", "on")
 
 
-_KLUDGE_HEADERS = {"via": "sendernetaddr", "msgid": "message-id", "reply": "in-reply-to", "replyto": "reply-to"}
+_KLUDGE_HEADERS = {
+    "via": ("sendernetaddr",),
+    "msgid": ("message-id",),
+    "reply": ("in-reply-to",),
+    "replyto": ("replyto", "reply-to"),
+}
 
 
 def _repeats_header(kludge: re.Match, headers: dict[str, str]) -> bool:
@@ -398,7 +403,7 @@ def _repeats_header(kludge: re.Match, headers: dict[str, str]) -> bool:
     if name == "tz":  # HEADERS.DAT has the zone as the last word of WhenWritten
         told = headers.get("whenwritten", "").split()[-1:]
         return [value.casefold()] == [word.casefold() for word in told]
-    return bool(value) and value.casefold() == headers.get(_KLUDGE_HEADERS[name], "").casefold()
+    return bool(value) and value.casefold() in [headers.get(key, "").casefold() for key in _KLUDGE_HEADERS[name]]
 
 
 @dataclass(frozen=True)
