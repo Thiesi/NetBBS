@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import time
 
 import pytest
 
@@ -92,6 +93,37 @@ async def _connected_bridge(db, lane, hub, fake, **overrides) -> MrcBridge:
     await bridge.start()
     await _wait_until(lambda: bridge.state is MrcState.CONNECTED)
     return bridge
+
+
+class _FreezableClock:
+    """`time.monotonic`, until a test freezes it (issue #536).
+
+    `MrcBridge` already takes a `clock`, but handing it a fully fake one
+    from construction would stall the connection-stability timing it
+    also uses that clock for. This runs real until `freeze()`, which is
+    all the reply-allowance assertion needs: a token bucket that cannot
+    refill while the burst is being measured.
+
+    Without it the test depended on the steps between spending two
+    tokens and sending the burst taking under 0.2 s -- `REPLY_RATE_PER_
+    SECOND` is 10.0, so those two were back by then on any host slower
+    than the one it was written on, the burst got its full allowance,
+    and the assertion about which line carried the notice failed. It
+    got *worse* when other sleeps in the suite were lengthened, which is
+    how it was identified.
+    """
+
+    def __init__(self) -> None:
+        self._frozen: float | None = None
+
+    def __call__(self) -> float:
+        return time.monotonic() if self._frozen is None else self._frozen
+
+    def freeze(self) -> None:
+        self._frozen = time.monotonic()
+
+    def thaw(self) -> None:
+        self._frozen = None
 
 
 def test_connects_handshakes_and_announces_site_info(db, lane, lobby):
@@ -568,6 +600,7 @@ def test_pre_hello_room_packets_pass_the_same_inbound_bound(db, lane, lobby, ali
     from netbbs.mrc.protocol import build_line
 
     flood = INBOUND_BURST + 20
+    clock = _FreezableClock()
 
     class FloodingHub(FakeMrcHub):
         async def _serve(self, reader, writer):
@@ -575,6 +608,7 @@ def test_pre_hello_room_packets_pass_the_same_inbound_bound(db, lane, lobby, ali
             self._writers.append(writer)
             try:
                 await reader.readline()
+                clock.freeze()  # a slow host must not refill the allowance
                 for index in range(flood):
                     writer.write(f"bob~Other~lobby~~~lobby~flood {index}~\n".encode("ascii"))
                 await writer.drain()
@@ -594,14 +628,13 @@ def test_pre_hello_room_packets_pass_the_same_inbound_bound(db, lane, lobby, ali
         # pre-HELLO flood is being recorded, and the bound under test is
         # the one ahead of the database write, not delivery.
         hub = ChatHub()
-        bridge = await _connected_bridge(db, lane, hub, fake)
+        bridge = await _connected_bridge(db, lane, hub, fake, clock=clock)
         try:
             recorded = [m for m in get_scrollback(db, lobby) if m.kind == "message"]
-            # The burst plus at most a few refilled tokens while the
-            # flood was being read -- never the whole flood.
-            assert 0 < len(recorded) <= INBOUND_BURST + 10
-            assert bridge.status().dropped_inbound >= flood - INBOUND_BURST - 10
+            assert len(recorded) == INBOUND_BURST
+            assert bridge.status().dropped_inbound == flood - INBOUND_BURST
         finally:
+            clock.thaw()
             await bridge.close()
             await fake.close()
     asyncio.run(scenario())

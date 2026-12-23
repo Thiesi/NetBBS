@@ -545,7 +545,7 @@ class MrcBridge:
         self._notify_on_connect = False
         # (channel id, username) of callers who were inside when their
         # channel was bridged and have not been told yet: the link may drop
-        # before they are announced.
+        # before they are announced. Gone once they are told or leave.
         self._notice_owed: set[tuple[int, str]] = set()
         self._attempts = 0
         self._dropped_outbound = 0
@@ -1369,6 +1369,7 @@ class MrcBridge:
         """A caller entered `channel`. Announces them to the hub if the
         channel is bridged and they aren't already announced (a second
         session of the same account is still one MRC user)."""
+        self._notice_owed.discard((channel.id, username))  # the join banner said it
         mapping = self._by_channel.get(channel.id)
         if mapping is None or not mapping.active:
             return
@@ -1388,6 +1389,7 @@ class MrcBridge:
         if self._hub.participants_for_username(channel.name, username):
             return
         self._profile_reads.pop(username, None)  # announced yet or not
+        self._notice_owed.discard((channel.id, username))
         nicks = self._announced.get(channel.id)
         if nicks is None or username not in nicks:
             return
@@ -1867,6 +1869,10 @@ class MrcBridge:
         settings = self._settings
         if settings is None:
             return
+        # The SysOp may have chosen another room since.
+        mapping = self._by_channel.get(mapping.channel.id, mapping)
+        if moved_from is None:
+            self._notice_owed.difference_update((mapping.channel.id, username) for username in usernames)
         for username in usernames:
             nick = protocol.nick_for_username(username)
             if moved_from is None:

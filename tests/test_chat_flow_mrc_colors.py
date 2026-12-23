@@ -105,8 +105,20 @@ def test_mrc_subcommands_ask_the_hub_and_show_the_reply_to_the_asker_only(db, la
             await rig.fake.wait_for(lambda p: p.body == "NEWROOM::lobby" and p.from_user == "alice")
             now = rig.bridge._clock()
             rig.bridge._clock = lambda: now  # a slow host must not refill the allowance
+            queue_of_alice, = (q for pid, q in hub._channels[channel.name].items() if pid.username == "alice")
+            answers, real_put = [], queue_of_alice.put_nowait
+
+            def put_nowait(item):
+                if isinstance(item, MrcNotice) and item.kind == "reply":
+                    answers.append(item)
+                real_put(item)
+
+            queue_of_alice.put_nowait = put_nowait
             session.inputs.put_nowait("/mrc rooms")
             await rig.fake.wait_for(lambda p: p.body == "LIST" and p.from_user == "alice")
+            # The next question comes after the first answer's lines, but
+            # maybe before the pause that ends it.
+            assert await eventually(lambda: len(answers) >= 2 and queue_of_alice.empty())
             session.inputs.put_nowait("/mrc bbses phenom")
             await rig.fake.wait_for(lambda p: p.body == "CONNECTED phenom")
             session.inputs.put_nowait("/mrc ctcp bob version")

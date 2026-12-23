@@ -8,7 +8,6 @@ one caller, CTCP, and the hub moving, renaming or terminating a session.
 from __future__ import annotations
 
 import asyncio
-import time
 
 import pytest
 
@@ -19,6 +18,7 @@ from netbbs.mrc.bridge import MrcNotice, MrcState
 from netbbs.mrc.settings import set_mrc_paused, set_mrc_room
 from tests.mrc_fake_hub import FakeMrcHub
 from tests.test_mrc_bridge import (  # noqa: F401 -- fixtures
+    _FreezableClock,
     _connected_bridge,
     _enable,
     _wait_until,
@@ -158,37 +158,6 @@ def test_ctcp_requests_are_answered_from_the_targets_nick_and_bounded(db, lane, 
             await bridge.close()
             await fake.close()
     asyncio.run(scenario())
-
-
-class _FreezableClock:
-    """`time.monotonic`, until a test freezes it (issue #536).
-
-    `MrcBridge` already takes a `clock`, but handing it a fully fake one
-    from construction would stall the connection-stability timing it
-    also uses that clock for. This runs real until `freeze()`, which is
-    all the reply-allowance assertion needs: a token bucket that cannot
-    refill while the burst is being measured.
-
-    Without it the test depended on the steps between spending two
-    tokens and sending the burst taking under 0.2 s -- `REPLY_RATE_PER_
-    SECOND` is 10.0, so those two were back by then on any host slower
-    than the one it was written on, the burst got its full allowance,
-    and the assertion about which line carried the notice failed. It
-    got *worse* when other sleeps in the suite were lengthened, which is
-    how it was identified.
-    """
-
-    def __init__(self) -> None:
-        self._frozen: float | None = None
-
-    def __call__(self) -> float:
-        return time.monotonic() if self._frozen is None else self._frozen
-
-    def freeze(self) -> None:
-        self._frozen = time.monotonic()
-
-    def thaw(self) -> None:
-        self._frozen = None
 
 
 def test_hub_replies_reach_only_the_asker_and_are_bounded_per_caller(db, lane, lobby, alice):

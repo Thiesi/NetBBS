@@ -555,6 +555,61 @@ def test_only_those_still_owed_the_notice_get_it_after_a_dropped_link(db, lane, 
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("told_by", ["leaving", "the join banner", "the notice"])
+def test_the_notice_of_a_new_mapping_comes_once_and_names_the_room(db, lane, lobby, alice, sysop, told_by):
+    """alice and bob are inside two channels when both are mapped. While bob
+    is read, alice leaves for good, or leaves and comes back (the join banner
+    tells her then), or stays while her channel gets another room."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        other = create_channel(db, "other", creator=sysop)
+        hub, reading, go_on = ChatHub(), threading.Event(), threading.Event()
+
+        def optin(db_, username):
+            if username == "bob" and not reading.is_set():
+                reading.set()
+                assert go_on.wait(30)
+            return True
+
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600, load_private_optin=optin)
+        try:
+            hub.join(lobby.name, ParticipantId("bob", 1))
+            queue = hub.join(other.name, ParticipantId("alice", 1))
+            for channel in (lobby, other):
+                set_mrc_room(db, channel, channel.name)
+            tasks = [asyncio.create_task(bridge.refresh_channel_mappings())]
+            assert await asyncio.to_thread(reading.wait, 30)
+            assert (other.id, "alice") in bridge._notice_owed
+            if told_by == "the notice":
+                set_mrc_room(db, other, "elsewhere")
+                bridge._apply_mappings(bridge._load_mappings(db))
+            else:
+                hub.leave(other.name, ParticipantId("alice", 1))
+                await bridge.local_leave(other, "alice")
+                assert (other.id, "alice") not in bridge._notice_owed
+            if told_by == "the join banner":
+                bridge._notice_owed.add((other.id, "alice"))  # a tick between her entry and the banner
+                queue = hub.join(other.name, ParticipantId("alice", 2))
+                tasks.append(asyncio.create_task(bridge.local_join(other, "alice")))
+                await asyncio.sleep(0)
+            go_on.set()
+            await asyncio.gather(*tasks)
+            await bridge.refresh_channel_mappings()
+            told = []
+            while not queue.empty():
+                told.append(strip_ansi(str(queue.get_nowait())))
+            assert len(told) == (told_by == "the notice"), told
+            assert all("now bridged to MRC room #elsewhere" in text for text in told), told
+            assert bridge._notice_owed == set()
+        finally:
+            go_on.set()
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
 def test_a_paused_channel_does_not_keep_a_visit_going(db, lane, lobby, alice, sysop):
     """Nobody is announced from a paused channel, so what is read there would
     outlast the visit."""
