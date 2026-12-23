@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +15,7 @@ from netbbs.files.storage import (
     new_incoming_temp_path,
     purge_incoming_staging,
     read_bytes,
+    storage_path_for,
     storage_root,
     store_bytes,
 )
@@ -69,6 +71,65 @@ def test_read_bytes_roundtrip(tmp_path):
     db = Database(tmp_path / "netbbs.db")
     _, path = store_bytes(db, b"roundtrip me")
     assert read_bytes(path) == b"roundtrip me"
+    db.close()
+
+
+# -- issue #1619: a file is stored whole or not at all --
+
+
+def test_an_interrupted_write_is_not_accepted_later(tmp_path, monkeypatch):
+    data = b"A" * 1000 + b"B" * 1000
+
+    def disk_full(path, content):
+        with open(path, "wb") as handle:
+            handle.write(content[:500])
+        raise OSError(28, "No space left on device")
+
+    db = Database(tmp_path / "netbbs.db")
+    with monkeypatch.context() as broken:
+        broken.setattr(Path, "write_bytes", disk_full)
+        with pytest.raises(OSError, match="No space left"):
+            store_bytes(db, data)
+    assert [path for path in storage_root(db).rglob("*") if path.is_file()] == []
+
+    _sha256, path = store_bytes(db, data)
+
+    assert path.read_bytes() == data
+    db.close()
+
+
+def _store_from_temp(db, data):
+    temp_path = new_incoming_temp_path(db)
+    temp_path.write_bytes(data)
+    sha256 = compute_sha256(data)
+    return sha256, move_temp_file_into_storage(db, temp_path, sha256)
+
+
+@pytest.mark.parametrize("store", [store_bytes, _store_from_temp])
+def test_a_half_written_file_from_an_older_node_is_replaced(tmp_path, store):
+    db = Database(tmp_path / "netbbs.db")
+    data = b"the whole content"
+    half_written = storage_path_for(db, compute_sha256(data))
+    half_written.parent.mkdir(parents=True)
+    half_written.write_bytes(data[:5])
+
+    _sha256, path = store(db, data)
+
+    assert path == half_written and path.read_bytes() == data
+    assert list((storage_root(db) / ".incoming").iterdir()) == []
+    db.close()
+
+
+def test_stored_content_is_on_disk_before_it_gets_its_name(tmp_path, monkeypatch):
+    steps = []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda handle: (steps.append("flush"), real_fsync(handle))[1])
+    monkeypatch.setattr(os, "replace", lambda old, new: (steps.append("rename"), real_replace(old, new))[1])
+    db = Database(tmp_path / "netbbs.db")
+
+    store_bytes(db, b"hello world")
+
+    assert steps[:2] == ["flush", "rename"]
     db.close()
 
 

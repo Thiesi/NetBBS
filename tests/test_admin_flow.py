@@ -7753,6 +7753,29 @@ def test_live_backup_screen_creates_a_complete_backup_with_configured_identity(
     assert "This is a local backup" in _written_text(session)
 
 
+def test_live_backup_screen_names_files_the_backup_is_without(db, lane, sysop):
+    from pathlib import Path
+
+    from netbbs.files.areas import create_file_area
+    from netbbs.files.entries import upload_file
+
+    area = create_file_area(db, "Games", creator=sysop)
+    for number in range(5):
+        entry = upload_file(db, area, sysop, f"game{number}.zip", b"game %d" % number)
+        Path(entry.storage_path).unlink()
+    identity_dir = db.path.parent / "identity"
+    identity_dir.mkdir()
+    session = FakeSession(["o", "f", "c", "y", "b", "b", "b"])
+
+    asyncio.run(admin_menu(session, lane, sysop, node_controls=_node_controls(backup_identity_dir=identity_dir)))
+
+    text = _normalized_visible(_written_text(session))
+    assert "BACKUP COMPLETE" in text
+    assert "5 stored files are missing or damaged" in text
+    assert '"game2.zip" in file area "Games": missing' in text
+    assert "game3.zip" not in text and "...and 2 more: python -m netbbs.backup verify" in text
+
+
 def test_dashboard_refreshes_its_backup_summary_after_quick_action(
     db, lane, sysop,
 ):

@@ -621,6 +621,24 @@ def test_a_lone_scheduled_failure_shows_on_the_backup_screen(db, lane, sysop, tm
     assert "RECENT BACKUPS" in text.upper() and "scheduled run skipped" in text
 
 
+def test_a_scheduled_backup_without_a_missing_file_says_so(db, lane, sysop, identity_dir, caplog):
+    from netbbs.files.areas import create_file_area
+    from netbbs.files.entries import upload_file
+
+    entry = upload_file(db, create_file_area(db, "Games", creator=sysop), sysop, "game.zip", b"content")
+    Path(entry.storage_path).unlink()
+    save_schedule(db, BackupSchedule(frequency="daily", hour=3), now=_at(2026, 9, 20, 10, 0))
+
+    outcome = run_scheduled_backup_pass(db.path, identity_dir, now=_at(2026, 9, 27, 10, 0))
+
+    assert outcome == "succeeded (scheduled); 1 stored file missing or damaged"
+    assert '"game.zip" in file area "Games": missing' in caplog.text
+    session = _tall(["o", "f", "b", "b", "b"])
+    asyncio.run(admin_menu(session, lane, sysop, node_controls=None))
+    text = _normalized_visible(_written_text(session))
+    assert "RECENT BACKUPS" in text.upper() and "1 stored file missing or damaged" in text
+
+
 # -- review round 2 ------------------------------------------------------------
 
 

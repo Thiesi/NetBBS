@@ -24,7 +24,7 @@ import time
 import uuid
 from pathlib import Path
 
-from netbbs.files.storage import storage_root
+from netbbs.files.storage import storage_root, sync_directory
 from netbbs.storage.database import Database
 
 _logger = logging.getLogger(__name__)
@@ -61,24 +61,13 @@ def keep(directory: Path, details: dict, data: bytes) -> Path:
             os.fsync(handle.fileno())
         path = directory / f"{name}{_SUFFIX}"
         os.replace(partial, path)
-        _sync_directory(directory)
+        sync_directory(directory)
         return path
     except SpoolError:
         raise
     except OSError as exc:
         partial.unlink(missing_ok=True)
         raise SpoolError(f"a received file could not be written: {exc.strerror or exc}") from exc
-
-
-def _sync_directory(directory: Path) -> None:
-    """Make the rename itself durable. Windows can't open a directory."""
-    if os.name == "nt":
-        return
-    handle = os.open(directory, os.O_RDONLY)
-    try:
-        os.fsync(handle)
-    finally:
-        os.close(handle)
 
 
 def settle(path: Path | None) -> None:

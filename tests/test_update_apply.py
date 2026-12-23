@@ -521,6 +521,28 @@ def test_install_without_restart_says_to_restart_the_service(db, lane, sysop, mo
     assert "restart the service to run it" in get_last_check_summary(db)[1]
 
 
+def test_install_says_which_files_its_backup_is_without(db, lane, sysop, monkeypatch, tmp_path):
+    from netbbs.files.areas import create_file_area
+    from netbbs.files.entries import upload_file
+
+    entry = upload_file(db, create_file_area(db, "Games", creator=sysop), sysop, "game.zip", b"content")
+    Path(entry.storage_path).unlink()
+    identity = tmp_path / "identity"
+    identity.mkdir()
+    _cache_newer_release(db)
+    set_restart_mode(db, "no")
+    real_backup = admin_maintenance._create_live_backup_owned
+    _install_fakes(monkeypatch, tmp_path)
+    monkeypatch.setattr(admin_maintenance, "_create_live_backup_owned", real_backup)
+
+    session = FakeSession(["s", "u", "i", "i", "y", "b", "b", "b"])
+    asyncio.run(admin_menu(session, lane, sysop, node_controls=_node_controls(backup_identity_dir=identity)))
+
+    text = _normalized_visible(_written_text(session))
+    assert "Installed v99.0.0" in text
+    assert "1 stored file is missing or damaged" in text and '"game.zip" in file area "Games": missing' in text
+
+
 def test_the_pre_upgrade_backup_goes_to_the_configured_destination(db, lane, sysop, monkeypatch, tmp_path):
     """Issue #727 x #731: the installer built its backup path beside the
     database whatever the SysOp had configured, and the live backup then

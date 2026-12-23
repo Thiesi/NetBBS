@@ -455,7 +455,9 @@ def run_scheduled_backup_pass(
     """Run the due slot's backup, if any, and prune. Blocking; returns the
     outcome recorded in the node's backup history, or `None` if nothing was
     due."""
-    from netbbs.backup import BackupError, create_backup, default_backup_destination
+    from netbbs.backup import (
+        BackupError, backup_outcome, create_backup, default_backup_destination, stored_file_warnings,
+    )
 
     now = now or _utc_now()
     db = Database(db_path)
@@ -496,7 +498,9 @@ def run_scheduled_backup_pass(
         record_scheduled_backup(db, created)
         report = prune_scheduled_backups(db, schedule.keep)
         # One history row per run, success and retention together (Codex review).
-        outcome = "succeeded (scheduled)"
+        outcome = backup_outcome(created).replace("succeeded", "succeeded (scheduled)", 1)
+        for line in stored_file_warnings(created, limit=20):
+            _logger.warning("scheduled backup: %s", line)
         if report.errors:
             outcome += f"; retention: {_short('; '.join(report.errors))}"
         record_operational_run(db, "backup", outcome, detail=str(created))
