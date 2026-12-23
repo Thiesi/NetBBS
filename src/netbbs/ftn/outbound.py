@@ -77,7 +77,7 @@ import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from netbbs.files.storage import storage_root
+from netbbs.files.storage import storage_path_for, storage_root
 from netbbs.ftn.address import FtnAddress, parse_address
 from netbbs.ftn.binkp import MAX_FILE_BYTES, OutgoingFile, safe_file_name
 from netbbs.ftn.bundle import build_bundle, bundle_name, packet_name
@@ -344,11 +344,11 @@ def source_path(db: Database, item: OutboundFile) -> Path | None:
     area entry deleted or never approved, or a path that is no file."""
     if item.file_id is not None:
         row = db.connection.execute(
-            "SELECT storage_path, status FROM files WHERE file_id = ?", (item.file_id,)
+            "SELECT sha256, status FROM files WHERE file_id = ?", (item.file_id,)
         ).fetchone()
         if row is None or row["status"] != "approved":
             return None
-        path = Path(row["storage_path"])
+        path = storage_path_for(db, row["sha256"])
     else:
         path = Path(item.path)
     return path if path.is_file() and not path.is_symlink() else None
