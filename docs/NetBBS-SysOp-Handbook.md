@@ -4730,6 +4730,14 @@ The destination must not already exist; choose a fresh name for each backup.
 A backup that fails removes what it had written, so you can run it again with
 the same name.
 
+On NetBSD and Linux only the account that made a backup can read it. A script
+that copies backups elsewhere must run as that account or as root. In a copy,
+installed door games keep the permissions they had on your board, so other
+accounts may be able to read those; everything else stays private.
+
+Backups made with NetBBS 7.46.0 or earlier keep their old permissions. Run
+`chmod 700` on the directory of each one you keep.
+
 #### Verify a backup
 
 `verify` tells you whether a backup is complete, without restoring it:

@@ -987,9 +987,11 @@ def test_a_hex_header_without_its_cr_lf_loses_no_data():
 # -- everyone else during an upload (issue #1663) -------------------------------
 
 
-def test_a_fast_upload_leaves_others_their_turns(tmp_path):
+@pytest.mark.parametrize("control_bytes", [0, 60_000])
+def test_a_fast_upload_leaves_others_their_turns(tmp_path, control_bytes):
     """Over a real Telnet connection, with the whole file sent at once: the
-    receive buffer then holds up to 128 KB, and reading it doesn't yield."""
+    receive buffer then holds up to 128 KB, and reading it doesn't yield.
+    Telnet's own commands (here `IAC NOP`) are no data, but take time too."""
     from netbbs.net.telnet import TelnetServer
 
     data = bytes(range(256)) * 800
@@ -998,7 +1000,8 @@ def test_a_fast_upload_leaves_others_their_turns(tmp_path):
     for start in range(0, len(data), 1024):
         last = start + 1024 >= len(data)
         stream += _subpacket16(data[start:start + 1024], ZCRCE if last else zmodem_module.ZCRCG)
-    stream += zmodem_module._binary_header(ZEOF, len(data)) + zmodem_module._hex_header(zmodem_module.ZFIN) + b"OO"
+    end = zmodem_module._binary_header(ZEOF, len(data)) + zmodem_module._hex_header(zmodem_module.ZFIN) + b"OO"
+    stream, ending = stream + end, len(end)
 
     async def scenario():
         read = 0
@@ -1020,7 +1023,9 @@ def test_a_fast_upload_leaves_others_their_turns(tmp_path):
         reader, writer = await asyncio.open_connection("127.0.0.1", server._server.sockets[0].getsockname()[1])
         drain = asyncio.create_task(reader.read(-1))
         try:
-            writer.write(stream.replace(b"\xff", b"\xff\xff"))
+            # In front of the last header: nothing else is read meanwhile.
+            wire, end = (part.replace(b"\xff", b"\xff\xff") for part in (stream[:-ending], stream[-ending:]))
+            writer.write(wire + b"\xff\xf1" * (control_bytes // 2) + end)
             longest = seen = 0
             async with asyncio.timeout(30):
                 while not received.done():
