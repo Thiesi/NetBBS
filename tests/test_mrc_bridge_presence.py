@@ -252,32 +252,48 @@ def test_a_tick_while_a_caller_enters_keeps_what_was_read_for_them(db, lane, lob
     asyncio.run(scenario())
 
 
-def test_a_caller_announced_meanwhile_is_not_told_the_channel_is_now_bridged(db, lane, lobby, alice):
-    """Two passes overlap, as a tick does with entering a channel: only one
-    announces the caller, and that one had nothing to tell them."""
+def test_a_caller_who_leaves_during_a_read_is_read_afresh_next_time(db, lane, lobby, alice):
+    """A tick reads again what failed before. If the caller leaves meanwhile,
+    what was known of them is not put back: they may change it before they
+    return."""
     async def scenario():
         fake = FakeMrcHub()
         await fake.start()
         _enable(db, fake.port)
         set_mrc_room(db, lobby, "lobby")
         hub = ChatHub()
+        profile, failing = {"color": 12, "optin": True}, [True]
         reading, go_on = threading.Event(), threading.Event()
 
-        def color(db_, username):
+        def optin(db_, username):
+            value = profile["optin"]
+            if failing:
+                failing.pop()
+                raise OSError("busy")
             reading.set()
             assert go_on.wait(30)
-            return 12
+            return value
 
-        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600, load_nick_color=color)
+        bridge = await _connected_bridge(
+            db, lane, hub, fake, keepalive_interval_seconds=3600, load_nick_color=lambda db_, username: profile["color"],
+            load_private_optin=optin, load_lastseen=lambda db_, username: True,
+        )
         try:
-            queue = hub.join(lobby.name, ParticipantId("alice", 1))
-            entering = asyncio.create_task(bridge.local_join(lobby, "alice"))
-            await asyncio.to_thread(reading.wait, 30)
+            hub.join(lobby.name, ParticipantId("alice", 1))
+            await bridge.local_join(lobby, "alice")
+            assert "alice" not in bridge._private_optin
             tick = asyncio.create_task(bridge._reconcile_announced(notify=True))
+            await asyncio.to_thread(reading.wait, 30)
+            hub.leave(lobby.name, ParticipantId("alice", 1))
+            await bridge.local_leave(lobby, "alice")
+            profile.update(color=9, optin=False)
+            hub.join(lobby.name, ParticipantId("alice", 2))
+            entering = asyncio.create_task(bridge.local_join(lobby, "alice"))
             await asyncio.sleep(0)
             go_on.set()
-            await asyncio.gather(entering, tick)
-            assert queue.empty()
+            await asyncio.gather(tick, entering)
+            assert (bridge._nick_colors["alice"], bridge._private_optin["alice"]) == (9, False)
+            assert bridge._profile_reads == {}
         finally:
             go_on.set()
             await bridge.close()

@@ -304,6 +304,14 @@ class MrcStatus:
         return self.state is MrcState.CONNECTED
 
 
+@dataclass(eq=False)
+class _ProfileRead:
+    """One running read of a caller's Profile (`MrcBridge._ensure_nick_color`)."""
+
+    was_announced: bool
+    outdated: bool = False
+
+
 @dataclass
 class _Connection:
     reader: asyncio.StreamReader
@@ -474,6 +482,7 @@ class MrcBridge:
         # for STATS themselves (their reply is shown, the bridge's own
         # periodic ask is only parsed).
         self._nick_colors: dict[str, int] = {}
+        self._profile_reads: dict[str, list[_ProfileRead]] = {}  # running now, per caller
         self._banner: list[str] = []
         # Issue #305: the private-message opt-in per announced caller
         # (read with the nick color), the site each remote nick was last
@@ -1546,21 +1555,45 @@ class MrcBridge:
         as "not read yet", inbound private lines take the opt-out path,
         and the next announcement or `send_private` tries again.
 
-        A caller on their way in is announced nowhere yet, so a keepalive
-        tick during one of the reads below prunes what is already cached.
-        It is put back after the last read; the caller's announcement
-        follows without another `await`."""
+        A keepalive tick during these reads prunes everyone announced
+        nowhere, and a caller on their way in is not announced yet. So what
+        was read is stored after the last read, and their announcement
+        follows without another `await`. If a caller who was announced leaves
+        meanwhile, they are read again: they may change their Profile before
+        they return."""
         caches = (self._nick_colors, self._private_optin, self._lastseen_recorded)
-        if all(username in cache for cache in caches):
+        while not all(username in cache for cache in caches):
+            read = _ProfileRead(was_announced=any(username in nicks for nicks in self._announced.values()))
+            self._profile_reads.setdefault(username, []).append(read)
+            try:
+                known = [(cache, cache[username]) for cache in caches if username in cache]
+                values = await self._read_profile(username)
+            finally:
+                reads = self._profile_reads[username]
+                reads.remove(read)
+                if not reads:
+                    del self._profile_reads[username]
+            if read.outdated:
+                continue
+            for cache, value in known + values:
+                cache.setdefault(username, value)
+            for cache, value in values:
+                if cache is self._lastseen_recorded and value is not None:
+                    # Read after the caller was announced (the first read
+                    # failed): apply it now rather than at their next entry.
+                    self._send_lastseen_choice(username, value)
             return
-        known = [(cache, cache[username]) for cache in caches if username in cache]
+
+    async def _read_profile(self, username: str) -> list[tuple[dict, Any]]:
+        """What `_ensure_nick_color` has no value for yet, each with the cache
+        it belongs in; without what could not be read."""
+        values: list[tuple[dict, Any]] = []
         if username not in self._nick_colors:
             try:
                 color = await self._lane.run(self._load_nick_color, username)
             except Exception:
                 color = protocol.DEFAULT_NICK_COLOR
-            self._nick_colors[username] = color
-            known.append((self._nick_colors, color))
+            values.append((self._nick_colors, color))
         if username not in self._private_optin:
             try:
                 optin = await self._lane.run(self._load_private_optin, username)
@@ -1570,21 +1603,15 @@ class MrcBridge:
                     "stay off for them until it can be read: %s", username, exc,
                 )
             else:
-                self._private_optin[username] = bool(optin)
-                known.append((self._private_optin, bool(optin)))
+                values.append((self._private_optin, bool(optin)))
         if username not in self._lastseen_recorded:
             try:
                 recorded = await self._lane.run(self._load_lastseen, username)
             except Exception as exc:
                 _logger.warning("Could not read the MRC last-seen choice for %r; the hub's default applies: %s", username, exc)
             else:
-                self._lastseen_recorded[username] = None if recorded is None else bool(recorded)
-                if recorded is not None:
-                    # Read after the caller was announced (the first read
-                    # failed): apply it now rather than at their next entry.
-                    self._send_lastseen_choice(username, bool(recorded))
-        for cache, value in known:
-            cache.setdefault(username, value)
+                values.append((self._lastseen_recorded, None if recorded is None else bool(recorded)))
+        return values
 
     def _send_lastseen_choice(self, username: str, recorded: bool) -> None:
         settings = self._settings
@@ -1659,6 +1686,10 @@ class MrcBridge:
         for cache in (self._nick_colors, self._private_optin, self._lastseen_recorded, self._last_private_sender):
             for username in [name for name in cache if name not in announced]:
                 del cache[username]
+        for username, reads in self._profile_reads.items():
+            if username not in announced:
+                for read in reads:
+                    read.outdated = read.outdated or read.was_announced
         announced_nicks = {nick.lower() for nicks in self._announced.values() for nick in nicks.values()}
         for nick in list(self._directory_requests):
             if nick not in announced_nicks:
@@ -1795,19 +1826,18 @@ class MrcBridge:
             if not mapping.active:
                 continue
             usernames = {pid.username for pid in self._hub.participant_ids(mapping.channel.name)}
+            already = self._announced.get(mapping.channel.id, {})
+            newcomers = sorted(username for username in usernames if username not in already)
             announced: list[str] = []
             for username in sorted(usernames):
                 await self._ensure_nick_color(username)
-                # Asked after the read: they may have been announced meanwhile.
-                newcomer = username not in self._announced.get(mapping.channel.id, {})
                 if self._announce(mapping, username):
-                    if newcomer:
-                        announced.append(username)
+                    announced.append(username)
                     self._identity_notified.discard((mapping.channel.id, username))
                 else:
                     await self._notify_identity_held(mapping, username)
-            if notify and announced:
-                await self._notify_bridged(mapping, announced)
+            if notify and newcomers:
+                await self._notify_bridged(mapping, [name for name in newcomers if name in announced])
 
     async def _notify_bridged(
         self, mapping: MrcChannelMapping, usernames: list[str], *, moved_from: str | None = None,

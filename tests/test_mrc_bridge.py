@@ -654,7 +654,11 @@ def test_remapping_an_occupied_channel_moves_its_callers(db, lane, lobby, alice)
             moved = await fake.wait_for(lambda p: p.body == "NEWROOM:lobby:gaming")
             assert moved.from_user == "alice"
             assert fake.users[("my_board", "alice")] == "gaming"
+            # A tick during the first announcement tells them "now bridged"
+            # as well; what counts is that they are told of the move.
             notice = await asyncio.wait_for(queue.get(), timeout=2)
+            if "now bridged to MRC room #lobby" in notice:
+                notice = await asyncio.wait_for(queue.get(), timeout=2)
             assert "MRC room changed from #lobby to #gaming" in notice
             assert not fake.packets(body_prefix="LOGOFF")
             assert fake.connections == 1
