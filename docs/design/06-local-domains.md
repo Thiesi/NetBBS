@@ -2826,6 +2826,9 @@ per board. Nothing is mapped by default.
   - The file is held for the SysOp instead, with the reason, when the
     network has no attach area (or it is removed, hidden or Linked), a file
     of that name is already in the area, or it is over the limit above.
+    Deleting the attach area clears the setting, so the next area created
+    never takes its place (issue #1626). A letter deleted while it waits
+    gives up its files: they are stored in the area, on no letter.
   - A file that comes first waits in the held store as one waiting for its
     TIC does, and is claimed when its netmail is delivered. A name still
     waiting after 7 days is forgotten.

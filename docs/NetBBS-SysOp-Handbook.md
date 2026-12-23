@@ -3329,6 +3329,8 @@ like any file a letter points at.
   until you approve it.
 - Whoever may read the area may download the file, so pick an area only the
   right people can read.
+- Deleting the area leaves the network without an attach area until you pick
+  another.
 - Without an attach area, each file is held for you, and the letter says
   so. A file is also held when its name is already in the area, it is over
   the limit, or it came from a caller that didn't prove a password.

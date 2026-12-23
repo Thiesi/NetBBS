@@ -66,6 +66,12 @@ linked resource, but:
 - initiation grants no power to appoint further blanket moderators or alter
   unrelated resources.
 
+A moderation or management action applies only to the item the person had on
+screen (issue #1626). When that post, file, board, file area, channel or
+letter was deleted meanwhile, the action is refused, also when a newer item
+has taken its row number: items are matched on their permanent identifier.
+A grant is stored only on something that exists at that moment.
+
 Every moderation action is audited. Moderator changes to immutable Link content
 must be represented as new authorized events, never silent mutation.
 

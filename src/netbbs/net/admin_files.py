@@ -486,7 +486,10 @@ async def _area_screen(
 
         async def _move(area: FileArea, offset: int) -> bool:
             # Moved within its category (issue #839), as a board moves.
-            await lane.run(move_file_area, area, offset, moved_by=actor)
+            try:
+                await lane.run(move_file_area, area, offset, moved_by=actor)
+            except FileAreaError as exc:
+                _announce_line(session, colored(f"Not moved: {exc}.", fg_color=ERROR_COLOR))
             return False
 
         async def _remove(area: FileArea) -> bool:

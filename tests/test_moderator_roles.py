@@ -6,6 +6,7 @@ import pytest
 
 from netbbs.auth.users import SYSOP_LEVEL, create_user
 from netbbs.boards.boards import create_board
+from netbbs.chat.channels import create_channel
 from netbbs.communities import create_community
 from netbbs.moderation import (
     BoardPermission,
@@ -42,6 +43,15 @@ def alice(db):
 @pytest.fixture
 def bob(db):
     return create_user(db, "bob", password="hunter2", user_level=10)
+
+
+@pytest.fixture(autouse=True)
+def _objects(db, sysop):
+    """Board 1 and channels 1 and 2, which the grants below name: a grant on
+    something that does not exist is refused (issue #1626)."""
+    create_board(db, "first board", creator=sysop)
+    create_channel(db, "first channel", creator=sysop)
+    create_channel(db, "second channel", creator=sysop)
 
 
 # -- granting: per-object ---------------------------------------------------

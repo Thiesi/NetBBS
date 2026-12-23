@@ -485,6 +485,12 @@ def _with_netmail_values(network: FtnNetwork, draft: dict) -> FtnNetwork:
                    give_held_unproven=bool(draft["give_held_unproven"]))
 
 
+def _area_key(db: Database, area_id: int | None) -> str | None:
+    """The permanent identifier behind `area_id`, for the check at saving."""
+    row = db.connection.execute("SELECT area_id FROM file_areas WHERE id = ?", (area_id,)).fetchone()
+    return row["area_id"] if row is not None else None
+
+
 def _area_name(db: Database, area_id: int | None) -> str:
     if area_id is None:
         return "(none: files are held for you)"
@@ -508,6 +514,7 @@ async def _attach_area_prompt(session: Session, lane: DatabaseLane, draft: dict)
     )
     if picked is not None:
         draft["attach_area_id"] = None if picked is none else picked.id
+        draft["attach_area_key"] = None if picked is none else picked.area_id
         draft["attach_area_label"] = await lane.run(_area_name, draft["attach_area_id"])
 
 
@@ -639,6 +646,7 @@ async def edit_network(session: Session, lane: DatabaseLane, actor: User, existi
     # --- end file echoes ---
     draft.update(_netmail_draft(existing))  # issues #1470 and #1472
     draft["bundle_outgoing"] = existing.bundle_outgoing if existing is not None else BUNDLE_OFF  # issue #1477
+    draft["attach_area_key"] = await lane.run(_area_key, draft["attach_area_id"])
     draft["attach_area_label"] = await lane.run(_area_name, draft["attach_area_id"])
     secret = lambda key: (lambda d: "set" if d[key] else "(not set)")  # noqa: E731
     fields = [
@@ -777,6 +785,11 @@ async def edit_network(session: Session, lane: DatabaseLane, actor: User, existi
             from netbbs.ftn.attach import attach_area_problem
 
             problem = attach_area_problem(db, candidate.attach_area_id)
+            if problem is None and candidate.attach_area_id is not None and (
+                _area_key(db, candidate.attach_area_id) != draft["attach_area_key"]
+            ):
+                # Deleted while the editor was open, its number a newer area's.
+                problem = "That file area is gone or hidden."
             if problem is not None:
                 raise FtnNetworkError(problem)
             # --- end netmail extras ---

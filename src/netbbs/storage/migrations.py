@@ -5694,4 +5694,24 @@ MIGRATIONS = [
         END;
         """,
     ),
+    Migration(
+        description=(
+            "Issue #1626: clears numbers whose item is already gone. `ftn_networks.attach_area_id`, "
+            "`ftn_attach_waits.mail_id` (0 is no letter) and `moderator_grants.object_id` have no "
+            "foreign key, and SQLite gives a deleted newest row's number to the next row: left as "
+            "they are, the next file area, letter or board would inherit them. From now on "
+            "deleting an area or a letter clears its number, and a grant is stored only on "
+            "something that exists."
+        ),
+        sql="""
+        UPDATE ftn_networks SET attach_area_id = NULL
+            WHERE attach_area_id IS NOT NULL AND attach_area_id NOT IN (SELECT id FROM file_areas);
+        UPDATE ftn_attach_waits SET mail_id = 0
+            WHERE mail_id != 0 AND mail_id NOT IN (SELECT id FROM mail_messages);
+        DELETE FROM moderator_grants
+            WHERE (object_type = 'board' AND object_id NOT IN (SELECT id FROM boards))
+               OR (object_type = 'file_area' AND object_id NOT IN (SELECT id FROM file_areas))
+               OR (object_type = 'channel' AND object_id NOT IN (SELECT id FROM channels));
+        """,
+    ),
 ]

@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from netbbs.auth.users import User
 from netbbs.boards.content_id import compute_content_id
 from netbbs.moderation.log import record_action, record_action_without_commit
+from netbbs.row_identity import still_exists
 from netbbs.storage.database import Database
 from netbbs.age_requirement import UNCHANGED, check_age_requirement, row_age_requirement, store_age_requirement
 from netbbs.timeutil import utc_now_iso
@@ -364,7 +365,7 @@ def update_file_area(
         check_age_requirement(age_requirement, FileAreaError)
     _check_max_file_age(max_file_age_days)
     try:
-        db.connection.execute(
+        updated_rows = db.connection.execute(
             """
             UPDATE file_areas
             SET name = ?, description = ?, min_read_level = ?, min_write_level = ?,
@@ -374,14 +375,18 @@ def update_file_area(
                 -- a Link Community's membership list never moves it again.
                 community_placed_locally = CASE WHEN community_id IS ? THEN community_placed_locally ELSE 1 END,
                 community_id = ?
-            WHERE id = ?
+            -- By `area_id` too: a number may since belong to a newer area.
+            WHERE id = ? AND area_id = ?
             """,
             (
                 name, description, min_read_level, min_write_level,
                 category_id, int(pinned), int(moderated), max_file_age_days,
-                min_age, name_requirement, community_id, community_id, area.id,
+                min_age, name_requirement, community_id, community_id, area.id, area.area_id,
             ),
-        )
+        ).rowcount
+        if not updated_rows:
+            db.connection.rollback()
+            raise FileAreaError(f"file area {area.name!r} no longer exists")
         if age_requirement is not UNCHANGED:
             store_age_requirement(db, "file_areas", area.id, age_requirement)
         db.connection.commit()
@@ -414,8 +419,8 @@ def move_file_area(db: Database, area: FileArea, offset: int, *, moved_by: User)
     `netbbs.boards.boards.move_board` moves a board."""
     siblings = file_area_siblings(db, area)
     ids = [a.id for a in siblings]
-    if area.id not in ids:
-        raise FileAreaError(f"no such file area: {area.name!r}")
+    if area.id not in ids or not still_exists(db, "file_area", area):
+        raise FileAreaError(f"file area {area.name!r} no longer exists")
     index = ids.index(area.id)
     target = index + offset
     if offset not in (-1, 1) or not 0 <= target < len(ids):
@@ -447,10 +452,13 @@ def delete_file_area(db: Database, area: FileArea, *, deleted_by: User) -> None:
     constraint. The audit entry is written in the same transaction, so a
     delete that fails leaves no record claiming it happened. Staging files
     of partial transfers are removed only after the commit, as
-    `netbbs.link.files.withdraw_remote_file` does.
+    `netbbs.link.files.withdraw_remote_file` does. An area already gone
+    raises `FileAreaError`, whether or not a newer one has its number.
     """
     db.connection.execute("BEGIN IMMEDIATE")
     try:
+        if not still_exists(db, "file_area", area):
+            raise FileAreaError(f"file area {area.name!r} no longer exists")
         record_action_without_commit(
             db, actor=deleted_by, action="delete_file_area", object_type="file_area", object_id=area.id,
             detail=f"deleted file area {area.name!r} (id {area.id})",
@@ -488,6 +496,9 @@ def delete_file_area_rows(db: Database, area_local_id: int) -> list[str]:
         db.connection.execute(
             f"DELETE FROM {scoped} WHERE object_type = 'file_area' AND object_id = ?", (area_local_id,)
         )
+    # No foreign key: left set, the next area created would take the number
+    # and with it an FTN network's netmail files (issue #1626).
+    db.connection.execute("UPDATE ftn_networks SET attach_area_id = NULL WHERE attach_area_id = ?", (area_local_id,))
     db.connection.execute("DELETE FROM file_areas WHERE id = ?", (area_local_id,))
     return [row["temp_path"] for row in transfers if row["temp_path"]]
 
