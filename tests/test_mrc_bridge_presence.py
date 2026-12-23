@@ -555,11 +555,12 @@ def test_only_those_still_owed_the_notice_get_it_after_a_dropped_link(db, lane, 
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("told_by", ["leaving", "the join banner", "the notice"])
+@pytest.mark.parametrize("told_by", ["leaving", "the join banner", "the notice", "the notice, not a second session's banner"])
 def test_the_notice_of_a_new_mapping_comes_once_and_names_the_room(db, lane, lobby, alice, sysop, told_by):
     """alice and bob are inside two channels when both are mapped. While bob
     is read, alice leaves for good, or leaves and comes back (the join banner
-    tells her then), or stays while her channel gets another room."""
+    tells her then), or stays while her channel gets another room, or stays
+    while a second session of hers enters."""
     async def scenario():
         fake = FakeMrcHub()
         await fake.start()
@@ -585,6 +586,10 @@ def test_the_notice_of_a_new_mapping_comes_once_and_names_the_room(db, lane, lob
             if told_by == "the notice":
                 set_mrc_room(db, other, "elsewhere")
                 bridge._apply_mappings(bridge._load_mappings(db))
+            elif told_by.startswith("the notice"):
+                hub.join(other.name, ParticipantId("alice", 2))
+                tasks.append(asyncio.create_task(bridge.local_join(other, "alice")))
+                await asyncio.sleep(0)
             else:
                 hub.leave(other.name, ParticipantId("alice", 1))
                 await bridge.local_leave(other, "alice")
@@ -600,8 +605,9 @@ def test_the_notice_of_a_new_mapping_comes_once_and_names_the_room(db, lane, lob
             told = []
             while not queue.empty():
                 told.append(strip_ansi(str(queue.get_nowait())))
-            assert len(told) == (told_by == "the notice"), told
-            assert all("now bridged to MRC room #elsewhere" in text for text in told), told
+            assert len(told) == told_by.startswith("the notice"), told
+            room = "elsewhere" if told_by == "the notice" else "other"
+            assert all(f"now bridged to MRC room #{room}" in text for text in told), told
             assert bridge._notice_owed == set()
         finally:
             go_on.set()

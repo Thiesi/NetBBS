@@ -1369,7 +1369,10 @@ class MrcBridge:
         """A caller entered `channel`. Announces them to the hub if the
         channel is bridged and they aren't already announced (a second
         session of the same account is still one MRC user)."""
-        self._notice_owed.discard((channel.id, username))  # the join banner said it
+        if len(self._hub.participants_for_username(channel.name, username)) < 2:
+            # The join banner said it. Another session of theirs, inside
+            # since before the mapping, hasn't seen that banner.
+            self._notice_owed.discard((channel.id, username))
         mapping = self._by_channel.get(channel.id)
         if mapping is None or not mapping.active:
             return
