@@ -215,6 +215,22 @@ Channel visibility and join policy are separate:
 
 `hidden + open` is permitted but is obscurity, not access control.
 
+A members-only channel admits those on its member list, those holding an open
+invitation (entering accepts it and puts them on the list), and whoever may
+manage its members: a SysOp, or a moderator holding that right (issue #1629,
+`chat.membership.may_enter_without_invitation`). Being let in by that right
+puts nobody on the list. Its other gates apply to a moderator as to anyone,
+and their entry is announced like every other, so the people inside know a
+SysOp is there. Rejected: keeping SysOps out until they add themselves, which
+left a new members-only channel with nobody who could enter it or add anyone,
+and letting them in unseen.
+
+The list and the open invitations are on the channel's console screen
+(`M[e]mbers`), where a SysOp adds people, takes them off the list and
+withdraws invitations; someone taken off it is put out at once, as with
+`/revokeaccess`. The list opens by itself, saying why, when a channel becomes
+members-only with nobody on it.
+
 Local invitations may be immediate for online users and retained with expiry
 for offline users. Membership persists until revoked unless a channel defines
 otherwise. Linked-channel membership eventually becomes signed governance;

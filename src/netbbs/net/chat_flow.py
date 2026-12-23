@@ -133,6 +133,7 @@ from netbbs.chat import (
     has_pending_invitation,
     is_banned,
     is_member,
+    may_enter_without_invitation,
     is_muted,
     kick_user,
     list_channels,
@@ -930,7 +931,7 @@ def _may_enter_quietly(db: Database, channel: Channel, user: User) -> bool:
         return False
     if not meets_name_requirement(db, user, get_effective_name_requirement(db, channel)):
         return False
-    return not channel.members_only or is_member(db, channel, user) or has_pending_invitation(db, channel, user)
+    return may_enter_without_invitation(db, channel, user) or has_pending_invitation(db, channel, user)
 
 
 def _open_room_gate_denial(db: Database, user: User, open_settings: OpenRoomSettings | None) -> str | None:
@@ -1233,7 +1234,8 @@ def _authorize_channel_entry(db: Database, channel: Channel, user: User) -> tupl
     Returns `(True, None)` if entry is allowed (open channel, existing
     member, or a valid pending invitation -- atomically accepted here,
     creating real persistent membership via `accept_invitation`, exactly
-    as `/join` already did), or `(False, message)` otherwise. `message`
+    as `/join` already did, or a SysOp or manager of the channel's members,
+    who enters without being on its list -- issue #1629), or `(False, message)` otherwise. `message`
     distinguishes "never had any claim on this channel" from "had a
     pending invitation, but it stopped being valid" (expired, revoked,
     or lost a race to a concurrent revoke -- see `accept_invitation`'s
@@ -1271,7 +1273,7 @@ def _authorize_channel_entry(db: Database, channel: Channel, user: User) -> tupl
         accepted = accept_invitation(db, channel, user)
     except MembershipError:
         accepted = False
-    if accepted:
+    if accepted or may_enter_without_invitation(db, channel, user):
         return True, None
     if had_invitation:
         return False, "That invitation is no longer valid."
@@ -3556,6 +3558,14 @@ async def _kick_live_sessions(hub: ChatHub, channel: Channel, target: User, *, r
         await hub.send_to(channel.name, participant_id, _KickNotice(reason=reason), priority=True)
 
 
+async def put_out_former_member(lane: DatabaseLane, hub: ChatHub, channel: Channel, target: User) -> None:
+    """Force out `target`'s sessions in `channel` once they are off its
+    member list and may no longer be there (`/revokeaccess`, and the
+    channel's member list in the SysOp console)."""
+    if not await lane.run(may_enter_without_invitation, channel, target):
+        await _kick_live_sessions(hub, channel, target, reason="removed")
+
+
 async def _door_named(ctx: ChatCommandContext, name: str):
     """`(door, label)` when a moderation command names a door, else `None`.
 
@@ -5258,7 +5268,9 @@ async def _handle_revokeaccess(ctx: ChatCommandContext, args: str) -> None:
     `members_only`) channel's own membership grant is a lesser, purely
     persistent-access concept -- revoking it there doesn't eject anyone
     still present, matching `/kick`'s existing role as the separate,
-    general-purpose "remove someone right now" action for that case."""
+    general-purpose "remove someone right now" action for that case. Nor
+    is a SysOp or manager put out, who may be there without being on the
+    list (issue #1629)."""
     target_name = args.strip()
     if not target_name:
         await _show_usage(ctx.session, "revokeaccess")
@@ -5276,8 +5288,7 @@ async def _handle_revokeaccess(ctx: ChatCommandContext, args: str) -> None:
         )
         return
 
-    if ctx.channel.members_only:
-        await _kick_live_sessions(ctx.hub, ctx.channel, target, reason="removed")
+    await put_out_former_member(ctx.lane, ctx.hub, ctx.channel, target)
 
     await ctx.session.write_line(
         colored(f"Revoked {sanitize_text(target.username)}'s access to this channel.", fg_color=MUTED_COLOR)

@@ -59,6 +59,17 @@ class ChannelInvitation:
 # -- direct membership -------------------------------------------------
 
 
+def may_enter_without_invitation(db: Database, channel: Channel, user: User) -> bool:
+    """`channel`'s membership gate for `user` as it stands (design doc §5.4):
+    the channel is open, or `user` is on its member list, or they may manage
+    that list (issue #1629). A SysOp or a manager is let in by that right
+    and is not put on the list by entering. A pending invitation is not
+    counted: accepting one is entry's own step (`accept_invitation`)."""
+    return not channel.members_only or is_member(db, channel, user) or has_permission(
+        db, user, object_type="channel", object_id=channel.id, permission=ChannelPermission.MANAGE_MEMBERS
+    )
+
+
 def is_member(db: Database, channel: Channel, user: User) -> bool:
     row = db.connection.execute(
         "SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?",
@@ -91,6 +102,51 @@ def list_members(db: Database, channel: Channel) -> list[User]:
         (user for user in list_users(db) if user.id in member_ids),
         key=lambda user: user.username.lower(),
     )
+
+
+@dataclass(frozen=True)
+class MembershipEntry:
+    """One row of a channel's member list as its SysOp sees it (issue
+    #1629): a member, or an invitation still open (`invited`)."""
+
+    user_id: int
+    username: str
+    by_username: str
+    since: str
+    invited: bool = False
+    expires_at: str | None = None
+
+
+def membership_entries(db: Database, channel: Channel) -> list[MembershipEntry]:
+    """`channel`'s members by name, then those invited who have not come in
+    yet. An invitation to someone who is a member anyway is left out."""
+    members = db.connection.execute(
+        """
+        SELECT u.id, u.username, g.username AS by_username, m.created_at
+        FROM channel_members m JOIN users u ON u.id = m.user_id
+        JOIN users g ON g.id = m.granted_by_user_id
+        WHERE m.channel_id = ? ORDER BY u.username COLLATE NOCASE
+        """,
+        (channel.id,),
+    ).fetchall()
+    invited = db.connection.execute(
+        """
+        SELECT u.id, u.username, g.username AS by_username, i.created_at, i.expires_at
+        FROM channel_invitations i JOIN users u ON u.id = i.invited_user_id
+        JOIN users g ON g.id = i.invited_by_user_id
+        WHERE i.channel_id = ? AND i.status = 'pending' AND (i.expires_at IS NULL OR i.expires_at > ?)
+              AND NOT EXISTS (
+                  SELECT 1 FROM channel_members m WHERE m.channel_id = i.channel_id AND m.user_id = i.invited_user_id)
+        ORDER BY u.username COLLATE NOCASE
+        """,
+        (channel.id, utc_now_iso()),
+    ).fetchall()
+    return [
+        MembershipEntry(row["id"], row["username"], row["by_username"], row["created_at"]) for row in members
+    ] + [
+        MembershipEntry(row["id"], row["username"], row["by_username"], row["created_at"], True, row["expires_at"])
+        for row in invited
+    ]
 
 
 def add_member(db: Database, channel: Channel, target: User, *, granted_by: User) -> None:

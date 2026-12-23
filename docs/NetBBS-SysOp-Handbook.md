@@ -1422,6 +1422,37 @@ ordinary copy of its own:
 > Inspect effective gates on child resources before changing a Community's
 > shared default.
 
+#### Make a members-only chat channel
+
+1. Open **Content ▸ Chat channels**, press <kbd>C</kbd> **Create** or choose
+   the channel, set **Members-only** to yes and save.
+2. If nobody is on the channel's member list, the list opens and says so. You
+   can open it at any time with <kbd>E</kbd> **Members** on the channel's
+   screen.
+3. Press <kbd>A</kbd> **Add a member** and choose the account. Repeat for
+   everyone the channel is for.
+
+The list shows each member, who added them and when, and below them the
+people who were invited and have not come in yet. Choose a row to take that
+person off the list or to withdraw the invitation. Someone who is in the
+channel at that moment is put out at once.
+
+These chat commands do the same from inside the channel, for you and for
+moderators who may manage its members:
+
+| Type | What it does |
+| --- | --- |
+| `/members` | Shows the member list |
+| `/grantaccess name` | Puts someone on the list |
+| `/revokeaccess name` | Takes someone off it and puts them out of the channel |
+| `/invite name` | Invites someone; they are put on the list when they enter |
+| `/uninvite name` | Withdraws an invitation |
+
+> [!NOTE]
+> You, and moderators who may manage its members, can enter a members-only
+> channel without being on its list. Everyone inside sees you come in, as
+> they would anyone else.
+
 #### Schedule announcements in chat
 
 The node can say a short notice in a channel on a schedule, with no bot:

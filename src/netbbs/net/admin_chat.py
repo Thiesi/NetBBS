@@ -30,6 +30,15 @@ from netbbs.chat.channels import (
     update_channel,
 )
 from netbbs.chat.hub import ChatHub
+from netbbs.chat.membership import (
+    MembershipEntry,
+    MembershipError,
+    add_member,
+    is_member,
+    membership_entries,
+    remove_member,
+    revoke_invitation,
+)
 from netbbs.communities import get_community
 from netbbs.link.boards import LinkContext
 from netbbs.link.channels import (
@@ -333,8 +342,13 @@ def _channel_field_specs(
             key="members_only", label="Members-only",
             render=lambda d: "yes" if d.get("members_only") else "no",
             prompt=bool_field("members_only"), step=bool_step("members_only"),
-            brief="Only invited members may join",
-            help="When on, a caller can only join via an invite from an existing member -- browsing to it isn't enough.",
+            brief="Only those on its member list may join",
+            help=(
+                "When on, a caller needs to be on the channel's member list, or have an invite from "
+                "an existing member or a moderator. The Members screen adds and removes people. "
+                "SysOps, and moderators who may manage its members, can enter without being listed; "
+                "everyone inside sees them come in."
+            ),
             section="Membership",
         ),
         FieldSpec(
@@ -345,8 +359,8 @@ def _channel_field_specs(
             brief="Members can invite others too",
             help=(
                 "When on, any regular member can invite someone else, not just a moderator/"
-                "SysOp. Most relevant when Members-only is also on, since that's the only "
-                "way new members can join at all."
+                "SysOp. Most relevant when Members-only is also on: without it, only they and "
+                "the Members screen let anyone new in."
             ),
             section="Membership",
         ),
@@ -533,6 +547,13 @@ async def _channel_screen(
     see occupancy, says what a rename does to anyone inside instead."""
     with entered(session, sanitize_text(existing.name) if existing is not None else "Create chat channel"):
         current: dict = {"channel": existing, "mrc": None}
+
+        async def _open_empty_list(channel: Channel) -> None:
+            # Issue #1629: a members-only channel with nobody on its list
+            # admits no caller, so the list opens, saying so.
+            if channel.members_only and not await lane.run(membership_entries, channel):
+                await _channel_members_screen(session, lane, actor, channel, chat_hub=chat_hub)
+
         own_fingerprint = link_context.node_identity.fingerprint if link_context is not None else None
 
         async def save(draft: dict) -> Channel:
@@ -559,6 +580,7 @@ async def _channel_screen(
                     community_id=draft["community_id"], age_requirement=draft["age_requirement"], creator=actor,
                 )
                 _announce_line(session, f"Created chat channel {created.name!r}.")
+                await _open_empty_list(created)
                 return created
             updated = await lane.run(
                 update_channel,
@@ -580,6 +602,8 @@ async def _channel_screen(
                     # The bridge caches the mapped channel's name for hub
                     # delivery; a rename must reach it now (issue #275).
                     await mrc_bridge.refresh_channel_mappings()
+            if not channel.members_only:
+                await _open_empty_list(updated)
             return updated
 
         def _act(run: Callable[[Channel], Awaitable[bool | None]]):
@@ -607,6 +631,10 @@ async def _channel_screen(
 
         async def _restrictions(channel: Channel) -> bool:
             await _channel_restrictions_screen(session, lane, actor, channel)
+            return False
+
+        async def _members(channel: Channel) -> bool:
+            await _channel_members_screen(session, lane, actor, channel, chat_hub=chat_hub)
             return False
 
         async def _link(channel: Channel) -> bool:
@@ -687,6 +715,7 @@ async def _channel_screen(
             )
             actions = [
                 DetailAction("d", menu_key("D", "elete"), _act(_delete), brief="Permanently remove this channel"),
+                DetailAction("e", menu_key("E", "mbers", prefix="M"), _act(_members), brief="Who is on its list or invited"),
                 DetailAction("r", menu_key("R", "estrictions"), _act(_restrictions), brief="Active mutes and bans"),
                 DetailAction("h", menu_key("H", "istory"), _act(_history), brief="Its moderators and what they did"),
                 DetailAction("n", menu_key("N", "otices"), _act(_announcements),
@@ -1062,6 +1091,103 @@ async def _channel_restrictions_screen(session: Session, lane: DatabaseLane, act
         else:
             await lane.run(unban_user, channel, target, unbanned_by=actor)
         _announce_line(session, f"Lifted the {selected.kind} on {target_label!r}.")
+
+
+async def _channel_members_screen(
+    session: Session, lane: DatabaseLane, actor: User, channel: Channel, *, chat_hub: ChatHub | None,
+) -> None:
+    """`M[e]mbers` (issue #1629): the channel's member list and the
+    invitations still open, where a SysOp adds and removes people without
+    being in the channel. It opens by itself when a channel becomes
+    members-only with nobody on its list, which no caller could enter."""
+    from netbbs.net.admin_users import _pick_target_user
+    from netbbs.net.chat_flow import put_out_former_member
+
+    shown = {"format": None, "timezone": None}
+
+    def _load(db: Database) -> list[MembershipEntry]:
+        shown["format"], shown["timezone"] = resolve_display_preferences(db)
+        return membership_entries(db, channel)
+
+    async def refresh() -> list[MembershipEntry]:
+        return await lane.run(_load)
+
+    def _when(stamp: str) -> str:
+        return format_for_display(stamp, override_format=shown["format"], override_timezone=shown["timezone"])
+
+    def _about(entry: MembershipEntry) -> str:
+        if not entry.invited:
+            return f"member since {_when(entry.since)} (added by {entry.by_username})"
+        until = f"until {_when(entry.expires_at)}" if entry.expires_at else "with no end"
+        return f"invited by {entry.by_username}, {until}"
+
+    async def add() -> list[MembershipEntry]:
+        target = await _pick_target_user(session, lane, actor, title=f"Add a member to {sanitize_text(channel.name)}")
+        if target is not None:
+            if await lane.run(is_member, channel, target):
+                _announce_line(session, f"{target.username} is a member already.")
+            else:
+                await lane.run(add_member, channel, target, granted_by=actor)
+                _announce_line(session, f"{target.username} is now a member of {channel.name!r}.")
+        return await refresh()
+
+    last_stable_id: int | None = None
+    while True:
+        entries = await refresh()
+        preamble = ""
+        if channel.members_only and not entries:
+            preamble = (
+                "This channel is members-only and nobody is on its list, so no caller can enter it yet. "
+                "Add the people it is for, or invite them from inside with /invite."
+            )
+        elif not channel.members_only:
+            preamble = "This channel is open: anyone who passes its other gates may enter, on this list or not."
+        selected = await pick_item(
+            session, entries,
+            name_of=lambda e: e.username,
+            stable_id_of=lambda e: -e.user_id if e.invited else e.user_id,
+            description_of=_about,
+            title="Members", preamble=preamble,
+            help_about=(
+                "The people on this channel's member list, then those invited who have not come in yet. "
+                "Picking one asks, then takes them off the list or withdraws the invitation. SysOps, and "
+                "moderators who may manage its members, can enter without being listed."
+            ),
+            empty_message="Nobody is on the member list.",
+            refresh=refresh, live_keys={"a": add},
+            live_nav=(MenuEntry(label=menu_key("A", "dd a member"), brief="Put someone on the list"),),
+            description_level=await lane.run(menu_description_level, actor),
+            redraw_in_place=await lane.run(redraw_in_place_enabled, actor),
+            unicode_style=await lane.run(unicode_style_enabled, actor),
+            collapsed=await lane.run(breadcrumb_collapsed_enabled, actor),
+            accent_color=await lane.run(effective_accent_color_256),
+            header_color=await lane.run(effective_header_color_256),
+            start_stable_id=last_stable_id,
+        )
+        if selected is None:
+            return
+        last_stable_id = -selected.user_id if selected.invited else selected.user_id
+        name = sanitize_text(selected.username)
+        question = f"Withdraw {name}'s invitation?" if selected.invited else f"Take {name} off the member list?"
+        if not await prompt_yes_no(session, question, default=False):
+            _announce_line(session, "Cancelled.")
+            continue
+        target = await lane.run(get_user_by_id, selected.user_id)
+        if target is None:
+            _announce_line(session, colored("That account no longer exists.", fg_color=MUTED_COLOR))
+            continue
+        if selected.invited:
+            try:
+                await lane.run(revoke_invitation, channel, target, revoked_by=actor)
+            except MembershipError:  # accepted or expired meanwhile
+                _announce_line(session, colored("That invitation is no longer open.", fg_color=MUTED_COLOR))
+            else:
+                _announce_line(session, f"Withdrew {name}'s invitation.")
+            continue
+        await lane.run(remove_member, channel, target, removed_by=actor)
+        _announce_line(session, f"{name} is no longer a member of {channel.name!r}.")
+        if chat_hub is not None:
+            await put_out_former_member(lane, chat_hub, channel, target)
 
 
 def _link_channel_field_specs() -> list[FieldSpec]:
