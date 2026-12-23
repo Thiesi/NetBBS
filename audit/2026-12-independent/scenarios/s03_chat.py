@@ -1,0 +1,22 @@
+"""Chat between three callers: delivery, history, hidden channel, private messages, block, typing while lines arrive."""
+from _setup import *
+p, q, r = (ensure(PORT, x) for x in ("chatpia", "chatquin", "chatrex"))
+for x in (p, q, r):
+    menu(x); x.send("c", quiet=.7)
+check("hidden members-only channel not listed", not p.has("crew"))
+for x in (p, q): pick(x, "lobby", quiet=1)
+p.pump(1); check("join is announced", p.has("chatquin"), "")
+q.send("half a sen", quiet=.3); p.line("line one from pia", quiet=.5); q.pump(1)
+check("arriving line keeps the half-typed input", q.has("line one from pia") and q.has("half a sen"))
+q.line("tence", quiet=.6); p.pump(.8); check("message delivered whole", p.has("half a sentence"))
+p.line("/msg chatquin psst secret", quiet=.5); q.pump(.6); check("private message delivered", q.has("psst secret"))
+pick(r, "lobby", quiet=1.2); check("late joiner sees history", r.has("half a sentence")); check("late joiner does not see the private message", "psst secret" not in r.text)
+r.line("/join crew", quiet=.8); check("hidden channel cannot be joined by name", not r.has(r"(?i)joined.*crew|#crew .*here"), tail(r, 4).replace("\n", "|"))
+r.line("/list", quiet=.8); check("/list hides the hidden channel", not re.search("crew", r.text.split("/list")[-1]))
+p.line("\x1b[2J\x07evil \x1b]0;title\x07", quiet=.6); q.pump(.6)
+check("control sequences neutralised", "\x1b]0;title" not in q.text and "\x1b[2Jevil" not in q.text)
+wide = "漢字" * 50; p.line(wide, quiet=.8); q.pump(.8); check("long wide line fully delivered", q.show().replace("\n", "").replace(" ", "").count("漢") >= 50, str(q.show().replace("\n", "").replace(" ", "").count("漢")))
+p.line("unbroken" * 30, quiet=.8); q.pump(.8); check("long unbroken line delivered", re.sub(r"\s", "", q.show()).count("unbroken") >= 30)
+q.hangup(); p.pump(2); p.line("/who", quiet=.8); check("dropped caller leaves the channel", "chatquin" not in tail(p, 5), tail(p, 5).replace("\n", "|"))
+p.line("/quit", quiet=.8); check("/quit returns to the board", p.has("(?i)menu|channels"))
+rs = rows(PORT, "select body from channel_messages where body like '%psst%'"); check("private message is not stored in channel history", not rs)
