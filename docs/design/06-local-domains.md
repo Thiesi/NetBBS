@@ -3508,7 +3508,9 @@ sent never goes back to it), nor one whose route names it.
 - **A hub that refuses the size** (HTTP 413, FTP 552) is offered half as much
   in the same call, and no more than it took from then on until this node
   restarts. A single message it still refuses is held as a packet with the
-  reason, and the queue goes on.
+  reason, and the queue goes on. FTP 552 also means a full disk, so for a
+  packet of 64 KiB or less it is a failed call like any other: nothing is held
+  and everything is offered again later.
 - **A caller's text stays text** (#1632). Synchronet takes every line starting
   `@` at the top of a message for a kludge, and `To:`, `From:` or `Subject:`
   for a header, skipping blank lines before them. Such a first line goes out
@@ -3516,12 +3518,12 @@ sent never goes back to it), nor one whose route names it.
   Coming in, a message with a `HEADERS.DAT` section keeps such a line as text
   unless it repeats what its headers say.
 - **CP437, or UTF-8 when it doesn't fit** (#1634). A message whose text,
-  subject and names CP437 can carry goes out as CP437. Any other goes out as
-  UTF-8, its lines ended by LF and `Utf8: true` in `HEADERS.DAT`, which is how
+  subject and names CP437 can carry goes out as CP437, unless a message ID in
+  its `HEADERS.DAT` is not plain ASCII. Any other goes out as UTF-8, its lines ended by LF and `Utf8: true` in `HEADERS.DAT`, which is how
   Synchronet writes and reads one. With the network's **UTF-8** set to
   *never*, characters CP437 lacks become `?`. In a CP437 message a name or
   subject beyond ASCII is left out of `HEADERS.DAT` and carried by the header
-  and its QWKE line: Synchronet would otherwise read the text as UTF-8 too.
+  and its QWKE line, and such a message ID is left out: Synchronet would otherwise read the text as UTF-8 too.
 - **To a node**, in its packet `<OURID>.QWK`: the conferences it carries
   (QWKE flags `aOE`), up to its packet size (2,000 messages by default,
   50-10,000) and 16 MiB of text, each message numbered by its local row id.

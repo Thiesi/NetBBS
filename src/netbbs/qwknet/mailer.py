@@ -173,6 +173,7 @@ class QwknetMailer:
     async def _poll(self, network: QwknetNetwork) -> str:
         # A smaller packet goes in the same call: the hub took nothing (issue #1633).
         held = 0
+        known_budget = self._upload_budget.get(network.id, MAX_REP_TEXT_BYTES)
         for tries_left in reversed(range(MAX_UPLOAD_TRIES)):
             budget = self._upload_budget.get(network.id, MAX_REP_TEXT_BYTES)
             outgoing = await self._lane.run(lambda db: build_uplink_rep(db, network, budget=budget))
@@ -193,6 +194,8 @@ class QwknetMailer:
                     line = self._failed(network, exc)
             except TransportError as exc:
                 line = self._failed(network, exc)
+                if not held:  # it took no size, so its refusals taught nothing: its disk may be full
+                    self._upload_budget[network.id] = known_budget
                 break
         if held:
             line = f"{held} too large for the hub, held; {line}"

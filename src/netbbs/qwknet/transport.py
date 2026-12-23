@@ -42,7 +42,14 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable
 
 from netbbs.qwk.packet import MAX_PACKET_ARCHIVE_BYTES
-from netbbs.qwknet.networks import DEFAULT_PORTS, TRANSPORT_FTP, TRANSPORT_FTPS, TRANSPORT_HTTP, QwknetNetwork
+from netbbs.qwknet.networks import (
+    DEFAULT_PORTS,
+    MIN_REP_KIB,
+    TRANSPORT_FTP,
+    TRANSPORT_FTPS,
+    TRANSPORT_HTTP,
+    QwknetNetwork,
+)
 
 FTP_TIMEOUT = 60.0  # seconds, per network operation
 HTTP_TIMEOUT = 15 * 60.0  # a whole request, a large packet on a slow line included
@@ -205,7 +212,10 @@ class _FtpCall:
         try:
             self.ftp.storbinary(f"STOR {self.network.hub_id.lower()}.rep", io.BytesIO(rep))
         except ftplib.error_perm as exc:
-            refused = PacketTooLarge if str(exc).startswith("552") else TransportError
+            # 552 is also what a hub says whose disk or quota is full. No size
+            # limit is this small (a NetBBS hub's can't be set lower).
+            for_size = str(exc).startswith("552") and len(rep) > MIN_REP_KIB * 1024
+            refused = PacketTooLarge if for_size else TransportError
             raise refused(f"the hub refused the reply packet: {_reply(exc)}") from exc
 
     def download(self) -> bytes | None:

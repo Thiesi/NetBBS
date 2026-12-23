@@ -5,6 +5,7 @@ takes (#1633), and text CP437 lacks goes out as UTF-8 (#1634)."""
 from __future__ import annotations
 
 import asyncio
+import ftplib
 import io
 import random
 import zipfile
@@ -27,6 +28,7 @@ from netbbs.qwknet.exchange import (
 )
 from netbbs.qwknet.mailer import QwknetMailer
 from netbbs.qwknet.networks import (
+    MIN_REP_KIB,
     QwknetNetwork,
     QwknetNode,
     get_network,
@@ -34,7 +36,7 @@ from netbbs.qwknet.networks import (
     save_network,
     save_node,
 )
-from netbbs.qwknet.transport import CallOutcome, PacketTooLarge
+from netbbs.qwknet.transport import CallOutcome, PacketTooLarge, _FtpCall
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
 
@@ -217,6 +219,67 @@ def test_one_message_the_hub_never_takes_is_held_and_the_rest_go_on(node, hub):
     assert len(node.posts()) == 3  # the post stays on its board
 
 
+def refusing_ftp(network, room: list[int]):
+    """An FTP call to a hub answering 552 to more than `room[0]` bytes, as one
+    with a size limit and one with a full disk both do."""
+    class Ftp:
+        def storbinary(self, _command, data):
+            if len(data.read()) > room[0]:
+                raise ftplib.error_perm("552 Exceeded storage allocation")
+
+    session = _FtpCall(network)
+    session.ftp = Ftp()
+    return session
+
+
+def ftp_poll(node, room):
+    taken: list[bytes] = []
+
+    async def call(network, rep, toss, *, on_uploaded=None):
+        outcome = CallOutcome()
+        if rep:
+            refusing_ftp(network, room).upload(rep)
+            taken.append(rep)
+            await on_uploaded()
+            outcome.uploaded = True
+        return outcome
+
+    lane = DatabaseLane(node.db.path)
+    mailer = QwknetMailer(lane, call=call)
+    return lambda: asyncio.run(mailer.poll(get_network(node.db, node.network.id))), taken, lane
+
+
+def test_a_hub_with_a_full_disk_gets_everything_once_it_has_room(node, hub):
+    """It gives the same FTP answer as one with a size limit, so posts were
+    put aside one by one and never sent."""
+    subjects = [f"Post {index}" for index in range(8)]
+    for index, subject in enumerate(subjects):
+        node.write(noise(index, 30_000), subject)
+    room = [0]
+    poll, taken, lane = ftp_poll(node, room)
+    try:
+        assert poll().startswith("failed: the hub refused the reply packet: 552")
+        assert list_held(node.db, node.network.id) == []
+        room[0] = 10_000_000
+        assert poll() == "sent 8; nothing waiting"  # and the refusals left no smaller limit behind
+    finally:
+        lane.close()
+    assert delivered(hub, taken) == subjects
+
+
+def test_an_ftp_hub_with_a_size_limit_gets_smaller_packets(node, hub):
+    subjects = [f"Post {index}" for index in range(8)]
+    for index, subject in enumerate(subjects):
+        node.write(noise(index, 30_000), subject)
+    poll, taken, lane = ftp_poll(node, [MIN_REP_KIB * 1024])
+    try:
+        while poll() != "sent nothing; nothing waiting":
+            pass
+    finally:
+        lane.close()
+    assert len(taken) > 1 and delivered(hub, taken) == subjects
+
+
 # --- UTF-8 (#1634) ----------------------------------------------------------------------------
 
 
@@ -259,6 +322,28 @@ def test_a_name_outside_ascii_does_not_mark_cp437_text_as_utf8(node, hub):
     upload(node, hub)
     ((author, got_subject, body),) = hub.posts()
     assert (author, got_subject, text_of(body)) == ("Carrier (RELINK)", subject, "Grüße")
+
+
+@pytest.mark.parametrize("send_utf8", [True, False])
+@pytest.mark.parametrize("which", ["own", "answered"])
+def test_a_message_id_outside_ascii_does_not_garble_cp437_text(node, hub, which, send_utf8):
+    save_network(node.db, replace(node.network, send_utf8=send_utf8))
+    parent = create_labelled_post(node.db, node.board, "Carol (ELSE)", "Hi", "Hallo")
+    post = create_post(node.db, node.board, node.sysop, "Re", "Grüße", parent_post_id=parent.post_id)
+    odd = parent if which == "answered" else post
+    node.db.connection.execute(
+        "INSERT INTO qwknet_posts (post_id, network_id, msgid, route) VALUES (?, ?, '<größe@ELSE>', '')",
+        (odd.post_id, node.network.id),
+    )
+    node.db.connection.commit()
+    queue_post_if_qwknet(node.db, post, node.board)
+    files = members(build_uplink_rep(node.db, get_network(node.db, node.network.id)).data)
+    if send_utf8:
+        assert b"Utf8: true" in files["HEADERS.DAT"] and "<größe@ELSE>".encode() in files["HEADERS.DAT"]
+        assert "Grüße".encode() in files["HOMEHUB.MSG"]
+    else:
+        assert files["HEADERS.DAT"].isascii()
+        assert "Grüße".encode("cp437") in files["HOMEHUB.MSG"]
 
 
 def test_the_switch_keeps_a_network_to_cp437(node, hub):

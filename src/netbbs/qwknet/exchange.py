@@ -671,28 +671,28 @@ def _outgoing(db: Database, network: QwknetNetwork, row: sqlite3.Row, boards: di
         body = body.rstrip("\n") + f"\n---\n {TAGLINE_MARK} {PRODUCT} {TAGLINE_MARK} {sanitize_text(tagline)}"
     sender = sanitize_text(post.author_label) if local else name_of_label(sanitize_text(post.author_label))
     subject = sanitize_text(post.subject)
+    msgid = info["msgid"] if info is not None else make_msgid(post, network.our_id)
     return _Out(
         seq=row["seq"], number=row["number"], post=post, to=to, sender=sender, subject=subject, body=body,
-        utf8=network.send_utf8 and not all(map(fits_cp437, (to, sender, subject, body))),
-        msgid=info["msgid"] if info is not None else make_msgid(post, network.our_id), reply_msgid=reply_msgid,
+        utf8=network.send_utf8 and not (
+            all(map(fits_cp437, (to, sender, subject, body))) and (msgid + reply_msgid).isascii()),
+        msgid=msgid, reply_msgid=reply_msgid,
         route=route, local=local, parent_row_id=parent_row_id, parent_hub_number=parent_hub_number,
     )
 
 
 def _headers(out: _Out) -> dict[str, str]:
-    names = {"Sender": out.sender, "To": out.to, "Subject": out.subject}
-    if out.utf8:
-        fields = {"Utf8": "true", "Message-ID": out.msgid, **names}
-    else:
-        # HEADERS.DAT is UTF-8. Synchronet takes a message whose names are not
-        # plain ASCII there for UTF-8 as a whole and garbles its CP437 text, so
-        # such a name stays in the message header (and its QWKE line) alone.
-        fields = {"Message-ID": out.msgid, **{key: value for key, value in names.items() if value.isascii()}}
+    fields = {"Message-ID": out.msgid, "Sender": out.sender, "To": out.to, "Subject": out.subject}
     if out.reply_msgid:
         fields["In-Reply-To"] = out.reply_msgid
     if out.route:
         fields["SenderNetAddr"] = out.route
-    return fields
+    if out.utf8:
+        return {"Utf8": "true", **fields}
+    # HEADERS.DAT is UTF-8. Synchronet takes a message with anything but plain
+    # ASCII there for UTF-8 as a whole and garbles its CP437 text, so such a
+    # name stays in the message header (and its QWKE line) alone.
+    return {key: value for key, value in fields.items() if value.isascii()}
 
 
 def _local_time(db: Database, iso: str) -> datetime.datetime:
