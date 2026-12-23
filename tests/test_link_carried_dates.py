@@ -50,6 +50,7 @@ from netbbs.link.node_identity import bootstrap_node_identity
 from netbbs.link.protocol import LinkNode, LinkProtocolError
 from netbbs.net.board_flow import _show_board
 from netbbs.net.file_flow import _show_area
+from netbbs.search import search_files, search_posts
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
 from netbbs.timeutil import DISPLAY_TIMEZONE_CONFIG_KEY, UNKNOWN_DATE, content_date_for_display
@@ -294,6 +295,21 @@ def test_a_file_stored_with_an_offset_expires_on_time(db, sysop, side, offset_ho
     assert len(list_files_page(db, area, requesting_user=sysop, limit=5).entries) == listed
 
 
+@pytest.mark.parametrize(("side", "offset_hours"), SIDES)
+def test_search_counts_the_age_of_a_row_with_an_offset_as_its_page_does(db, sysop, side, offset_hours):
+    board = create_board(db, "general", creator=sysop, max_post_age_days=MAX_AGE_DAYS)
+    create_post(db, board, sysop, "zebra", "x")
+    area = create_file_area(db, "files", creator=sysop, max_file_age_days=MAX_AGE_DAYS)
+    upload_file(db, area, sysop, "zebra.zip", b"x")
+    for table in ("posts", "files"):
+        db.connection.execute(f"UPDATE {table} SET created_at = ?", (_just(side, offset_hours),))
+    db.connection.commit()
+    found = 1 if side == "inside" else 0
+
+    assert len(search_posts(db, sysop, "zebra")) == found
+    assert len(search_files(db, sysop, "zebra")) == found
+
+
 def test_a_row_whose_date_cannot_be_read_does_not_expire_and_every_count_agrees(db, sysop):
     board = create_board(db, "general", creator=sysop, max_post_age_days=MAX_AGE_DAYS)
     create_board(db, "Empty", creator=sysop)
@@ -311,6 +327,7 @@ def test_a_row_whose_date_cannot_be_read_does_not_expire_and_every_count_agrees(
     assert open_ref(db, sysop, ref_for_entry(entry, area)).state == AVAILABLE
     [listed] = list_files_page(db, area, requesting_user=sysop, limit=5).entries
     assert expired_file_purge_at(db, area, listed) is None
+    assert len(search_posts(db, sysop, "odd")) == len(search_files(db, sysop, "game")) == 1
 
 
 # -- what is shown -----------------------------------------------------------
