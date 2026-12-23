@@ -118,6 +118,7 @@ from netbbs.auth.signup_answers import (
     load_signup_answer,
     set_registration_question,
 )
+from netbbs.net.live_access import recheck_visits
 from netbbs.net.menu_description_preference import menu_description_level
 from netbbs.net.redraw_preference import (
     start_new_account_redrawing_in_place,
@@ -2043,6 +2044,7 @@ async def _revoke_verification(session: Session, lane: DatabaseLane, actor: User
     except AttestationError as exc:
         _announce(session, f"Not revoked: {exc}", error=True)
         return
+    await recheck_visits(lane)  # a verified channel, say, is closed to them now (issue #1625)
     if revoked:
         extra = " The nodes it was shared with are told at the next sync." if shared else ""
         _announce_line(session, f"Revoked the verified {label} of {target.username!r}.{extra}")

@@ -1090,6 +1090,20 @@ reconnecting. This also applies to a change made with
   included, and back to the main menu with a line naming their new level.
   Text they were composing is kept as a draft.
 
+The same goes for the settings of a message board, file area or chat channel
+while callers are inside, and for its Community's defaults:
+
+- Someone who may no longer be there is put out at once and told why. Raising
+  the read level or the minimum age does this. So do making a channel
+  members-only, revoking a grant or a verification, and closing or deleting
+  the place. Text they were composing is kept as a draft.
+- Someone who may only no longer post or upload stays and reads on.
+- Moderation you switch on holds the next post or upload, including one being
+  written or sent at that moment.
+
+These changes, made with `python -m netbbs.admin` while the node runs, take
+effect at the caller's next key or chat line instead.
+
 > [!TIP]
 > When access looks wrong, inspect both the account and the resource's
 > effective settings, including Community defaults. Access can also depend on

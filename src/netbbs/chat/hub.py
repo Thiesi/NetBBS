@@ -94,7 +94,12 @@ class ChannelClosed:
     MRC room a caller opened) -- see `ChatHub.close_channel`. Like
     `QueueOverflowNotice`, only a signal: `netbbs.net.chat_flow`'s
     `receive_loop` decides what the caller sees and where they go.
+
+    `reason` is given when the channel is still there but one participant
+    may no longer be in it (`ChatHub.put_out`, issue #1625).
     """
+
+    reason: str | None = None
 
 
 class ChatHub:
@@ -312,10 +317,21 @@ class ChatHub:
         """
         participants = list(self._channels.get(channel_name, {}).values())
         for queue in participants:
-            while not queue.empty():
-                queue.get_nowait()
-            queue.put_nowait(ChannelClosed())
+            self._close_for(queue, ChannelClosed())
         return len(participants)
+
+    def put_out(self, channel_name: str, participant_id: ParticipantId, reason: str) -> None:
+        """`close_channel` for one participant, who no longer meets the
+        channel's entry rules (issue #1625)."""
+        queue = self._channels.get(channel_name, {}).get(participant_id)
+        if queue is not None:
+            self._close_for(queue, ChannelClosed(reason))
+
+    @staticmethod
+    def _close_for(queue: asyncio.Queue, closed: ChannelClosed) -> None:
+        while not queue.empty():
+            queue.get_nowait()
+        queue.put_nowait(closed)
 
     def last_activity(self, channel_name: str) -> str | None:
         """Timestamp of the most recent broadcast to `channel_name` since

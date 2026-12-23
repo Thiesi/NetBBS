@@ -424,6 +424,8 @@ def cast_vote(db: Database, poll: Poll, board: Board, voter: User, choices) -> t
     are answer positions, one to `poll.max_choices` of them. Refused on a
     held poll, a closed one, or for a caller who may not post here.
     Returns the vote as stored."""
+    from netbbs.boards.boards import current_board  # it imports this module
+
     picked = sorted(set(choices))
     if not picked:
         raise PollError("pick an answer to vote")
@@ -434,6 +436,7 @@ def cast_vote(db: Database, poll: Poll, board: Board, voter: User, choices) -> t
     if any(not 0 <= choice < len(poll.options) for choice in picked):
         raise PollError("no such answer")
     _refuse_if_board_unavailable(db, board)
+    board = current_board(db, board) or board  # its gates as stored now (issue #1625)
     current = get_poll(db, poll.root_post_id)
     if current is None:
         raise PollError("this poll no longer exists")

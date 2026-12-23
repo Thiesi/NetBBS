@@ -750,6 +750,9 @@ nowhere to hold it, and a hidden one keeps its scrollback exactly as it was for
 Restore. A close the running node cannot push (the standalone admin CLI) is
 caught by the session itself the next time it sends, with the same result.
 
+A single caller who no longer meets the channel's entry rules is moved out the
+same way, told which one it is (§5.1, issue #1625).
+
 ### 6.4 Personal mail
 
 Local asynchronous mail is a persistent domain distinct from chat `/msg`.

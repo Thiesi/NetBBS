@@ -533,6 +533,7 @@ def _two_pending_edits(db, sysop, alice, node_identity):
     queue_approved_board_post_if_linked(db, root, board, node_identity=node_identity)
     first = edit_post(db, root, board, subject="Subject", body="first revision", edited_by=alice)
     db.connection.execute("UPDATE posts SET created_at = ? WHERE post_id = ?", ("2099-01-01T00:00:01Z", first.post_id))
+    db.connection.commit()
     second = edit_post(db, root, board, subject="Subject", body="second revision", edited_by=alice)
     db.connection.execute("UPDATE posts SET created_at = ? WHERE post_id = ?", ("2099-01-01T00:00:02Z", second.post_id))
     db.connection.commit()

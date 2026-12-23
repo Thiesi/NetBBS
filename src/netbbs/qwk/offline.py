@@ -73,6 +73,7 @@ from netbbs.mail import (
     sender_display_label,
     split_link_address,
 )
+from netbbs.permissions import InsufficientLevelError
 from netbbs.qwk.packet import Conference, PacketInfo, PacketMessage, build_packet
 from netbbs.qwk.rep import RepError, RepLimits, RepMessage, parse_rep
 from netbbs.rendering import sanitize_text
@@ -797,7 +798,7 @@ def _post_reply(db: Database, user: User, message: RepMessage, board: Board | No
         return refused(reason + ".", where)
     try:
         post = create_post(db, board, user, subject, message.body, parent_post_id=parent_post_id)
-    except (PostError, PollError) as exc:
+    except (PostError, PollError, InsufficientLevelError) as exc:
         return refused(f"{exc}.", where)
     record_post_opened(db, user, board, post)
     if node_identity is not None:

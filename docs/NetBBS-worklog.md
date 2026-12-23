@@ -1260,19 +1260,26 @@ are the anti-forgery boundary, so the frozen columns (`posts.author_*_name`,
 `files.uploader_*_name`, `channel_messages.author_verified_name`) are written
 only by this node's own write paths and never from a peer's payload; a new
 write path for one of those records must freeze too, and a new revision path
-must copy its root's values (`posts.frozen_author_of`). Live send and `/me`
-revalidate current participation requirements so a session cannot keep
-posting after policy or attestation changes.
+must copy its root's values (`posts.frozen_author_of`). Every line entered
+in a channel asks its entry rules again (`chat_flow._live_send_refusal`), so a
+session cannot keep posting after policy or attestation changes.
 
 `_chat_loop` holds one `Channel` snapshot (a frozen dataclass) for the whole
 session. Anything rendered from it that can change mid-session — topic,
-`min_age`/name-requirement gates, visibility — must re-fetch fresh via
-`get_channel_by_name` at render/check time rather than trust the snapshot,
-or the change silently never appears (or never takes effect) until the
-channel is re-joined. Hit twice already: `_meets_live_participation_
-requirements` (age/name gates) and `_render_chat_status_line` (topic).
-Anything new that reads channel-level mutable state from a long-lived chat
-session needs the same treatment.
+the entry rules, visibility — must re-fetch fresh via `_fresh_channel` (by
+`channel_id`) at render/check time rather than trust the snapshot, or the
+change silently never appears (or never takes effect) until the channel is
+re-joined. Anything new that reads channel-level mutable state from a
+long-lived chat session needs the same treatment.
+
+Boards and file areas have the same trap (issue #1625), and the domain
+functions take the snapshot as an argument. A function that writes, or loads a
+page, starts from `boards.current_board` / `files.areas.current_file_area` and
+uses nothing else of what it was handed; a write does so after `BEGIN
+IMMEDIATE`. `board_flow._board_screen` and `file_flow._area_screen` keep what
+they offer in one `_BoardRights` / `_AreaRights` value and replace it in
+`_look_again` after each key and before each draw: a new condition on an action
+goes into that value, not into a local computed on entry.
 
 ### MRC bridge (issue #275)
 
@@ -2798,9 +2805,20 @@ session. Consequences for every screen below the main menu:
 - Cleanup in `finally` must leave the terminal usable for the next screen.
   Chat already resets its scroll region and pinned-notice hook there. A
   disconnect never needed this, because nothing was drawn afterwards.
-- Only the main menu arms the unwind, for exactly the span in which it
+- Only the main menu arms the level unwind, for exactly the span in which it
   catches it; the handler itself must not await before the loop is back
   inside its `try`.
+- A visit to a board or file area is a second, inner stop
+  (`netbbs.net.live_access.visiting`, issue #1625): a caller who may no longer
+  be there is cancelled the same way and caught at the end of the visit. Each
+  stop absorbs only its own cancellation, counted with `Task.uncancel()`, so a
+  level unwind or a disconnect that arrives as well goes on past it. A session
+  is never cancelled twice for two visits, one inside the other: the pending
+  one is moved to the outer. A channel is a visit too, but leaves through its
+  `ChatHub` queue.
+- A console action that can shut callers out calls `recheck_visits` once it is
+  stored. Everything saved or done on an `admin_ui.edit_resource_draft` screen
+  already does; a new screen outside it has to.
 
 Ancillary background tasks use an explicit policy. A cosmetic task may
 gracefully degrade after logging its exception, but its failure must never

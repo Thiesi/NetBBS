@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Sequence
 
 from netbbs.auth.users import User
@@ -18,6 +18,7 @@ from netbbs.net.file_transfer import UPLOAD, install_and_record
 from netbbs.sysop_uploads import SysOpUploadError, SysOpUploadTarget
 from netbbs.net.location import crumbs
 from netbbs.net.picker import pick_item as _pick_item
+from netbbs.net.live_access import recheck_visits
 from netbbs.net.resource_editor import edit_resource_draft as _edit_resource_draft
 from netbbs.net.session import Session, write_prompt
 from netbbs.net.session_activity import records_activity
@@ -334,8 +335,22 @@ async def pick_item(session: Session, items, *, masthead="", **kwargs):
 
 async def edit_resource_draft(session: Session, lane: DatabaseLane, **kwargs):
     """`resource_editor.edit_resource_draft`, shown whatever a field's prompt or
-    the console's last action announced (see `_announce`)."""
-    return await _edit_resource_draft(session, lane, notices=lambda: _take_notices(session), **kwargs)
+    the console's last action announced (see `_announce`).
+
+    What is saved here, or done by one of the screen's actions, may shut
+    callers out of the place they are in (a level, a Community's default, a
+    delete), so they are asked about again after each (issue #1625): a screen
+    in detail mode refreshes after both, any other returns."""
+    detail = kwargs.get("detail")
+    if detail is not None:
+        async def _refresh():
+            await recheck_visits(lane)
+            return await detail.refresh()
+
+        kwargs["detail"] = replace(detail, refresh=_refresh)
+    result = await _edit_resource_draft(session, lane, notices=lambda: _take_notices(session), **kwargs)
+    await recheck_visits(lane)
+    return result
 
 
 async def show_detail(session: Session, *, message: str | None = None, **kwargs) -> tuple[str, int]:

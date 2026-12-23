@@ -15,7 +15,7 @@ end, the same way `tests/test_chat_action.py`/
 (issue #57) -- `_chat_loop` takes a `DatabaseLane` instead of a
 `Database`.
 `_chat_author_label`/`_message_author_label`/`_render_channel_message`/
-`_meets_live_participation_requirements` are leaf functions dispatched
+`_live_send_refusal` are leaf functions dispatched
 *through* the lane elsewhere, unchanged here -- still called directly
 with `db`, since these tests exercise them in isolation, not through
 `_chat_loop`.
@@ -200,6 +200,7 @@ def test_live_linked_channel_message_surfaces_an_undismissed_node_identity_colli
 
 def test_live_message_shows_verified_unit_to_sender_and_recipient(db, lane, hub, presence, gated_channel, alice, bob, sysop):
     attest_name(db, alice, "Alice Smith", verifier=sysop)
+    attest_name(db, bob, "Bob Jones", verifier=sysop)  # or he could not be there
     set_nick(db, alice, "ali")
 
     async def scenario():
@@ -244,6 +245,7 @@ def test_me_action_shows_verified_unit(db, lane, hub, presence, gated_channel, a
 
 def test_join_notice_shows_verified_unit_to_other_participant(db, lane, hub, presence, gated_channel, alice, bob, sysop):
     attest_name(db, alice, "Alice Smith", verifier=sysop)
+    attest_name(db, bob, "Bob Jones", verifier=sysop)  # or he could not be there
 
     async def scenario():
         watcher = FakeSession()
@@ -326,13 +328,13 @@ def test_verified_unit_does_not_swallow_trailing_color(db, gated_channel, alice,
 # -- fail-closed live re-check (GitHub issue #64 point 5) ---------------------
 
 
-def test_meets_live_participation_requirements_true_when_verified(db, gated_channel, alice, sysop):
+def test_a_verified_caller_may_stay_and_send(db, gated_channel, alice, sysop):
     attest_name(db, alice, "Alice Smith", verifier=sysop)
-    assert chat_flow._meets_live_participation_requirements(db, gated_channel, alice) is True
+    assert chat_flow._live_send_refusal(db, gated_channel, alice) is None
 
 
-def test_meets_live_participation_requirements_false_when_unverified(db, gated_channel, alice):
-    assert chat_flow._meets_live_participation_requirements(db, gated_channel, alice) is False
+def test_an_unverified_caller_may_not_stay_or_send(db, gated_channel, alice):
+    assert chat_flow._live_send_refusal(db, gated_channel, alice) is not None
 
 
 def _tighten_to_verified_and_displayed(db, channel, *, changed_by):

@@ -85,6 +85,13 @@ def _grant_manage_members(db, user, channel):
     )
 
 
+def _put_on_the_list(db, user, channel):
+    """Make `user` a member with no right over the channel. Without either,
+    a members-only channel puts them out (issue #1625)."""
+    sysop = create_user(db, "sysop", password="hunter2", user_level=255)
+    add_member(db, channel, user, granted_by=sysop)
+
+
 def _written(session: FakeSession) -> str:
     return "\n".join(session.written)
 
@@ -105,6 +112,7 @@ async def _run(lane, hub, presence, mailbox, channel, user, lines, *, session_re
 
 
 def test_invite_without_permission_is_refused(db, lane, hub, presence, mailbox, alice, bob, channel):
+    _put_on_the_list(db, alice, channel)
     session, _ = asyncio.run(_run(lane, hub, presence, mailbox, channel, alice, ["/invite bob", "/quit"]))
     assert "do not have permission" in _written(session)
     assert has_pending_invitation(db, channel, bob) is False
@@ -208,6 +216,7 @@ def test_uninvite_without_permission_is_refused(db, lane, hub, presence, mailbox
     asyncio.run(_run(lane, hub, presence, mailbox, channel, alice, ["/invite bob", "/quit"]))
 
     carol = create_user(db, "carol", password="hunter2", user_level=10)
+    _put_on_the_list(db, carol, channel)
     session, _ = asyncio.run(_run(lane, hub, presence, mailbox, channel, carol, ["/uninvite bob", "/quit"]))
     assert "do not have permission" in _written(session) or "no pending invitation" in _written(session)
     assert has_pending_invitation(db, channel, bob) is True
@@ -231,6 +240,7 @@ def test_uninvite_with_none_pending_shows_friendly_message(db, lane, hub, presen
 
 
 def test_grantaccess_without_permission_is_refused(db, lane, hub, presence, mailbox, alice, bob, channel):
+    _put_on_the_list(db, alice, channel)
     session, _ = asyncio.run(_run(lane, hub, presence, mailbox, channel, alice, ["/grantaccess bob", "/quit"]))
     assert "do not have permission" in _written(session)
     assert is_member(db, channel, bob) is False
@@ -248,6 +258,7 @@ def test_revokeaccess_without_permission_is_refused(db, lane, hub, presence, mai
     add_member(db, channel, bob, granted_by=alice)
 
     carol = create_user(db, "carol", password="hunter2", user_level=10)
+    _put_on_the_list(db, carol, channel)
     session, _ = asyncio.run(_run(lane, hub, presence, mailbox, channel, carol, ["/revokeaccess bob", "/quit"]))
     assert "do not have permission" in _written(session)
     assert is_member(db, channel, bob) is True
@@ -273,7 +284,8 @@ def test_grantaccess_and_revokeaccess_are_logged_in_the_moderation_log(db, lane,
 # -- /members --------------------------------------------------------------
 
 
-def test_members_with_none_granted_shows_friendly_message(lane, hub, presence, mailbox, alice, channel):
+def test_members_with_none_granted_shows_friendly_message(db, lane, hub, presence, mailbox, alice, channel):
+    _grant_manage_members(db, alice, channel)
     session, _ = asyncio.run(_run(lane, hub, presence, mailbox, channel, alice, ["/members", "/quit"]))
     assert "No members" in _written(session)
 
@@ -387,6 +399,7 @@ def test_open_channel_join_is_unaffected_by_members_only_logic(db, lane, hub, pr
     # A plain (non-members_only) channel needs no membership/invitation
     # at all -- regression guard against the new eligibility check
     # accidentally tightening ordinary /join behavior.
+    _put_on_the_list(db, bob, channel)
     other = create_channel(db, "offtopic", creator=alice)
     _, action = asyncio.run(_run(lane, hub, presence, mailbox, channel, bob, [f"/join {other.name}"]))
     assert isinstance(action, chat_flow._SwitchTo)

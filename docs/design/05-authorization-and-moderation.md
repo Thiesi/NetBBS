@@ -22,6 +22,29 @@ Resource-level scalar settings are nullable:
 A Community default is a default, not a mandatory floor or ceiling. A child
 resource may currently loosen or tighten it explicitly.
 
+**The settings stored now apply, also to a caller already inside**
+([issue #1625](decisions/1625-settings-reach-callers-inside.md)). A `Board`, `FileArea` or
+`Channel` held by a screen is a snapshot. Every write re-reads the resource by
+its permanent identifier in the transaction that stores it, and every page load
+re-reads it too, so a gate raised or moderation switched on in the meantime
+governs the next post or upload, one already being written or transferred
+included.
+
+- **Entry lost.** A caller who no longer meets the entry rules is put out at
+  once, whatever they are doing there, and returned to the list with the
+  reason. Unfinished text is kept as a draft. The entry rules are the read
+  level (or a read grant) and the age requirement for a board or file area;
+  the level, age, verified name and membership for a channel. Closing,
+  deleting or hiding the resource counts as well. This follows whatever took
+  the entry away: the resource's or its Community's settings, a revoked grant,
+  a revoked or changed verification.
+- **Only writing lost.** A caller who still may read stays as a reader. The
+  write is refused as an ordinary refusal and its text kept.
+- **Changes from outside the node.** The standalone admin CLI and the Link
+  cannot reach a session. Their changes take effect at the caller's next
+  action: the next key on a board or in a file area, the next line in a
+  channel.
+
 ### 5.2 Moderator authority
 
 Boards and file areas distinguish read and write access. Channels use a join/

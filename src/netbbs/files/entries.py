@@ -35,14 +35,14 @@ from netbbs.auth.users import SYSOP_LEVEL, StaffPermission, User
 from netbbs.boards.content_id import compute_content_id
 from netbbs.boards.posts import PENDING_ORDER_SQL
 from netbbs.config import get_expiry_grace_period_days
-from netbbs.files.areas import FileArea
+from netbbs.files.areas import FileArea, current_file_area
 from netbbs.files.diz import (
     MAX_DESCRIPTION_BYTES,
     MAX_DESCRIPTION_LINES,
     normalize_description,
 )
 from netbbs.files.storage import move_temp_file_into_storage, read_bytes, storage_path_for, store_bytes
-from netbbs.communities import require_read_gate, require_write_gate
+from netbbs.communities import require_read_gate, require_write_gate, resource_age_gate
 from netbbs.moderation import BoardPermission, has_permission, record_action
 from netbbs.permissions import require_level
 from netbbs.search import reindex_file
@@ -107,8 +107,7 @@ def upload_file(
     `approve_file`/`delete_file` for how a pending upload gets
     resolved, and `list_pending_files` for the moderation queue view.
     """
-    require_write_gate(db, uploader, area)
-    _refuse_hidden_area(db, area)
+    _require_may_upload(db, _stored_area(db, area), uploader)
     # Before the bytes are stored, not after (Codex review): a
     # description this node will refuse should never leave a blob in
     # content-addressed storage with no row referencing it, waiting for
@@ -119,6 +118,31 @@ def upload_file(
         db, area, uploader, filename,
         sha256=sha256, size_bytes=len(data), storage_path=path, description=description,
     )
+
+
+def _stored_area(db: Database, area: FileArea) -> FileArea:
+    """`area` as stored now (`areas.current_file_area`): a caller's screen, or
+    a transfer of a large file, holds one opened long before (issue #1625)."""
+    current = current_file_area(db, area)
+    if current is None:
+        raise FileEntryError(f"file area {area.name!r} is no longer available on this node")
+    return current
+
+
+def _require_may_upload(db: Database, area: FileArea, uploader: User) -> None:
+    """The gates on uploading to `area` (design doc §5.1): its write level, or
+    a write grant, raising `InsufficientLevelError`; then its age and
+    verified-name requirements and whether it is hidden, raising
+    `FileEntryError`."""
+    from netbbs.attestation import meets_name_requirement
+    from netbbs.communities import get_effective_name_requirement
+
+    require_write_gate(db, uploader, area)
+    if resource_age_gate(db, uploader, area) != "pass":
+        raise FileEntryError("this file area has an age requirement you do not meet")
+    if not meets_name_requirement(db, uploader, get_effective_name_requirement(db, area)):
+        raise FileEntryError("this file area needs a verified name")
+    _refuse_hidden_area(db, area)
 
 
 def _refuse_hidden_area(db: Database, area: FileArea) -> None:
@@ -167,8 +191,7 @@ def upload_file_from_temp(
     either way.
     """
     try:
-        require_write_gate(db, uploader, area)
-        _refuse_hidden_area(db, area)
+        _require_may_upload(db, _stored_area(db, area), uploader)
         # Validated before the move, for the same reason `upload_file`
         # validates before storing (Codex review) -- and here a refusal
         # after the move would strand the staging file's content in
@@ -210,7 +233,6 @@ def _finalize_upload(
     everything from here on is identical regardless of how the bytes
     got there."""
     description = validate_description(description)
-    status = "pending" if area.moderated else "approved"
     created_at = utc_now_iso()
     uploader_identifier = uploader.fingerprint or uploader.username
     file_id = compute_content_id(
@@ -224,7 +246,13 @@ def _finalize_upload(
         }
     )
 
+    db.connection.execute("BEGIN IMMEDIATE")
     try:
+        # Asked again with the write lock held (issue #1625): moderation
+        # switched on while the bytes came in holds this upload.
+        area = _stored_area(db, area)
+        _require_may_upload(db, area, uploader)
+        status = "pending" if area.moderated else "approved"
         db.connection.execute(
             """
             INSERT INTO files
@@ -251,9 +279,13 @@ def _finalize_upload(
         _freeze_uploader_without_commit(db, area, uploader, file_id)
         db.connection.commit()
     except sqlite3.IntegrityError as exc:
+        db.connection.rollback()
         raise FileEntryError(
             "could not record upload — identical content uploaded twice in the same instant?"
         ) from exc
+    except BaseException:
+        db.connection.rollback()
+        raise
 
     reindex_file(db, area.id, file_id)
     return get_file(db, file_id)
@@ -386,6 +418,7 @@ def list_files_page(
     are listed first, exactly as `list_posts_page(with_pinned=True)` lists
     pinned posts -- see there. They stay in the dated feed too.
     """
+    area = _stored_area(db, area)
     require_read_gate(db, requesting_user, area)
     if before is not None and after is not None:
         raise ValueError("specify at most one of before/after")

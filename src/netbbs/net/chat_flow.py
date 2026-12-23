@@ -21,7 +21,7 @@ now.
 
 Every module-level helper function that takes `db: Database` as its own
 first parameter (`_visible_channels_for`, `_authorize_channel_entry`,
-`_meets_live_participation_requirements`, `_chat_author_label`,
+`_live_send_refusal`, `_chat_author_label`,
 `_resolve_message_author`, `_message_author_label`,
 `_render_channel_message`, `_render_scrollback_message`,
 `_own_channel_privileges`, `_render_chat_status_line`,
@@ -91,6 +91,7 @@ from netbbs.auth.users import (
     AuthError,
     User,
     account_still_active,
+    current_account,
     get_user_by_id,
     get_user_by_username,
     list_users,
@@ -214,6 +215,7 @@ from netbbs.net.art_pacing import art_speed, art_time_limit
 from netbbs.net.list_art import CHAT_CHANNEL_PICKER, list_slot_fields
 from netbbs.net.color_depth_preference import effective_truecolor
 from netbbs.net.node_theme import effective_accent_color_256, effective_header_color_256
+from netbbs.net.live_access import begin_visit, end_visit
 from netbbs.net.notices import announce
 from netbbs.net.location import crumbs, entered, located
 from netbbs.net.picker import pick_item
@@ -1280,11 +1282,6 @@ def _authorize_channel_entry(db: Database, channel: Channel, user: User) -> tupl
     return False, "You are not authorized to enter that channel."
 
 
-_NO_LONGER_QUALIFIES_MESSAGE = (
-    "You no longer meet this channel's participation requirements. Returning to the channel picker."
-)
-
-
 def _fresh_channel(db: Database, channel: Channel) -> Channel | None:
     """`channel` re-read by its `channel_id`, or `None` once it is gone --
     deleted, or a carried channel the SysOp has hidden (issue #683), which
@@ -1331,54 +1328,34 @@ def _record_presence_event(db: Database, channel: Channel, user: User, kind: str
 
 
 def _live_send_refusal(db: Database, channel: Channel, user: User) -> str | None:
-    """Why `user` may not send into `channel` right now, or `None` if they
-    may: the channel is gone (issue #716), or they no longer meet its
-    participation requirements (`_meets_live_participation_requirements`).
-    Either way the caller is returned to the channel list, and the reason
-    is carried there -- written here it would be cleared with the chat
-    screen."""
-    if not _channel_still_open(db, channel):
-        return _channel_closed_message(channel)
-    if not _meets_live_participation_requirements(db, channel, user):
-        return _NO_LONGER_QUALIFIES_MESSAGE
-    return None
+    """Why `user` may not be in `channel` as it is stored now, or `None`
+    (GitHub issue #64 point 5, issue #1625): it is gone, or they no longer
+    meet what `_authorize_channel_entry` asks on the way in -- its level, its
+    age and verified-name requirements, its member list. Settings, grants,
+    memberships and verifications all change while a session sits in
+    `_chat_loop`, which holds one `channel` snapshot throughout.
 
-
-def _meets_live_participation_requirements(db: Database, channel: Channel, user: User) -> bool:
-    """
-    Re-checks the age/name-verification gates a long-lived chat
-    session's `channel` snapshot can drift out of sync with (GitHub
-    issue #64 point 5) — `_authorize_channel_entry` only
-    ever runs once, at join time, but a channel's (or its Community's)
-    `min_age`/`name_requirement` can change, or a name/age attestation
-    can be revoked/replaced (design doc §18), while a session sits in
-    `_chat_loop` for arbitrarily long. Called by `send_loop`'s
-    ordinary-message branch and `_handle_me`, immediately before either
-    accepts a send — the two paths whose broadcast now carries
-    verified-name styling (`_chat_author_label`).
-
-    Re-fetches `channel` fresh via `_fresh_channel` (by `channel_id`) rather than
-    trusting the frozen snapshot passed in — acting on a stale snapshot
-    here specifically risks letting a since-disqualified speaker keep
-    posting under styling that claims a verification they no longer
-    hold, not just showing a stale topic/description.
-
-    Only re-checks name/age — level, ban, and members-only access
-    already have their own live enforcement (kick/ban immediately
-    evicts a live session; nothing in this codebase revokes level or
-    membership out from under one). Name/age verification is the one
-    gate that can silently stop being satisfied with no corresponding
-    live eviction, since an attestation is a mutable row a verifier can
-    revoke or replace at any time.
-    """
+    Asked when a SysOp stores such a change (`live_access.recheck_visits`)
+    and before each line the caller enters, for a change no push reaches.
+    Either way the caller is returned to the channel list and the reason is
+    carried there -- written here it would be cleared with the chat screen."""
     current = _fresh_channel(db, channel)
     if current is None:
-        # Issue #683: the channel was hidden (or deleted) while this session
-        # sat in it. Nothing more is sent into it.
-        return False
-    return meets_resource_age(db, user, current) and meets_name_requirement(
-        db, user, get_effective_name_requirement(db, current)
-    )
+        return _channel_closed_message(channel)
+    # The level stored now: a session holds its own until the main menu.
+    account = current_account(db, user) or user
+    unmet = f"You no longer meet the requirements of #{channel.name}"
+    if not meets_level(account, current.min_level):
+        return f"{unmet}: it is not open to your access level."
+    age = resource_age_gate(db, account, current)
+    if age != "pass":
+        return f"{unmet}. " + age_verification_refusal("It") if age == "unverified" else f"{unmet}: it has an age limit."
+    if not meets_name_requirement(db, account, get_effective_name_requirement(db, current)):
+        return f"{unmet}. " + name_verification_refusal("It")
+    # A pending invitation lets them back in, so it lets them stay.
+    if not may_enter_without_invitation(db, current, account) and not has_pending_invitation(db, current, account):
+        return f"{unmet}: it is for its members only."
+    return None
 
 
 #: What a caller is told about a channel whose name requirement they do
@@ -3990,11 +3967,8 @@ async def _handle_me(ctx: ChatCommandContext, args: str) -> ChatAction | None:
         await _show_usage(ctx.session, "me")
         return
 
-    # GitHub issue #64: a long-lived session's meets_name_requirement()
-    # was only ever checked once, at channel entry -- re-checked here
-    # (and in send_loop's plain-message branch) against the *current*
-    # policy/attestation state before accepting the send. See
-    # _meets_live_participation_requirements's own docstring.
+    # GitHub issue #64: asked again right before the send, as in
+    # send_loop's plain-message branch.
     refusal = await ctx.lane.run(_live_send_refusal, ctx.channel, ctx.user)
     if refusal is not None:
         announce(ctx.session, refusal, tone="muted")
@@ -6002,9 +5976,7 @@ def _render_chat_status_line(
 
     Re-fetches `channel` fresh via `_fresh_channel` (by `channel_id`) rather than
     trusting the frozen snapshot passed in -- the same reasoning
-    `_meets_live_participation_requirements` already applies, and
-    exactly the gap its own docstring flags ("not just showing a stale
-    topic/description"): `_chat_loop` holds one `channel` snapshot for
+    `_live_send_refusal` applies: `_chat_loop` holds one `channel` snapshot for
     the session's whole lifetime, so without this, a topic changed via
     `/topic` mid-session would never appear here until the channel was
     re-joined, even though `/topic` with no arguments (which already
@@ -6703,9 +6675,15 @@ async def _chat_loop(
             height=int(getattr(session, "terminal_height", 24) or 24), level=int(user.user_level),
         )
     queue = hub.join(channel.name, participant_id)
+    # Issue #1625: settings that shut this caller out reach them at once.
+    visit = begin_visit(
+        session, lane.path, lambda db: _live_send_refusal(db, channel, user),
+        put_out=lambda reason: hub.put_out(channel.name, participant_id, reason),
+    )
     # Issue #716: set when this channel was closed under the caller, which
-    # sends them back to the channel list rather than out of chat.
-    closed = {"closed": False}
+    # sends them back to the channel list rather than out of chat. `leaves`:
+    # the others are told they left, which a channel that is gone owes nobody.
+    closed = {"closed": False, "leaves": True}
     # Whether Link peers were told this caller joined, so they are told of a
     # leave only then (a close before the join announcement owes them none).
     announced = {"live_join": False}
@@ -6804,12 +6782,13 @@ async def _chat_loop(
             await lane.run(record_channel_seen, user, channel, scrollback[-1])
 
         await session.write_line(f"\r\n{status_badge('LIVE', tone='success', unicode_style=unicode_style)} Joined {channel_label}. Type {quit_hint}.")
-        recorded_join = await lane.run(_record_presence_event, channel, user, "join")
+        refusal = await lane.run(_live_send_refusal, channel, user)
+        recorded_join = None if refusal else await lane.run(_record_presence_event, channel, user, "join")
         if recorded_join is None:
-            # Issue #716: closed after this caller was let in but before
-            # `hub.join` made them reachable by `ChatHub.close_channel`.
-            closed["closed"] = True
-            announce(session, _channel_closed_message(channel), tone="muted")
+            # Issues #716, #1625: closed, or closed to this caller, after they
+            # were let in but before `hub.join` made them reachable.
+            closed.update(closed=True, leaves=False)
+            announce(session, refusal or _channel_closed_message(channel), tone="muted")
             discard_buffered_input = getattr(session, "discard_buffered_input", None)
             if discard_buffered_input is not None:
                 # Typed during a slow entry, it would drive the picker.
@@ -7099,8 +7078,9 @@ async def _chat_loop(
                 if isinstance(message, ChannelClosed):
                     # Issue #716: the SysOp deleted, hid or retired this
                     # channel. Back to the channel list, which says why.
-                    closed["closed"] = True
-                    announce(session, _channel_closed_message(channel), tone="muted")
+                    closed.update(closed=True, leaves=message.reason is not None)
+                    # Or it is closed to this caller alone (issue #1625).
+                    announce(session, message.reason or _channel_closed_message(channel), tone="muted")
                     return
                 if isinstance(message, ChannelMessage):
                     # GitHub issue #64: join/leave/message/action
@@ -7393,15 +7373,16 @@ async def _chat_loop(
                                 fg_color=MUTED_COLOR,
                             ))
                             continue
-                        if line.startswith("/") and command_word != "quit" and not await lane.run(
-                            _channel_still_open, channel
-                        ):
-                            # Issue #716: closed where no push reached this
-                            # session (the standalone admin CLI). Commands
-                            # write to the channel too (/nick, /topic, ...),
-                            # and a deleted row fails their insert.
-                            announce(session, _channel_closed_message(channel), tone="muted")
-                            return _ToPicker()
+                        if command_word != "quit":
+                            # Issues #716, #1625: closed, or closed to this
+                            # caller, where no push reached the session (the
+                            # standalone admin CLI). Commands write to the
+                            # channel too (/nick, /topic, ...), and a deleted
+                            # row fails their insert.
+                            refusal = await lane.run(_live_send_refusal, channel, user)
+                            if refusal is not None:
+                                announce(session, refusal, tone="muted")
+                                return _ToPicker()
                         if line.startswith("/"):
                             ctx = command_context(pinned=pinned_height is not None)
                             action = await _dispatch_command(ctx, line)
@@ -7512,7 +7493,7 @@ async def _chat_loop(
                         # GitHub issue #64: re-checked here against
                         # the *current* channel/Community policy and the
                         # user's *current* attestation, not just at channel
-                        # entry -- see _meets_live_participation_requirements.
+                        # entry -- see _live_send_refusal.
                         refusal = await lane.run(_live_send_refusal, channel, user)
                         if refusal is not None:
                             announce(session, refusal, tone="muted")
@@ -7835,6 +7816,7 @@ async def _chat_loop(
         # chat session's own lifetime would let a later out-of-band
         # notice call back into closures capturing this session's own
         # now-defunct `lock`/`live_buffer`/`channel`/`user`.
+        end_visit(visit)
         session.pinned_notice_hook = None
         session.chat_bell_hook = None
         session.line_transcript = None
@@ -7914,7 +7896,7 @@ async def _chat_loop(
         # reopened MRC room, whose id is derived from its name) landing
         # before this unwinds must not gain a leave either.
         recorded_leave = (
-            None if closed["closed"] else await lane.run(_record_presence_event, channel, user, "leave")
+            await lane.run(_record_presence_event, channel, user, "leave") if closed["leaves"] else None
         )
         if recorded_leave is not None:
             await hub.broadcast(channel.name, recorded_leave, exclude={participant_id})

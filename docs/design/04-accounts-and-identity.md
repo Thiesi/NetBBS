@@ -127,7 +127,9 @@ doing, a running door included. An editor keeps its text as a recoverable
 draft. The SysOp console also re-checks its operator at its own menu, which
 is what stops a demoted operator in the standalone CLI. Moderator grants
 (§5.2) need no watcher: they are read from the database at each check, so a
-grant or a revocation governs the holder's next action in every session.
+grant or a revocation governs the holder's next action in every session. One
+whose revocation shuts its holder out of the place they are in puts them out
+of it at once (§5.1).
 
 **Automatic promotion** (issue #992). A SysOp can set promotion rules
 (`Users ▸ Promotion rules`). Each rule raises an account from one level to a

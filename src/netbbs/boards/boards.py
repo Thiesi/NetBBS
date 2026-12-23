@@ -268,6 +268,16 @@ def get_board_by_id(db: Database, board_id: int) -> Board:
     return _row_to_board(row)
 
 
+def current_board(db: Database, board: Board) -> Board | None:
+    """`board` as it is stored now, or `None` once it is gone (issue #1625).
+    A `Board` is a snapshot a caller's screen may hold for hours, so every
+    write and every page load goes by this one. Looked up by `board_id`,
+    which is never reused; the row id is, by a later board. A hidden board
+    is returned: the writes say why they refuse it."""
+    row = db.connection.execute("SELECT * FROM boards WHERE board_id = ?", (board.board_id,)).fetchone()
+    return None if row is None else _row_to_board(row)
+
+
 def get_board_by_name(db: Database, name: str) -> Board:
     # Issue #683: a hidden (excluded) carried board is invisible here and in
     # `list_boards`, which every caller-facing and admin listing goes through.

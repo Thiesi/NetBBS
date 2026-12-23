@@ -115,6 +115,7 @@ from netbbs.net.resource_editor import (
     text_field,
 )
 from netbbs.net.session import Session, write_prompt
+from netbbs.net.live_access import recheck_visits
 from netbbs.net.menu_description_preference import menu_description_level
 from netbbs.net.redraw_preference import redraw_in_place_enabled
 from netbbs.net.breadcrumb_preference import breadcrumb_collapsed_enabled
@@ -2859,4 +2860,5 @@ async def _revoke_moderator_screen(session: Session, lane: DatabaseLane, actor: 
         target, object_type=selected.object_type, object_id=selected.object_id,
         permissions=permission_enum(selected.permissions), revoked_by=actor, community_id=selected.community_id,
     )
+    await recheck_visits(lane)  # the grant may have been what let them in (issue #1625)
     _announce_line(session, f"Revoked the grant on {label} from {target.username!r}.")

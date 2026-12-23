@@ -269,7 +269,7 @@ def test_only_a_resource_originated_elsewhere_is_hidden(db, own, remote, sysop):
 
 
 def test_a_chat_session_in_a_channel_that_gets_hidden_degrades(db, own, remote, sysop):
-    from netbbs.net.chat_flow import _fresh_channel, _meets_live_participation_requirements
+    from netbbs.net.chat_flow import _fresh_channel, _live_send_refusal
 
     _carry(db, own, build_channel_genesis(
         signing_identity=remote.signing_key, origin_fingerprint=remote.fingerprint,
@@ -279,7 +279,7 @@ def test_a_chat_session_in_a_channel_that_gets_hidden_degrades(db, own, remote, 
     hide_carried_resource(db, "channels", CHANNEL_ID, actor=sysop)
 
     assert _fresh_channel(db, channel) is None
-    assert _meets_live_participation_requirements(db, channel, sysop) is False
+    assert _live_send_refusal(db, channel, sysop) == "#lobby was closed by the SysOp."
 
 
 def test_a_hidden_channel_stops_offering_its_pending_invitations(db, own, remote, sysop):

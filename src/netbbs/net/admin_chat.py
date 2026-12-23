@@ -72,6 +72,7 @@ from netbbs.mrc.settings import (
 from netbbs.net.char_input import HELP_KEY, reject_unhandled_key
 from netbbs.net.confirm import prompt_yes_no
 from netbbs.net.help_overlay import show_menu_help
+from netbbs.net.live_access import recheck_visits
 from netbbs.net.location import crumbs, entered, located
 from netbbs.net.picker import ListColumn
 from netbbs.net.resource_editor import (
@@ -342,7 +343,7 @@ def _channel_field_specs(
             key="members_only", label="Members-only",
             render=lambda d: "yes" if d.get("members_only") else "no",
             prompt=bool_field("members_only"), step=bool_step("members_only"),
-            brief="Only those on its member list may join",
+            brief="Only its members may join",
             help=(
                 "When on, a caller needs to be on the channel's member list, or have an invite from "
                 "an existing member or a moderator. The Members screen adds and removes people. "
@@ -552,6 +553,8 @@ async def _channel_screen(
             # Issue #1629: a members-only channel with nobody on its list
             # admits no caller, so the list opens, saying so.
             if channel.members_only and not await lane.run(membership_entries, channel):
+                # Whoever is inside goes now, not once this screen is left (issue #1625).
+                await recheck_visits(lane)
                 await _channel_members_screen(session, lane, actor, channel, chat_hub=chat_hub)
 
         own_fingerprint = link_context.node_identity.fingerprint if link_context is not None else None
