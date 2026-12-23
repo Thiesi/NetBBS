@@ -5,6 +5,8 @@ answering session on a loopback socket."""
 from __future__ import annotations
 
 import asyncio
+import os
+import contextlib
 import datetime
 import socket
 from dataclasses import replace
@@ -457,7 +459,22 @@ def test_a_fetched_packet_survives_a_stop_before_it_is_tossed(db, qwknet, monkey
         patch.setattr(qwknet_mailer, "toss_hub_packet", lambda *a, **k: (_ for _ in ()).throw(OSError("disk gone")))
         qwknet_poll(db, qwknet, delivering(data))
     assert subjects(db) == [] and len(spooled(db, "qwknet")) == 1
+    resume_qwknet(db)
+    assert subjects(db) == ["Msg 1", "Msg 2"] and spooled(db, "qwknet") == []
 
+
+def test_a_packet_of_a_removed_network_does_not_go_to_the_one_with_its_number(db, qwknet, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(qwknet_mailer, "toss_hub_packet", lambda *a, **k: (_ for _ in ()).throw(OSError("disk gone")))
+        qwknet_poll(db, qwknet, delivering(hub_packet(1)))
+    save_qwknet(db, replace(qwknet, name="Other", hub_id="ELSE"))  # as the next network with this number
+    resume_qwknet(db)
+    assert subjects(db) == [] and spooled(db, "qwknet") == []
+    assert qwknet_exchange.list_held(db, qwknet.id) == []
+
+
+def resume_qwknet(db):
+    """Start the QWKnet mailer, as after a stop, until its spool is empty."""
     async def start():
         lane = DatabaseLane(db.path)
 
@@ -476,4 +493,21 @@ def test_a_fetched_packet_survives_a_stop_before_it_is_tossed(db, qwknet, monkey
             lane.close()
 
     asyncio.run(start())
-    assert subjects(db) == ["Msg 1", "Msg 2"] and spooled(db, "qwknet") == []
+
+
+def test_a_file_settled_while_another_is_kept_does_no_harm(tmp_path, monkeypatch):
+    """Up to four callers and the tosser share the directory."""
+    first = inbound_spool.keep(tmp_path, {"n": 1}, b"first")
+    real = os.scandir
+
+    @contextlib.contextmanager
+    def scandir(directory):
+        with real(directory) as entries:
+            listed = list(entries)
+        inbound_spool.settle(first)
+        yield iter(listed)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(inbound_spool.os, "scandir", scandir)
+        second = inbound_spool.keep(tmp_path, {"n": 2}, b"second")
+    assert inbound_spool.read_content(second) == b"second" and not first.exists()
