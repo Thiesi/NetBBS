@@ -7,6 +7,7 @@ event.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -62,6 +63,7 @@ from netbbs.link.node_identity import bootstrap_node_identity
 from netbbs.link.protocol import PeerRecord
 from netbbs.moderation.roles import BoardPermission, grant_permissions
 from netbbs.storage.database import Database
+from netbbs.timeutil import utc_iso
 
 
 @pytest.fixture
@@ -1373,14 +1375,17 @@ def _accept_remote_attestation(
     Built through the ingest path rather than by writing the tables, so the
     projection under test is the one a real pull produces.
     """
+    # Materializing a post reads the real clock, so the attestation has to be
+    # live on whatever day the suite runs (issue #1635).
+    now = datetime.now(timezone.utc)
     subject = TrustSubject.user(remote_node_identity.fingerprint, "wanderer")
     register_subject(
-        db, subject, first_accepted_at="2026-08-01T00:00:00+00:00",
-        now_iso="2026-09-15T12:00:00+00:00",
+        db, subject, first_accepted_at=utc_iso(now - timedelta(days=45)),
+        now_iso=utc_iso(now),
     )
     configure_attestation_authority(
         db, remote_node_identity.fingerprint, attributes=["age", "name"],
-        reason="peer operator", now_iso="2026-09-15T12:00:00+00:00",
+        reason="peer operator", now_iso=utc_iso(now),
     )
     ingest_remote_attestation(
         db,
@@ -1391,11 +1396,11 @@ def _accept_remote_attestation(
             attribute=attribute,
             attested_value=value,
             subject_opt_in=True,
-            issued_at="2026-09-15T11:00:00+00:00",
-            expires_at="2026-12-01T11:00:00+00:00",
+            issued_at=utc_iso(now - timedelta(hours=1)),
+            expires_at=utc_iso(now + timedelta(days=77)),
         ),
         issuer_verify_key=remote_node_identity.signing_key.verify_key,
-        now_iso="2026-09-15T12:00:00+00:00",
+        now_iso=utc_iso(now),
     )
     return subject
 
@@ -1820,7 +1825,8 @@ def test_supersession_follows_receipt_order_not_the_clock(db, alice):
     first = edit_post(db, post, board, subject="Plans", body="v2", edited_by=alice)
     second = edit_post(db, get_post(db, first.post_id), board, subject="Plans", body="v3", edited_by=alice)
     # The first edit claims a later time than the second.
-    db.connection.execute("UPDATE posts SET created_at = '2030-01-01T00:00:00.000000Z' WHERE id = ?", (first.id,))
+    later = utc_iso(datetime.now(timezone.utc) + timedelta(days=365))
+    db.connection.execute("UPDATE posts SET created_at = ? WHERE id = ?", (later, first.id))
     db.connection.commit()
     assert _superseded_by_a_newer_approved_revision(db, get_post(db, first.post_id))
     assert not _superseded_by_a_newer_approved_revision(db, get_post(db, second.post_id))

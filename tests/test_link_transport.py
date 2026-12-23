@@ -27,7 +27,7 @@ import hashlib
 import json
 import random
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import aiohttp
 import nacl.public
@@ -3137,12 +3137,13 @@ def test_the_trust_deposit_endpoint_takes_a_relayed_nodes_own_objects_and_nobody
     issuer_node = LinkNode(identity=issuer_identity)
     relay = _NodeDb(tmp_path, "deposit-relay")
     issuer = _NodeDb(tmp_path, "deposit-issuer")
+    issued = datetime.now(timezone.utc) - timedelta(days=1)
 
     def vouch(vouch_id):
         return build_trust_vouch(
             signing_identity=issuer_identity.signing_key, issuer_fingerprint=issuer_identity.fingerprint,
             vouch_id=vouch_id, subject=TrustSubject.node("a-third-node"),
-            issued_at="2026-09-18T12:00:00+00:00", expires_at="2026-12-17T12:00:00+00:00",
+            issued_at=issued.isoformat(), expires_at=(issued + timedelta(days=90)).isoformat(),
         ).to_dict()
 
     def authorization():
@@ -3164,7 +3165,7 @@ def test_the_trust_deposit_endpoint_takes_a_relayed_nodes_own_objects_and_nobody
                     )
                 assert refused.value.status == 403
 
-                relay_node.relaying_for[issuer_identity.fingerprint] = "2026-09-18T12:00:00+00:00"
+                relay_node.relaying_for[issuer_identity.fingerprint] = issued.isoformat()
                 taken = await deposit_trust_objects(
                     issuer_node, session, base_url, authorization(), [vouch("v1")], after_content_id=None,
                 )

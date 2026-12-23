@@ -188,6 +188,8 @@ def test_recently_orphaned_blob_is_skipped_by_default_safety_age(db, alice):
     blob_path = storage_path_for(db, entry.sha256)
     delete_file(db, entry, deleted_by=alice)
     # Freshly orphaned -- mtime is "now", well inside the default safety age.
+    # Set by hand, so it is this process's now (`--clock-offset-days`).
+    _age_blob(blob_path, seconds_old=0)
 
     report = reclaim_orphaned_blobs(db, dry_run=False)
 

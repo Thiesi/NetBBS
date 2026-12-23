@@ -36,6 +36,7 @@ from netbbs.net.file_flow import _show_area
 from netbbs.net.session import Session
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
+from netbbs.timeutil import utc_iso
 
 _SGR = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -536,7 +537,12 @@ def test_keep_on_an_older_file_page_stays_on_that_page(tmp_path, monkeypatch):
         upload_file(db, area, mod, f"f{i}.txt", f"payload {i}".encode())
     monkeypatch.undo()
     # Keep the files fresh for the expiry sweep.
-    db.connection.execute("UPDATE files SET created_at = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now', '-' || (10 - id) || ' minutes')")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for file_id in range(1, 9):
+        db.connection.execute(
+            "UPDATE files SET created_at = ? WHERE id = ?",
+            (utc_iso(now - datetime.timedelta(minutes=10 - file_id)), file_id),
+        )
     db.connection.commit()
     lane = DatabaseLane(path)
     try:

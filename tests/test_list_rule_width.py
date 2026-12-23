@@ -133,6 +133,19 @@ def test_the_mail_lists_rules_are_as_wide_as_its_rows(mail_node, width, unicode_
         assert all(display_width(line) <= width - 1 for line in rows)
 
 
+def _upload_in_order(db, area, uploader, names):
+    """Upload `names` one second apart. Files stored within one tick of a
+    coarse clock list in no fixed order (issue #1635), and the tests here
+    tell rows apart by position."""
+    files = [upload_file(db, area, uploader, name, f"payload {i}".encode()) for i, name in enumerate(names)]
+    with db.connection:
+        for i, file in enumerate(files):
+            db.connection.execute(
+                "UPDATE files SET created_at = ? WHERE id = ?", (f"2026-01-01T00:00:{i:02d}.000000Z", file.id)
+            )
+    return files
+
+
 @pytest.mark.parametrize("unicode_style", [True, False])
 @pytest.mark.parametrize("width", [80, 132])
 def test_the_file_lists_rules_line_up_with_its_rows(tmp_path, width, unicode_style):
@@ -147,7 +160,7 @@ def test_the_file_lists_rules_line_up_with_its_rows(tmp_path, width, unicode_sty
     grant_permissions(
         db, mod, object_type="file_area", object_id=area.id, permissions=BoardPermission.EDIT, granted_by=mod
     )
-    files = [upload_file(db, area, mod, f"f{i}.txt", f"payload {i}".encode()) for i in range(3)]
+    files = _upload_in_order(db, area, mod, [f"f{i}.txt" for i in range(3)])
     set_file_pinned(db, files[0], True, changed_by=mod)
     lane = DatabaseLane(path)
     try:
@@ -185,7 +198,7 @@ def test_a_narrow_file_lists_rows_fit_the_terminal(tmp_path, width, unicode_styl
         db, mod, object_type="file_area", object_id=area.id, permissions=BoardPermission.EDIT, granted_by=mod
     )
     names = ["f0.txt", "copperplate-minuscules-and-majuscules-week1.png", "f2.txt"]
-    files = [upload_file(db, area, mod, name, f"payload {i}".encode()) for i, name in enumerate(names)]
+    files = _upload_in_order(db, area, mod, names)
     set_file_pinned(db, files[0], True, changed_by=mod)
     lane = DatabaseLane(path)
     try:

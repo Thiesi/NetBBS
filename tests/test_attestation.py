@@ -44,6 +44,7 @@ from netbbs.attestation import (
 )
 from netbbs.auth.users import SYSOP_LEVEL, create_user, set_can_verify_identity
 from netbbs.storage.database import Database
+from tests.clock_helpers import birthdate_for_age
 
 
 @pytest.fixture
@@ -190,7 +191,7 @@ def test_meets_age_prefers_attested_over_self_reported(db, alice, sysop):
     # Self-report claims an adult; attestation (the trustworthy source)
     # says otherwise -- attested must win.
     set_birthdate(db, alice, date(1990, 1, 1))
-    attest_age(db, alice, date(2020, 1, 1), verifier=sysop)
+    attest_age(db, alice, birthdate_for_age(6), verifier=sysop)
     assert meets_age(db, alice, 18) is False
 
 

@@ -62,6 +62,7 @@ from netbbs.link.trust_issuance import (
 from netbbs.link.transport import LinkServer, LinkTransportError
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
+from netbbs.timeutil import utc_now_iso
 
 
 def _hello_for(node: LinkNode, *, created_at: str = "2026-01-01T00:00:00+00:00"):
@@ -1280,9 +1281,8 @@ def test_the_sync_pass_expires_mail_left_at_a_relay_that_got_no_answer(tmp_path)
             ("2000-01-01T00:00:00.000000Z", old.content_id),
         )
         alice.db.connection.execute(
-            "UPDATE mail_messages SET link_relay_handoff_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') "
-            "WHERE link_event_content_id = ?",
-            (recent.content_id,),
+            "UPDATE mail_messages SET link_relay_handoff_at = ? WHERE link_event_content_id = ?",
+            (utc_now_iso(), recent.content_id),
         )
         alice.db.connection.commit()
 

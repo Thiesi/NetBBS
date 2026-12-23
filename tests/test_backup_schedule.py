@@ -587,6 +587,15 @@ def test_a_destination_on_another_device_than_when_chosen_is_refused(db_path, id
     assert list(destination.iterdir()) == []
 
 
+def test_a_shortened_outcome_keeps_the_reason_after_a_long_path():
+    """The history cell is short and the path comes first, so cutting the
+    end lost what was wrong (issue #1635)."""
+    short = bs._short(f"/{'deep/' * 80}backups is no longer on the disk; is that disk unmounted?")
+
+    assert len(short) == bs._MAX_REASON_CHARS
+    assert short.startswith("/deep/") and "..." in short and short.endswith("is that disk unmounted?")
+
+
 def test_one_history_row_per_scheduled_run_even_when_retention_fails(db_path, identity_dir, monkeypatch):
     _enable(db_path, keep=1)
     assert run_scheduled_backup_pass(db_path, identity_dir, now=_at(2026, 9, 21, 3, 5)) == "succeeded (scheduled)"

@@ -24,6 +24,11 @@ dev = [
     "pytest-xdist>=3.0",
     "asyncssh>=2.24",
     "aiohttp>=3.9",
+    # The managed-DNS service's own dependency (services/managed_dns/
+    # requirements.txt): its tests are part of the suite.
+    "dnspython>=2.6",
+    # `--clock-offset-days`: the release check for tests that expire.
+    "freezegun>=1.5",
 ]
 # Fallback IANA timezone database for systems that don't ship one as part
 # of the base OS. NetBSD's base system should have its own

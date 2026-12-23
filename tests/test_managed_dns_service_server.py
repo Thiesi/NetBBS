@@ -397,12 +397,14 @@ def test_rename_claims_an_unrelated_target_immediately_after_its_cooldown(db):
 
 
 def test_abandoned_rename_retry_obeys_the_active_registration_cap(db):
+    clock = _MutableClock(datetime(2026, 9, 3, 12, tzinfo=timezone.utc))
+
     async def scenario():
-        server = await _start_server(db, cumulative_cap=2)
+        server = await _start_server(db, clock=clock, cumulative_cap=2)
         try:
             original = await _register(server, name="old-name", node_fingerprint="fp-1")
             await _rename(server, credential=original["credential"], name="new-name")
-            mark_abandoned(db, "new-name", released_at="2026-09-03T12:00:00+00:00")
+            mark_abandoned(db, "new-name", released_at=clock.now.isoformat())
             await _register(server, name="other-name", node_fingerprint="fp-2")
             return await _rename(server, credential=original["credential"], name="new-name")
         finally:
@@ -665,13 +667,15 @@ def test_cancel_rename_reviving_an_abandoned_name_obeys_the_cumulative_cap(db):
     """Both sides abandoned means neither counted; other registrations
     may have filled the service since, so reviving the previous row is
     admission of one more active registration and is capped like one."""
+    clock = _MutableClock(datetime(2026, 9, 3, 12, tzinfo=timezone.utc))
+
     async def scenario():
-        server = await _start_server(db, cumulative_cap=2)
+        server = await _start_server(db, clock=clock, cumulative_cap=2)
         try:
             original = await _register(server, name="old-name", node_fingerprint="fp-1")
             _, replacement = await _rename(server, credential=original["credential"], name="new-name")
-            mark_abandoned(db, "old-name", released_at="2026-09-03T12:00:00+00:00")
-            mark_abandoned(db, "new-name", released_at="2026-09-03T12:00:00+00:00")
+            mark_abandoned(db, "old-name", released_at=clock.now.isoformat())
+            mark_abandoned(db, "new-name", released_at=clock.now.isoformat())
             await _register(server, name="second", node_fingerprint="fp-2")
             await _register(server, name="third", node_fingerprint="fp-3")
             return await _cancel_rename(server, credential=replacement["credential"])
@@ -780,13 +784,15 @@ def test_cancel_rename_restarts_a_stale_pending_previous_name_before_sweep(db):
 
 
 def test_cancel_rename_reviving_an_abandoned_name_obeys_the_per_node_cap(db):
+    clock = _MutableClock(datetime(2026, 9, 3, 12, tzinfo=timezone.utc))
+
     async def scenario():
-        server = await _start_server(db)
+        server = await _start_server(db, clock=clock)
         try:
             original = await _register(server, name="old-name", node_fingerprint="fp-1")
             _, replacement = await _rename(server, credential=original["credential"], name="new-name")
-            mark_abandoned(db, "old-name", released_at="2026-09-03T12:00:00+00:00")
-            mark_abandoned(db, "new-name", released_at="2026-09-03T12:00:00+00:00")
+            mark_abandoned(db, "old-name", released_at=clock.now.isoformat())
+            mark_abandoned(db, "new-name", released_at=clock.now.isoformat())
             await _register(server, name="fresh-name", node_fingerprint="fp-1")
             return await _cancel_rename(server, credential=replacement["credential"])
         finally:
@@ -801,12 +807,14 @@ def test_cancel_rename_reviving_an_abandoned_name_obeys_the_per_node_cap(db):
 def test_cancel_rename_swapping_a_pending_replacement_is_capacity_neutral(db):
     """The still-active pending replacement leaves as the previous row
     returns: the count never rises, so a full service must not refuse."""
+    clock = _MutableClock(datetime(2026, 9, 3, 12, tzinfo=timezone.utc))
+
     async def scenario():
-        server = await _start_server(db, cumulative_cap=2)
+        server = await _start_server(db, clock=clock, cumulative_cap=2)
         try:
             original = await _register(server, name="old-name", node_fingerprint="fp-1")
             _, replacement = await _rename(server, credential=original["credential"], name="new-name")
-            mark_abandoned(db, "old-name", released_at="2026-09-03T12:00:00+00:00")
+            mark_abandoned(db, "old-name", released_at=clock.now.isoformat())
             await _register(server, name="second", node_fingerprint="fp-2")
             return await _cancel_rename(server, credential=replacement["credential"])
         finally:
@@ -824,12 +832,14 @@ def test_cancel_rename_removes_the_replacement_and_revives_the_previous_row_toge
     one transaction -- after cancellation the previous credential is the
     one the service honours, and the replacement's is gone, never a state
     where neither authenticates."""
+    clock = _MutableClock(datetime(2026, 9, 3, 12, tzinfo=timezone.utc))
+
     async def scenario():
-        server = await _start_server(db)
+        server = await _start_server(db, clock=clock)
         try:
             original = await _register(server, name="old-name")
             _, replacement = await _rename(server, credential=original["credential"], name="new-name")
-            mark_abandoned(db, "old-name", released_at="2026-09-03T12:00:00+00:00")
+            mark_abandoned(db, "old-name", released_at=clock.now.isoformat())
             await _cancel_rename(server, credential=replacement["credential"])
             return original["credential"], replacement["credential"]
         finally:
@@ -2506,12 +2516,14 @@ async def _reclaim_raw(server: ManagedDnsServer, *, name, credential, dynamic=Fa
 
 
 def test_reclaim_reactivates_an_abandoned_row_with_its_own_credential(db):
+    clock = _MutableClock(datetime(2026, 9, 3, 12, tzinfo=timezone.utc))
+
     async def scenario():
-        server = await _start_server(db, min_age_seconds=0)
+        server = await _start_server(db, clock=clock, min_age_seconds=0)
         try:
             registered = await _register(server, name="myboard")
             await _heartbeat(server, credential=registered["credential"])
-            mark_abandoned(db, "myboard", released_at="2026-09-04T00:00:00+00:00")
+            mark_abandoned(db, "myboard", released_at=clock.now.isoformat())
             return await _reclaim_raw(server, name="myboard", credential=registered["credential"]), registered["credential"]
         finally:
             await server.stop()

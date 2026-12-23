@@ -8,7 +8,6 @@ and `[B]ack`.
 from __future__ import annotations
 
 import asyncio
-from datetime import date
 
 import pytest
 
@@ -32,6 +31,7 @@ from netbbs.net.admin_flow import admin_menu
 from netbbs.net.redraw_preference import set_redraw_in_place_enabled
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
+from tests.clock_helpers import birthdate_for_age
 from tests.test_detail_view import ScriptedSession, _Exhausted
 
 
@@ -103,7 +103,7 @@ def test_another_gate_still_blocking_is_shown_apart_from_the_gains(db, sysop):
     create_board(db, "adults", min_read_level=10, min_age=18, creator=sysop)
     create_channel(db, "inner circle", min_level=10, members_only=True, creator=sysop)
     minor = create_user(db, "minor", password="hunter2")
-    attest_age(db, minor, date(2015, 1, 1), verifier=sysop)
+    attest_age(db, minor, birthdate_for_age(10), verifier=sysop)
 
     change = account_level_change(db, minor, 10)
 
@@ -124,7 +124,7 @@ def test_a_member_of_a_members_only_channel_gains_it(db, sysop):
 def test_what_was_kept_out_anyway_is_not_a_loss(db, sysop):
     create_board(db, "adults", min_read_level=10, min_age=18, creator=sysop)
     minor = create_user(db, "minor", password="hunter2", user_level=10)
-    attest_age(db, minor, date(2015, 1, 1), verifier=sysop)
+    attest_age(db, minor, birthdate_for_age(10), verifier=sysop)
 
     assert account_level_change(db, minor, 0).changes_nothing
 
