@@ -121,6 +121,13 @@ def _post(author, created_at, **kwargs):
     )
 
 
+def _vote(author, root, created_at):
+    return build_board_poll_vote(
+        signing_identity=author.signing_key, home_node_fingerprint=author.fingerprint, local_user_id="alice",
+        board_id="board", root_post_id=root.content_id, choices=[0], created_at=created_at,
+    )
+
+
 def _event(kind, author, root, created_at):
     """A signed event of `kind`, valid but for whatever `created_at` is."""
     revision = {
@@ -129,6 +136,8 @@ def _event(kind, author, root, created_at):
     }
     if kind == "board_post":
         return _post(author, created_at)
+    if kind == "board_poll_vote":
+        return _vote(author, root, created_at)
     if kind == "board_post_edit":
         return build_board_post_edit(author=root.payload["author"], **revision)
     if kind == "board_post_moderator_edit":
@@ -177,11 +186,7 @@ def test_a_carrier_that_still_serves_such_an_event_does_not_hold_up_the_rest(rec
     ending the response there would keep everything behind it away for good."""
     node, root = received
     bad = _post(elsewhere, "not a date")
-    bad_vote = build_board_poll_vote(
-        signing_identity=elsewhere.signing_key, home_node_fingerprint=elsewhere.fingerprint,
-        local_user_id="alice", board_id="board", root_post_id=root.content_id, choices=[0],
-        created_at="not a date",
-    )
+    bad_vote = _vote(elsewhere, root, "not a date")
     good = _post(elsewhere, WHEN)
 
     outcome = node.handle_events_tolerantly(
@@ -239,7 +244,7 @@ def test_an_unreadable_date_does_not_hide_a_fork(received, elsewhere, kind):
     assert len(node.observed_equivocations) == (0 if kind.endswith("tombstone") else 1)
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", [*KINDS, "board_poll_vote"])
 def test_a_forged_event_is_refused_for_its_signature_not_skipped_for_its_date(received, elsewhere, kind):
     node, root = received
     raw = _event(kind, elsewhere, root, "not a date").to_dict()
