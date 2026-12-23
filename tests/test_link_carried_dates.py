@@ -193,6 +193,63 @@ def test_a_carrier_that_still_serves_such_an_event_does_not_hold_up_the_rest(rec
     assert outcome.refusal is None and outcome.deferred == []
 
 
+def test_what_builds_on_such_an_event_does_not_hold_up_the_rest_either(received, elsewhere):
+    node, root = received
+    bad_edit = _event("board_post_edit", elsewhere, root, "not a date")
+    next_edit = _remote_edit(elsewhere, root, previous=bad_edit.content_id, created_at=WHEN)
+    third_edit = _remote_edit(elsewhere, root, previous=next_edit.content_id, created_at=WHEN)
+    bad_post = _post(elsewhere, "not a date")
+    its_edit = _event("board_post_edit", elsewhere, bad_post, WHEN)
+    good = _post(elsewhere, WHEN, parent_post_id=root.content_id)
+    served = [bad_edit, next_edit, third_edit, bad_post, its_edit, good]
+
+    outcome = node.handle_events_tolerantly(elsewhere.fingerprint, [event.to_dict() for event in served])
+
+    assert outcome.accepted == [good.content_id]
+    assert outcome.skipped == tuple(event.content_id for event in served[:-1])
+    assert outcome.refusal is None and outcome.deferred == []
+
+
+@pytest.mark.parametrize("malformed", [
+    "text", {}, {"envelope": None}, {"envelope": {"payload": []}},
+    {"envelope": {"object_type": "board_post_edit", "payload": {"root_post_id": ["x"], "previous_event_id": 1.5}}},
+])
+def test_a_malformed_event_behind_one_left_out_ends_the_response_without_an_error(received, elsewhere, malformed):
+    node, _ = received
+    bad = _post(elsewhere, "not a date")
+
+    outcome = node.handle_events_tolerantly(elsewhere.fingerprint, [bad.to_dict(), malformed])
+
+    assert outcome.skipped == (bad.content_id,) and outcome.refusal is not None
+
+
+@pytest.mark.parametrize("kind", ["board_post_edit", "board_post_moderator_edit", "board_post_tombstone"])
+def test_an_unreadable_date_does_not_hide_a_fork(received, elsewhere, kind):
+    """The second revision of one head is evidence against its signer,
+    whatever its date says (design doc §12.5)."""
+    node, root = received
+    node.handle_events(elsewhere.fingerprint, [_event(kind, elsewhere, root, WHEN).to_dict()])
+    forked = _event(kind, elsewhere, root, "not a date")
+
+    with pytest.raises(LinkProtocolError, match="tombstoned" if kind.endswith("tombstone") else "extend"):
+        node.handle_events(elsewhere.fingerprint, [forked.to_dict()])
+
+    # After a removal every further revision is refused before its place in
+    # the chain is looked at, with a good date too.
+    assert len(node.observed_equivocations) == (0 if kind.endswith("tombstone") else 1)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_forged_event_is_refused_for_its_signature_not_skipped_for_its_date(received, elsewhere, kind):
+    node, root = received
+    raw = _event(kind, elsewhere, root, "not a date").to_dict()
+    raw["envelope"]["payload"]["forged"] = True
+
+    outcome = node.handle_events_tolerantly(elsewhere.fingerprint, [raw])
+
+    assert outcome.skipped == () and "does not verify" in str(outcome.refusal)
+
+
 # -- what is stored ----------------------------------------------------------
 
 WITH_OFFSET, IN_UTC = "2026-03-01T01:30:00+05:30", "2026-02-28T20:00:00.000000Z"
