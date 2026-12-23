@@ -178,7 +178,8 @@ The standing principle is:
   exact release tree, all merged PRs together: `pytest -n auto --dist
   worksteal`, then `pytest -m timing_sensitive`, then the first command again
   with `--clock-offset-days 365`, which finds tests that will expire. A failure
-  there is fixed before tagging, not after. Also run the full check on a PR that changes
+  there is fixed before tagging, not after. Run
+  `python scripts/link_quickstart_smoke_test.py` on that tree too. Also run the full check on a PR that changes
   shared machinery every test goes through (`tests/conftest.py`, the database
   layer, migrations, `Session` output).
 - **Keep local scratch bounded.** Millions of leftover files can take a
