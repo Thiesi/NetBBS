@@ -51,6 +51,7 @@ from netbbs.link.protocol import (
     MAX_CATALOGUED_FILE_SIZE_BYTES,
     MAX_FILE_DESCRIPTOR_FILENAME_BYTES,
 )
+from netbbs.row_identity import still_exists
 from netbbs.storage.database import Database
 from netbbs.timeutil import utc_now_iso
 
@@ -314,7 +315,10 @@ def list_remote_files(db: Database, area: FileArea) -> list[RemoteFile]:
     """Every catalogued file for `area`, fetched or not -- the acceptance
     criterion's own "discover and list... without fetching any file
     content." Ordered newest first, matching `netbbs.files.entries.
-    list_files`' own default ordering."""
+    list_files`' own default ordering. Nothing once `area` is deleted, even
+    if a newer area has its row number."""
+    if not still_exists(db, "file_area", area):
+        return []
     return [
         _remote_file_from_row(row)
         for row in db.connection.execute(

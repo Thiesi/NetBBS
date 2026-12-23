@@ -32,6 +32,7 @@ from netbbs.auth.users import User, list_users
 from netbbs.chat.channels import Channel
 from netbbs.config import get_invitation_expiry_days
 from netbbs.moderation import ChannelPermission, has_permission, record_action
+from netbbs.row_identity import still_exists
 from netbbs.storage.database import Database
 from netbbs.timeutil import utc_now_iso
 
@@ -106,6 +107,7 @@ def add_member(db: Database, channel: Channel, target: User, *, granted_by: User
         VALUES (?, ?, ?, ?)
         ON CONFLICT(channel_id, user_id) DO UPDATE SET
             granted_by_user_id = excluded.granted_by_user_id,
+            granted_by_label = NULL,
             created_at = excluded.created_at
         """,
         (channel.id, target.id, granted_by.id, utc_now_iso()),
@@ -176,6 +178,8 @@ def create_invitation(db: Database, channel: Channel, target: User, *, invited_b
     `None` remains available (an operator can configure indefinite
     invitations) — see that config function's own docstring.
     """
+    if not still_exists(db, "channel", channel):
+        raise MembershipError(f"channel {channel.name!r} no longer exists")
     if not may_invite(db, channel, invited_by):
         raise MembershipError(f"{invited_by.username!r} may not invite users to this channel")
 
@@ -346,6 +350,8 @@ def accept_invitation(db: Database, channel: Channel, user: User) -> bool:
     correctly leaves the enclosing transaction's boundary for its own
     owner to decide.
     """
+    if not still_exists(db, "channel", channel):
+        return False
     conn = db.connection
     conn.execute("SAVEPOINT accept_channel_invitation")
     try:
@@ -368,6 +374,7 @@ def accept_invitation(db: Database, channel: Channel, user: User) -> bool:
             VALUES (?, ?, ?, ?)
             ON CONFLICT(channel_id, user_id) DO UPDATE SET
                 granted_by_user_id = excluded.granted_by_user_id,
+                granted_by_label = NULL,
                 created_at = excluded.created_at
             """,
             (channel.id, user.id, row["invited_by_user_id"], utc_now_iso()),
@@ -389,6 +396,9 @@ def accept_invitation(db: Database, channel: Channel, user: User) -> bool:
 
 
 def _require_manage_members(db: Database, channel: Channel, user: User) -> None:
+    if not still_exists(db, "channel", channel):
+        # Its number may be a newer channel's by now (issue #1626).
+        raise MembershipError(f"channel {channel.name!r} no longer exists")
     if not has_permission(
         db, user, object_type="channel", object_id=channel.id, permission=ChannelPermission.MANAGE_MEMBERS
     ):

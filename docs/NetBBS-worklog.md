@@ -1160,10 +1160,11 @@ messages.
   must not assume a group has all its copies: a copy deleted on both sides
   is gone while its siblings stay. Sent collapses a group to one row by its
   newest copy (`_load_mail_rows`, `search_mail`), so anything that acts on
-  a Sent row -- delete, mark -- must act on `_MailRow.ids`, every copy.
+  a Sent row -- delete, mark -- must act on `_MailRow.keys`, every copy.
 - A letter is deleted for good only by `netbbs.mail._remove_letters_without_commit`,
   which also removes its `mail_search` entry (issue #824) and its
-  `mail_file_refs` rows (issue #830). `mail_messages` has no AUTOINCREMENT,
+  `mail_file_refs` rows (issue #830), its `qwk_sent` entry and its
+  `ftn_attach_waits` numbers (issue #1626). `mail_messages` has no AUTOINCREMENT,
   so a freed id is reused by the next letter; any new per-letter side table
   must be cleaned there, not by a foreign key: `mail_messages` stays
   unreferenced so that rebuilding it never cascades.
@@ -6063,6 +6064,29 @@ being left for the pair to catch afterwards: the reliable defence is to destroy
 the thing reuse would inherit, and the column match is the backstop for every
 way a row can stop being itself without passing through a delete -- a restore
 from an older backup, or a database edited by hand.
+
+**A row number is not an identity; match the permanent identifier (issue
+#1626).** Posts, files, boards, file areas and channels each have one
+(`post_id`, `file_id`, `board_id`, `area_id`, `channel_id`), made from their
+content and never rewritten. A function handed such an object by a screen
+matches or checks that identifier (`netbbs.row_identity.still_exists`), and a
+write checks it inside its own transaction, since the standalone admin CLI is
+another connection. Letters and Communities have none: they are told apart by
+`(id, created_at)`, with the one-tick limit above. A column that holds a row
+number without a foreign key (`moderator_grants.object_id`,
+`ftn_networks.attach_area_id`, `ftn_attach_waits.mail_id`) must be cleared by
+whatever deletes its target. AUTOINCREMENT was left out: it would mean
+rebuilding tables that are foreign-key parents (see "Table rebuild hazard"),
+and it protects nothing the identifier check does not.
+
+**Who placed a block, ban, mute, membership or grant is nullable (issue
+#1642).** The acting person's `*_by_user_id` is ON DELETE SET NULL, and the
+`*_by_label` beside it is written by the trigger `users_keep_acting_name` in
+the deletion itself, so a rename before it needs no upkeep. Name one through
+`netbbs.auth.users.acting_person_label`. An upsert that sets a new acting
+person must clear the label. A migration that rebuilds `users` has to recreate
+the trigger, and one that rebuilds one of the four tables has to keep the
+columns it writes, or no account can be deleted.
 
 **Testing a redraw-in-place screen: assert against the text *after* the
 triggering keystroke, not `in`/`.index()` over the whole cumulative

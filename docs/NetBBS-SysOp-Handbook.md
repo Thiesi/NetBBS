@@ -1052,6 +1052,13 @@ Mail and a disabled or pending account:
   stay in the other person's Sent or Inbox. Their Sent shows the deleted
   recipient as, for example, `bob (deleted account)`.
 
+When you delete a SysOp or moderator, what they placed on others stays:
+
+- Login blocks, channel bans and mutes, channel memberships and moderator
+  grants stay in force. The console shows who placed a block, ban or mute as,
+  for example, `kim (deleted)`. Lift or revoke one as usual.
+- Channel invitations the account sent are withdrawn.
+
 > [!CAUTION]
 > Once your node has run NetBBS Link, deleting an account also **retires its
 > username**: nobody can register it again. The one exception is a
@@ -3362,6 +3369,8 @@ like any file a letter points at.
   until you approve it.
 - Whoever may read the area may download the file, so pick an area only the
   right people can read.
+- Deleting the area leaves the network without an attach area until you pick
+  another.
 - Without an attach area, each file is held for you, and the letter says
   so. A file is also held when its name is already in the area, it is over
   the limit, or it came from a caller that didn't prove a password.

@@ -73,6 +73,7 @@ from netbbs.chat.scrollback import ChannelMessage
 from netbbs.files.areas import FileArea
 from netbbs.files.entries import FileEntry
 from netbbs.link.enforcement import envelope_content_visible
+from netbbs.row_identity import still_exists
 from netbbs.storage.database import Database
 from netbbs.timeutil import utc_now_iso
 
@@ -215,11 +216,7 @@ def _board_exists(db: Database, board: Board) -> bool:
     -- a SysOp deletes it mid-visit -- and a read-state write must then do
     nothing rather than recreate rows for a board that is gone (Codex
     review on #723)."""
-    # By its content id too: `boards.id` can be reused once the newest
-    # board is deleted, and a replacement must not take this one's reads.
-    return db.connection.execute(
-        "SELECT 1 FROM boards WHERE id = ? AND board_id = ?", (board.id, board.board_id)
-    ).fetchone() is not None
+    return still_exists(db, "board", board)
 
 
 def _newest_visible(db: Database, board: Board, *, by_feed: bool) -> tuple[int, str, str] | None:

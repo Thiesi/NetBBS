@@ -134,6 +134,7 @@ from netbbs.rendering import (
     screen_title,
 )
 from netbbs.rendering.detail import Field, Note, Section
+from netbbs.row_identity import permanent_id
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
 from netbbs.timeutil import format_for_display, resolve_display_preferences
@@ -1331,7 +1332,10 @@ async def _board_screen(
 
         async def _move(board: Board, offset: int) -> bool:
             # The first cannot go up nor the last down; the bar never offers them.
-            await lane.run(move_board, board, offset, moved_by=actor)
+            try:
+                await lane.run(move_board, board, offset, moved_by=actor)
+            except BoardError as exc:
+                _announce_line(session, colored(f"Not moved: {exc}.", fg_color=ERROR_COLOR))
             return False
 
         async def _remove(board: Board) -> bool:
@@ -2429,9 +2433,9 @@ async def _category_screen(
 
 async def _pick_moderator_scope(
     session: Session, lane: DatabaseLane, *, redraw_in_place: bool, unicode_style: bool, collapsed: bool
-) -> tuple[str, int | None, str] | None:
-    """Returns `(object_type, object_id, human label)`, or `None` if
-    backed out. `object_id=None` means a blanket grant (design doc);
+) -> tuple[str, int | None, str, str | None] | None:
+    """Returns `(object_type, object_id, human label, permanent identifier)`,
+    or `None` if backed out. `object_id=None` means a blanket grant (design doc);
     narrowing a blanket grant to one Community (design doc §16's
     Community-blanket tier) is `_grant_moderator_screen`'s own
     `[C]ommunity` field now (issue #282), not a question asked here."""
@@ -2482,7 +2486,7 @@ async def _pick_moderator_scope(
         )
         if board is None:
             return None
-        return "board", board.id, f"message board {board.name!r}"
+        return "board", board.id, f"message board {board.name!r}", board.board_id
     elif scope_key == "f":
         area = await pick_item(
             session, await lane.run(list_file_areas, order_by="alphabetical"),
@@ -2493,7 +2497,7 @@ async def _pick_moderator_scope(
         )
         if area is None:
             return None
-        return "file_area", area.id, f"file area {area.name!r}"
+        return "file_area", area.id, f"file area {area.name!r}", area.area_id
     elif scope_key == "c":
         channel = await pick_item(
             session, await lane.run(list_channels),
@@ -2504,7 +2508,7 @@ async def _pick_moderator_scope(
         )
         if channel is None:
             return None
-        return "channel", channel.id, f"chat channel {channel.name!r}"
+        return "channel", channel.id, f"chat channel {channel.name!r}", channel.channel_id
     elif scope_key == "all_boards":
         object_type, label = "board", "all message boards (blanket)"
     elif scope_key == "all_areas":
@@ -2517,7 +2521,7 @@ async def _pick_moderator_scope(
     else:
         _announce_line(session, colored("Not a valid scope.", fg_color=MUTED_COLOR))
         return None
-    return object_type, None, label
+    return object_type, None, label, None
 
 
 async def _ask_moderator_scope_key(
@@ -2629,7 +2633,7 @@ async def _grant_moderator_screen(session: Session, lane: DatabaseLane, actor: U
     header_color = await lane.run(effective_header_color_256)
 
     draft: dict = {
-        "user": None, "object_type": None, "object_id": None, "label": None,
+        "user": None, "object_type": None, "object_id": None, "object_key": None, "label": None,
         "community": None, "preset": "full",
     }
 
@@ -2650,7 +2654,7 @@ async def _grant_moderator_screen(session: Session, lane: DatabaseLane, actor: U
         )
         if scope is None:
             return
-        draft["object_type"], draft["object_id"], draft["label"] = scope
+        draft["object_type"], draft["object_id"], draft["label"], draft["object_key"] = scope
         if draft["object_id"] is not None:
             draft["community"] = None  # a specific object already belongs to its own Community
 
@@ -2741,6 +2745,10 @@ async def _grant_moderator_screen(session: Session, lane: DatabaseLane, actor: U
         label = draft["label"]
         if community is not None:
             label = f"{label} scoped to Community {community.name!r}"
+        # What was picked, however long ago: refused if it is gone by now.
+        in_community = {} if community is None else {
+            "community_id": community.id, "community_key": permanent_id("community", community),
+        }
         # Access presets make nobody a moderator, so nobody joins Operators.
         staff_list_note = "" if draft["preset"] in _ACCESS_PRESETS else " Members see moderators under Operators."
         if draft["object_type"] == _EVERYWHERE:
@@ -2750,7 +2758,7 @@ async def _grant_moderator_screen(session: Session, lane: DatabaseLane, actor: U
                 draft["user"],
                 board_permissions=_moderator_preset_permissions("board", draft["preset"]),
                 channel_permissions=_moderator_preset_permissions("channel", draft["preset"]),
-                granted_by=actor, community_id=community.id if community is not None else None,
+                granted_by=actor, **in_community,
             )
             _announce_line(
                 session, f"Granted {preset_label} on {label} to {draft['user'].username!r}.{staff_list_note}",
@@ -2761,7 +2769,7 @@ async def _grant_moderator_screen(session: Session, lane: DatabaseLane, actor: U
             grant_permissions,
             draft["user"], object_type=draft["object_type"], object_id=draft["object_id"],
             permissions=_moderator_preset_permissions(draft["object_type"], draft["preset"]),
-            granted_by=actor, community_id=community.id if community is not None else None,
+            granted_by=actor, object_key=draft["object_key"], **in_community,
         )
         _announce_line(
             session, f"Granted {preset_label} on {label} to {draft['user'].username!r}.{staff_list_note}",
