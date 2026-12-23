@@ -287,7 +287,10 @@ and error recovery; the receiver asks for data again after a CRC error or a
 frame at the wrong offset, up to a fixed number of times. A transfer ends with
 ZFIN both ways and `OO`, and what the terminal still sends is read off the line
 so it can't arrive as keystrokes. Five Ctrl-X from the caller cancel; a
-transfer NetBBS gives up on sends CAN×10, BS×10 so the terminal stops too.
+transfer NetBBS gives up on sends `*`, CAN×10, BS×11 so the terminal stops too:
+`sz`, once it has read a second ZRINIT, ignores everything before the next `*`.
+A byte that is already buffered is read without yielding, so an upload gives
+everyone else a turn every 256 bytes, and one timer watches a whole subpacket.
 Deliberately left out: sending with CRC-32 (not asked for, since TCP already
 checks every byte), run-length encoding, compression, encryption, remote
 commands, and more than one file per transfer (later files in a batch get
