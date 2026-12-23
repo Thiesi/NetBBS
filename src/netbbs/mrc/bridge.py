@@ -543,6 +543,10 @@ class MrcBridge:
         # disclosure a live mapping change gives (they never saw the
         # join-time notice, since the channel was not bridged then).
         self._notify_on_connect = False
+        # (channel id, username) of callers who were inside when their
+        # channel was bridged and have not been told yet: the link may drop
+        # before they are announced.
+        self._notice_owed: set[tuple[int, str]] = set()
         self._attempts = 0
         self._dropped_outbound = 0
         self._dropped_inbound = 0
@@ -1825,27 +1829,34 @@ class MrcBridge:
             self._announced.pop(channel_id, None)
             self._announced_rooms.pop(channel_id, None)
         self._prune_caller_caches()
-        for mapping in list(self._by_channel.values()):  # may change during a read
-            if not mapping.active:
-                continue
+        active = [mapping for mapping in self._by_channel.values() if mapping.active]
+        active_ids = {mapping.channel.id for mapping in active}
+        self._notice_owed = {owed for owed in self._notice_owed if owed[0] in active_ids}
+        if notify:
+            for mapping in active:
+                already = self._announced.get(mapping.channel.id, {})
+                self._notice_owed.update(
+                    (mapping.channel.id, pid.username) for pid in self._hub.participant_ids(mapping.channel.name)
+                    if pid.username not in already
+                )
+        for mapping in active:
             usernames = {pid.username for pid in self._hub.participant_ids(mapping.channel.name)}
-            already = self._announced.get(mapping.channel.id, {})
-            newcomers = sorted(username for username in usernames if username not in already)
             announced: list[str] = []
             for username in sorted(usernames):
                 await self._ensure_nick_color(username)
                 if self._settings is None or self._state is not MrcState.CONNECTED:
                     # The link went meanwhile. The next connection announces
-                    # everyone, and tells them what `notify` owes them.
-                    self._notify_on_connect = self._notify_on_connect or notify
+                    # everyone, and gives the notices still owed.
                     return
                 if self._announce(mapping, username):
                     announced.append(username)
                     self._identity_notified.discard((mapping.channel.id, username))
                 else:
                     await self._notify_identity_held(mapping, username)
-            if notify and newcomers:
-                await self._notify_bridged(mapping, [name for name in newcomers if name in announced])
+            channel_id = mapping.channel.id
+            owed_here = [username for username in announced if (channel_id, username) in self._notice_owed]
+            self._notice_owed.difference_update((channel_id, username) for username in usernames)
+            await self._notify_bridged(mapping, owed_here)
 
     async def _notify_bridged(
         self, mapping: MrcChannelMapping, usernames: list[str], *, moved_from: str | None = None,

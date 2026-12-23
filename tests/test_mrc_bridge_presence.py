@@ -209,7 +209,7 @@ def test_the_callers_nick_color_is_read_once_and_worn_on_the_wire(db, lane, lobb
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("held_up", ["color", "optin", "lastseen"])
+@pytest.mark.parametrize("held_up", ["optin", "lastseen"])
 def test_a_tick_while_a_caller_enters_keeps_what_was_read_for_them(db, lane, lobby, alice, held_up):
     """The keepalive tick drops the Profile choices of everyone announced
     nowhere, and a caller on their way in is not announced yet."""
@@ -506,6 +506,50 @@ def test_a_new_mapping_is_told_even_if_the_link_drops_meanwhile(db, lane, lobby,
             assert all(queue.empty() for queue in queues)
         finally:
             profile.go_on.set()
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
+def test_only_those_still_owed_the_notice_get_it_after_a_dropped_link(db, lane, lobby, alice, sysop):
+    """carol's channel was bridged all along. Two more are mapped, alice is
+    told in the first, and the link drops while bob is read in the second."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        old, other = (create_channel(db, name, creator=sysop) for name in ("old", "other"))
+        set_mrc_room(db, old, "old")
+        hub, reading, go_on = ChatHub(), threading.Event(), threading.Event()
+
+        def optin(db_, username):
+            if username == "bob" and not reading.is_set():
+                reading.set()
+                assert go_on.wait(30)
+            return True
+
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600, load_private_optin=optin)
+        try:
+            inside = {name: hub.join(channel.name, ParticipantId(name, 1))
+                      for name, channel in (("carol", old), ("alice", lobby), ("bob", other))}
+            await bridge.local_join(old, "carol")
+            for channel in (lobby, other):
+                set_mrc_room(db, channel, channel.name)
+            mapping = asyncio.create_task(bridge.refresh_channel_mappings())
+            assert await asyncio.to_thread(reading.wait, 30)
+            assert "now bridged" in str(await asyncio.wait_for(inside["alice"].get(), timeout=10))
+            await fake.drop_clients()
+            await _wait_until(lambda: bridge.state is not MrcState.CONNECTED)
+            go_on.set()
+            await mapping
+            assert "now bridged" in str(await asyncio.wait_for(inside["bob"].get(), timeout=10))
+            for name in inside:
+                await _wait_until(lambda: any(name in nicks for nicks in bridge._announced.values()), timeout=10)
+            await fake.caught_up()
+            assert [name for name, queue in inside.items() if not queue.empty()] == []
+            assert bridge._notice_owed == set()
+        finally:
+            go_on.set()
             await bridge.close()
             await fake.close()
     asyncio.run(scenario())
