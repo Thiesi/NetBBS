@@ -25,8 +25,8 @@ mirrors `mail_messages` one-to-one, keyed by the letter's id (see
 Query-time authorization reuses the exact same visibility gates normal
 browsing already enforces (`netbbs.net.scan_and_find._new_scan_screen`'s own
 pattern) -- a level/age/community gate for boards and file areas,
-`netbbs.net.chat_flow.list_visible_channels_for` for channels -- so
-search can never be a side-channel revealing a restricted resource's
+`netbbs.net.chat_flow.list_readable_channels_for` for channels, which is
+who may enter one and not who sees it listed (issue #1623) -- so search can never be a side-channel revealing a restricted resource's
 existence or content. Mail is searched only in the caller's own Inbox and
 Sent folder.
 """
@@ -47,6 +47,7 @@ from netbbs.rendering.pipe_codes import strip_pipe_codes
 from netbbs.rendering.post_body import indexed_post_body, plain_post_body
 from netbbs.rendering.reflow import print_wrapped
 from netbbs.storage.database import Database
+from netbbs.timeutil import utc_now_iso
 
 if TYPE_CHECKING:
     # Deferred (not top-level) to avoid a real import cycle: `netbbs.
@@ -150,7 +151,8 @@ def search_posts(db: Database, user: User, query: str, *, limit: int = 20) -> li
     `get_effective_min_age`, the same gate `_new_scan_screen` applies),
     and to posts the board page itself would show: a carried post whose
     author trust suppresses is hidden from search as it is from the feed
-    (design doc §12.8, issue #677)."""
+    (design doc §12.8, issue #677), and so is one past its board's age
+    limit, swept yet or not (issue #1623)."""
     from netbbs.boards.boards import list_boards  # deferred -- see module's TYPE_CHECKING note
     from netbbs.link.enforcement import link_content_visible  # deferred, same cycle
 
@@ -161,9 +163,17 @@ def search_posts(db: Database, user: User, query: str, *, limit: int = 20) -> li
     rows = db.connection.execute(
         """
         SELECT board_id, root_post_id, subject, body FROM post_search
-        WHERE post_search MATCH ? ORDER BY bm25(post_search) LIMIT ?
+        WHERE post_search MATCH ? AND EXISTS (
+            SELECT 1 FROM posts fresh JOIN boards b ON b.id = fresh.board_id
+            WHERE fresh.root_post_id = post_search.root_post_id AND fresh.board_id = post_search.board_id
+              AND fresh.status = 'approved'
+              AND (b.max_post_age_days IS NULL OR fresh.exempt_from_expiry = 1
+                   OR MAX(fresh.created_at, COALESCE((SELECT origin.created_at FROM posts origin WHERE origin.post_id = fresh.root_post_id), fresh.created_at))
+                      >= strftime('%Y-%m-%dT%H:%M:%fZ', ?, '-' || b.max_post_age_days || ' days'))
+        )
+        ORDER BY bm25(post_search) LIMIT ?
         """,
-        (expr, _OVERFETCH_LIMIT),
+        (expr, utc_now_iso(), _OVERFETCH_LIMIT),
     ).fetchall()
 
     boards_by_id = {board.id: board for board in list_boards(db)}
@@ -200,7 +210,8 @@ def search_posts(db: Database, user: User, query: str, *, limit: int = 20) -> li
 
 def search_files(db: Database, user: User, query: str, *, limit: int = 20) -> list[FileSearchHit]:
     """Approved files matching `query`, most relevant first, filtered to
-    areas `user` can currently read -- same gate as `search_posts`."""
+    areas `user` can currently read and to files within their area's age
+    limit -- the same rules as `search_posts`."""
     from netbbs.files.areas import list_file_areas  # deferred -- see module's TYPE_CHECKING note
 
     expr = _match_expression(query)
@@ -210,9 +221,15 @@ def search_files(db: Database, user: User, query: str, *, limit: int = 20) -> li
     rows = db.connection.execute(
         """
         SELECT area_id, file_id, filename, description FROM file_search
-        WHERE file_search MATCH ? ORDER BY bm25(file_search) LIMIT ?
+        WHERE file_search MATCH ? AND EXISTS (
+            SELECT 1 FROM files f JOIN file_areas a ON a.id = f.area_id
+            WHERE f.file_id = file_search.file_id AND f.status = 'approved'
+              AND (a.max_file_age_days IS NULL OR f.exempt_from_expiry = 1
+                   OR f.created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', ?, '-' || a.max_file_age_days || ' days'))
+        )
+        ORDER BY bm25(file_search) LIMIT ?
         """,
-        (expr, _OVERFETCH_LIMIT),
+        (expr, utc_now_iso(), _OVERFETCH_LIMIT),
     ).fetchall()
 
     areas_by_id = {area.id: area for area in list_file_areas(db)}
@@ -238,11 +255,10 @@ def search_channel_messages(
     db: Database, user: User, query: str, *, visible_channels: list[Channel], limit: int = 20
 ) -> list[ChannelMessageSearchHit]:
     """Retained channel scrollback matching `query`, most relevant
-    first, filtered to `visible_channels` -- the caller (`netbbs.net.
-    login_flow`) supplies this via `netbbs.net.chat_flow.
-    list_visible_channels_for(db, user)`, the same call `_new_scan_
-    screen` already makes, rather than this module reaching into chat
-    visibility rules itself and risking the two drifting apart. A carried
+    first, filtered to `visible_channels` -- the caller supplies the
+    channels `user` may read, from `netbbs.net.chat_flow.
+    list_readable_channels_for`, rather than this module reaching into
+    chat's entry rules and risking the two drifting apart. A carried
     message trust suppresses is skipped, as scrollback skips it (issue
     #677)."""
     from netbbs.link.enforcement import link_content_visible  # deferred -- see module's TYPE_CHECKING note

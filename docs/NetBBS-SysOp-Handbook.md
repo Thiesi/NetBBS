@@ -18,6 +18,7 @@ basic familiarity with your server's command line, but no Python programming.
 - [Content and Communities](#content-and-communities)
 - [Door games](#door-games)
 - [NetBBS Link](#netbbs-link)
+- [Chat bot policy](#chat-bot-policy)
 - [MRC chat bridge](#mrc-chat-bridge)
 - [FTN networks (FidoNet, fsxNet)](#ftn-networks-fidonet-fsxnet)
 - [QWKnet networks (DOVE-Net)](#qwknet-networks-dove-net)
@@ -255,7 +256,7 @@ sudo -u netbbs /var/lib/netbbs/.venv/bin/python -m netbbs.admin --db /var/lib/ne
 ```
 
 The interactive admin console asks for the first account and its password
-and/or public key. Use this supported bootstrap tool; `create_test_user.py`
+(at least eight characters) and/or public key. Use this supported bootstrap tool; `create_test_user.py`
 is a development helper. SysOp accounts have level **255**.
 
 > [!IMPORTANT]
@@ -1036,6 +1037,10 @@ access. Deleting one, under **Users ▸ Delete user**, is permanent and
 requires the account's exact name. Existing
 content retains its recorded author label.
 
+If the caller is online, they read that you disabled, blocked or deleted the
+account, and are disconnected. Logging in to a disabled or deleted account
+later only says "Login failed".
+
 Mail and a disabled or pending account:
 
 - A disabled account, and a signup still awaiting approval, receive no mail.
@@ -1189,7 +1194,7 @@ account or another staff member's, but only to look.
 - Whoever can approve accounts, you included, is told on the main menu when
   signups are waiting ("2 accounts awaiting approval").
 - A moderator who may approve posts or uploads anywhere sees
-  **Moderation (n)** on the main menu, with how many wait. It opens one queue
+  **Approvals (n)** (<kbd>A</kbd>) on the main menu, with how many wait. It opens one queue
   across every board and file area their grants cover.
 
 > [!TIP]
@@ -1700,9 +1705,9 @@ it does not make that sender trustworthy.
 > presence, and live relay are implemented. Federation remains private and
 > experimental pending [public-readiness validation](NetBBS-phase4-readiness.md)
 > and independently operated dogfood. Independent implementation
-> compatibility is not yet established. Link Communities are available;
-> cross-node `/dm` invitation chats are not. Cross-node `/msg` and
-> `/private` do work when a live path exists.
+> compatibility is not yet established. Link Communities are available.
+> `/msg`, `/private` and `/dm` reach someone on a linked BBS while a live
+> path to it exists.
 
 In this chapter: [Join and share](#join-and-share) ·
 [Link mail](#link-mail) · [Behind an HTTP proxy](#behind-an-http-proxy) ·
@@ -3947,7 +3952,7 @@ Check the dashboard's:
 - free disk space;
 - recent errors.
 
-Staff and moderators see what waits for them under **Moderation (n)** and on
+Staff and moderators see what waits for them under **Approvals (n)** on the main menu and on
 the Staff console, so a queue can empty while you are away.
 
 Choose welcome/masthead/banner presets through **Settings**; preview before
@@ -4429,7 +4434,7 @@ main menu.
 - Descriptions stay on the normal list.
 - A page holds as many entries as the region has rows, and the keys work as on
   the normal list: type the number, move with the arrow keys, page with
-  <kbd>N</kbd> and <kbd>P</kbd>, and search with <kbd>S</kbd>.
+  <kbd>&lt;</kbd> and <kbd>&gt;</kbd>, and search with <kbd>/</kbd>.
 
 A caller gets the normal list:
 
