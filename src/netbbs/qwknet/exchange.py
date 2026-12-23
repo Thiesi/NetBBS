@@ -90,7 +90,7 @@ PRODUCT = "NetBBS"
 TAGLINE_MARK = "■"
 
 MAX_HELD_MESSAGES = 2000  # per network; the oldest go first
-MAX_HELD_PACKETS = 10  # whole packets per network that could not be read
+MAX_HELD_PACKETS = 10  # whole packets kept per network and sender: the hub's unreadable ones, own ones refused
 HELD_DAYS = 30
 SEEN_DAYS = 365
 OUTBOUND_DAYS = 90  # a row no destination took by then is dropped
@@ -496,9 +496,10 @@ def hold_packet(db: Database, network_id: int, source: str, data: bytes, reason:
         (network_id, source, reason[:300], data, utc_now_iso()),
     )
     db.connection.execute(
-        "DELETE FROM qwknet_held WHERE network_id = ? AND conference IS NULL AND id NOT IN ("
-        "SELECT id FROM qwknet_held WHERE network_id = ? AND conference IS NULL ORDER BY id DESC LIMIT ?)",
-        (network_id, network_id, MAX_HELD_PACKETS),
+        "DELETE FROM qwknet_held WHERE network_id = ? AND conference IS NULL AND source = ? AND id NOT IN ("
+        "SELECT id FROM qwknet_held WHERE network_id = ? AND conference IS NULL AND source = ? "
+        "ORDER BY id DESC LIMIT ?)",
+        (network_id, source, network_id, source, MAX_HELD_PACKETS),
     )
     db.connection.commit()
     _logger.warning("QWKnet: a packet from %s was held: %s", source, reason)

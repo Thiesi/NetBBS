@@ -23,6 +23,7 @@ from netbbs.qwknet.exchange import (
     build_node_packet,
     build_uplink_rep,
     hold_oversized_upload,
+    hold_packet,
     list_held,
     queue_post_if_qwknet,
     toss_hub_packet,
@@ -333,9 +334,13 @@ def test_many_large_posts_in_a_row_do_not_block_the_queue(node, hub, ftp_hub):
     for index in range(55):
         node.write(noise(index, 100_000), f"Large {index}")
     node.write(noise(99, 500), "Small")
+    hold_packet(node.db, node.network.id, "HOMEHUB", b"unreadable", "could not be read")
     poll, taken = ftp_hub([70_000])
     assert poll() == "55 too large for the hub, not sent; sent 1; nothing waiting"
     assert delivered(hub, taken) == ["Small"]
+    # Copies of the newest are kept, and what came from the hub keeps its place.
+    held = node.db.connection.execute("SELECT source, COUNT(*) FROM qwknet_held GROUP BY source ORDER BY source")
+    assert [tuple(row) for row in held] == [("HOMEHUB", 1), ("RELINK", exchange.MAX_HELD_PACKETS)]
 
 
 def test_a_call_cancelled_while_the_database_is_busy_still_records_what_the_hub_took(node):

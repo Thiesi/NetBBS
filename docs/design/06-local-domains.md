@@ -3511,7 +3511,8 @@ sent never goes back to it), nor one whose route names it.
   reason, and the queue goes on. FTP 552 also means a full disk. For a packet
   of 64 KiB or less it is therefore a failed call like any other, and a larger
   single message is passed over: held once the hub takes a packet behind it,
-  offered again next call if none is taken.
+  offered again next call if none is taken. Copies of the newest ten are kept,
+  apart from the hub's own packets that could not be read.
 - **A caller's text stays text** (#1632). Synchronet takes every line starting
   `@` at the top of a message for a kludge, and `To:`, `From:` or `Subject:`
   for a header, skipping blank lines before them. Such a first line goes out
