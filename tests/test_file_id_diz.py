@@ -231,6 +231,23 @@ def test_external_unpacker_lowercase_member_variant_is_tried(tmp_path, monkeypat
     assert _read(archive, "game.lzh") == "found it"
 
 
+@pytest.mark.parametrize("extension", [".lzh", ".lha", ".arj", ".rar"])
+def test_the_full_7zip_is_tried_first_for_what_p7zip_cannot_read(tmp_path, monkeypatch, extension):
+    """Issue #1666: pkgsrc's `7z` reads none of these, `7zz` all of them."""
+    asked = []
+
+    async def run(argv, *, deadline):
+        asked.append(argv[0])
+        return b"a description" if argv[0] == "/bin/7zz" else None
+
+    monkeypatch.setattr(diz, "_run_extractor", run)
+    monkeypatch.setattr(diz.shutil, "which", lambda name: f"/bin/{name}" if name in ("7z", "7zz") else None)
+    archive = tmp_path / "game"
+    archive.write_text("payload")
+    assert _read(archive, "game" + extension) == "a description"
+    assert asked == ["/bin/7zz"]
+
+
 def test_external_unpacker_falls_through_to_the_next_candidate(tmp_path, monkeypatch):
     silent = _fake_tool("import sys; sys.exit(9)")
     working = _fake_tool("import sys; sys.stdout.write('second tool')")

@@ -187,13 +187,16 @@ class ArchiveTool:
 
 _P7ZIP = (ArchiveTool("7z", "archivers/p7zip", "7z"), ArchiveTool("7za", "archivers/p7zip", "7z"),
           ArchiveTool("7zz", "archivers/7-zip", "7z"))
+_FULL_7ZIP = (_P7ZIP[2], *_P7ZIP[:2])
+"""For LHA, ARJ and RAR: pkgsrc's p7zip reads none of them, `7zz` all three
+(issue #1666). Elsewhere `7z` may be the full program, so it is tried too."""
 
 TOOLS: dict[str, tuple[ArchiveTool, ...]] = {
-    "lha": (ArchiveTool("lha", "archivers/lha", "lha"), *_P7ZIP),
+    "lha": (ArchiveTool("lha", "archivers/lha", "lha"), *_FULL_7ZIP),
     "arc": (ArchiveTool("nomarch", "archivers/nomarch", "nomarch"),),
     "7z": _P7ZIP,
-    "rar": (ArchiveTool("unrar", "archivers/unrar", "unrar"), *_P7ZIP),
-    "arj": _P7ZIP,
+    "rar": (ArchiveTool("unrar", "archivers/unrar", "unrar"), *_FULL_7ZIP),
+    "arj": _FULL_7ZIP,
 }
 """Archive kind (`netbbs.ftn.bundle.archive_kind`) -> candidate tools, the
 format's own first. ARC has no 7-Zip support; `nomarch` reads every ARC
@@ -219,15 +222,11 @@ class Member:
 
 
 def missing_tool_text(kind: str) -> str:
-    """"install lha (pkgsrc archivers/lha) or 7z (archivers/p7zip)", for a
-    reason a SysOp reads."""
-    tools = TOOLS.get(kind, ())
-    seen: list[str] = []
-    for tool in tools:
-        if tool.command in ("7za", "7zz"):
-            continue  # 7z stands for the 7-Zip family
-        seen.append(f"{tool.command} (pkgsrc {tool.package})")
-    return "install " + " or ".join(seen)
+    """"install lha (pkgsrc archivers/lha) or 7zz (pkgsrc archivers/7-zip)",
+    for a reason a SysOp reads. The first of the 7-Zip family stands for it."""
+    first_of_style = {tool.style: tool for tool in reversed(TOOLS.get(kind, ()))}
+    return "install " + " or ".join(
+        f"{tool.command} (pkgsrc {tool.package})" for tool in reversed(first_of_style.values()))
 
 
 def _resolve(command: str) -> list[str] | None:
@@ -282,6 +281,9 @@ async def unpack_with_tools(
                 return []
             contents = await _read(tool, prefix, archive, listed, wanted, max_bytes, deadline, workdir, label)
             return list(zip(wanted, contents))
+        styles = {tool.command for tool, _ in installed}
+        if TOOLS[kind][-3:] == _FULL_7ZIP and "7zz" not in styles and styles & {"7z", "7za"}:
+            problems.append(f"pkgsrc's p7zip can't read {KIND_LABELS[kind]}, 7zz (archivers/7-zip) can")
         raise ArchiveError("; ".join(problems))
 
 

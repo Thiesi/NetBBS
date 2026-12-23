@@ -41,6 +41,7 @@ import ssl
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
+from netbbs.optional_deps import why_unavailable
 from netbbs.qwk.packet import MAX_PACKET_ARCHIVE_BYTES
 from netbbs.qwknet.networks import (
     DEFAULT_PORTS,
@@ -108,8 +109,8 @@ def hub_url(network: QwknetNetwork) -> str:
 async def _call_http(network: QwknetNetwork, rep: bytes | None, toss: Toss, on_uploaded) -> CallOutcome:
     try:
         import aiohttp
-    except ImportError:
-        raise TransportError("HTTP needs aiohttp (pip install netbbs[web])") from None
+    except ImportError as exc:
+        raise TransportError(f"HTTP can't be used: {why_unavailable(exc, 'aiohttp', 'web')}") from None
     outcome = CallOutcome()
     url = hub_url(network)
     timeout = aiohttp.ClientTimeout(total=HTTP_TIMEOUT, sock_read=HTTP_READ_TIMEOUT, sock_connect=30)

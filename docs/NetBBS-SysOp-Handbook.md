@@ -73,11 +73,17 @@ Check the version with `python3 --version`: it must say 3.11 or newer.
   ```
 
 - **NetBSD:** use pkgsrc packages such as `python312` and `py312-pip`. A
-  typical pkgin package set is:
+  typical pkgin package set, installed as root, is:
 
   ```sh
-  pkgin install python312 py312-pip rust openssl libffi pkgconf
+  pkgin install python312 py312-pip rust openssl libffi pkgconf sudo
   ```
+
+  A clean NetBSD has neither `pkgin` nor `sudo`. The installer sets up `pkgin`
+  if you choose **Enable installation of binary packages**; you can also run
+  `sysinst` later as root and choose it there. `sudo` needs a rule for your
+  account (`visudo`). Without `sudo`, run the commands below as root, and those
+  that start with `sudo -u netbbs` as `su - netbbs -c "…"`.
 
 <details>
 <summary>Why NetBSD needs Rust and a C compiler</summary>
@@ -85,6 +91,9 @@ Check the version with `python3 --version`: it must say 3.11 or newer.
 The SSH extra uses AsyncSSH and `cryptography`; a source build on NetBSD also
 needs Rust, a C compiler, Python headers, OpenSSL, libffi, and pkgconf.
 Install NetBSD's `comp` set if the C compiler is missing.
+
+Expect the build to take a while: about 40 minutes on six virtual CPUs in
+December 2026.
 
 Build requirements can change with dependency releases; use the
 [cryptography installation requirements](https://cryptography.io/en/latest/installation/)
@@ -426,8 +435,9 @@ managed-DNS admin token.
 | **Shutdown delay** | 60 seconds by default: **Settings ▸ Operating limits**, or `[shutdown] graceful_delay_seconds` |
 
 > [!IMPORTANT]
-> **Manual, on the host.** Download the service example from the same
-> release's source tree. Examples are not installed by the wheel. Adjust paths
+> **Manual, on the host.** Take the service example from the release's **Source
+> code** archive on GitHub, or from its tag. The wheel and the
+> `netbbs-VERSION.tar.gz` file beside it don't contain `examples/`. Adjust paths
 > and account names before installing it;
 > [examples/README.md](../examples/README.md) describes both files.
 
@@ -3480,16 +3490,19 @@ all the setup there is:
 
 | Format | Tool | NetBSD (pkgsrc) | Debian, Ubuntu |
 | --- | --- | --- | --- |
-| LHA | `lha`, or 7-Zip | `archivers/lha` | `lhasa` |
+| LHA | `lha`, or `7zz` | `archivers/lha` or `archivers/7-zip` | `lhasa` |
 | ARC | `nomarch` | `archivers/nomarch` | `nomarch` |
-| 7-Zip, ARJ | `7z`, `7za` or `7zz` | `archivers/p7zip` or `archivers/7-zip` | `7zip` or `p7zip-full` |
-| RAR | `unrar`, or 7-Zip | `archivers/unrar` | `unrar` |
+| 7-Zip | `7zz`, `7z` or `7za` | `archivers/7-zip` or `archivers/p7zip` | `7zip` or `p7zip-full` |
+| ARJ | `7zz` or `7z` | `archivers/7-zip` | `7zip` or `p7zip-full` |
+| RAR | `unrar`, or `7zz` | `archivers/unrar` or `archivers/7-zip` | `unrar` |
 
 On NetBSD, for example:
 
 ```sh
-pkgin install lha nomarch p7zip unrar
+pkgin install lha nomarch 7-zip unrar
 ```
+
+pkgsrc's `p7zip` is a reduced 7-Zip: it reads neither LHA, ARJ nor RAR.
 
 The same tools read `FILE_ID.DIZ` from uploads in these formats. NetBBS runs
 them in a sandbox and reads what they unpack without writing it to disk. It

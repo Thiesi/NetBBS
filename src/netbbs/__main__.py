@@ -65,6 +65,7 @@ from netbbs.net.nodeconfig import ConfigError, LinkConfig, NodeConfig, effective
 from netbbs.net.session_registry import ActiveSessionRegistry
 from netbbs.net.shutdown import SequenceScheduler, run_shutdown_sequence
 from netbbs.net.throttle import LinkRequestThrottle, LoginThrottle
+from netbbs.optional_deps import why_unavailable
 from netbbs.selfupdate import run_scheduled_update_check
 from netbbs.update_apply import RESTART_EXIT_CODE, reconcile_install_at_startup, restart_exit_requested
 from netbbs.storage.database import Database, DatabaseIntegrityError
@@ -413,11 +414,9 @@ async def _start_servers(
     if config.ssh.enabled:
         try:
             import asyncssh  # noqa: F401
-        except ImportError:
-            _logger.warning(
-                "SSH is enabled in configuration but asyncssh is not installed — "
-                "skipping SSH listener (pip install netbbs[ssh])"
-            )
+        except ImportError as exc:
+            _logger.warning("SSH is enabled in configuration but %s — skipping SSH listener",
+                            why_unavailable(exc, "asyncssh", "ssh"))
         else:
             # Import outside the try above: only "asyncssh itself is
             # missing" should produce the "not installed" message. A
@@ -444,11 +443,9 @@ async def _start_servers(
     if config.web.enabled:
         try:
             from netbbs.net.web import WebServer
-        except ImportError:
-            _logger.warning(
-                "web is enabled in configuration but aiohttp is not installed — "
-                "skipping web listener (pip install netbbs[web])"
-            )
+        except ImportError as exc:
+            _logger.warning("web is enabled in configuration but %s — skipping web listener",
+                            why_unavailable(exc, "aiohttp", "web"))
         else:
             await _start_one(
                 "web",
@@ -464,11 +461,9 @@ async def _start_servers(
     if config.link.enabled:
         try:
             from netbbs.link.transport import LinkServer
-        except ImportError:
-            _logger.warning(
-                "Link is enabled in configuration but aiohttp is not installed — "
-                "skipping Link listener (pip install netbbs[web])"
-            )
+        except ImportError as exc:
+            _logger.warning("Link is enabled in configuration but %s — skipping Link listener",
+                            why_unavailable(exc, "aiohttp", "web"))
         else:
             assert link_node is not None  # run() constructs it exactly when config.link.enabled
             if own_hello_provider is None:
@@ -1398,15 +1393,13 @@ async def run(
         if config.web.enabled:
             try:
                 import aiohttp  # noqa: F401  -- the endpoint's own dependency
-            except ImportError:
+            except ImportError as exc:
                 # The web listener will be skipped below for the same
                 # reason, and a node that advertises transfer links with
                 # nothing serving them is worse than one that never
                 # mentions them (Codex review).
-                _logger.warning(
-                    "web is enabled in configuration but aiohttp is not installed -- "
-                    "file transfer links are unavailable"
-                )
+                _logger.warning("web is enabled in configuration but %s — file transfer links are unavailable",
+                                why_unavailable(exc, "aiohttp", "web"))
             else:
                 from netbbs.net.file_transfer import TransferGateway, TransferGrants
 
@@ -1512,11 +1505,9 @@ async def run(
                 import aiohttp
 
                 from netbbs.link.sync import run_link_sync
-            except ImportError:
-                _logger.warning(
-                    "Link is enabled but aiohttp is not installed — "
-                    "skipping the Link sync task (pip install netbbs[web])"
-                )
+            except ImportError as exc:
+                _logger.warning("Link is enabled but %s — skipping the Link sync task",
+                                why_unavailable(exc, "aiohttp", "web"))
             else:
                 assert own_hello_provider is not None
                 # trust_env=True: honor HTTP_PROXY/HTTPS_PROXY/NO_PROXY so a
