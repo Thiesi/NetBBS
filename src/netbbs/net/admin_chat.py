@@ -1140,8 +1140,12 @@ async def _channel_members_screen(
             if await lane.run(is_member, channel, target):
                 _announce_line(session, f"{target.username} is a member already.")
             else:
-                await lane.run(add_member, channel, target, granted_by=actor)
-                _announce_line(session, f"{target.username} is now a member of {channel.name!r}.")
+                try:
+                    await lane.run(add_member, channel, target, granted_by=actor)
+                except MembershipError as exc:  # the channel was deleted meanwhile (issue #1626)
+                    _announce_line(session, colored(f"Not added: {exc}.", fg_color=MUTED_COLOR))
+                else:
+                    _announce_line(session, f"{target.username} is now a member of {channel.name!r}.")
         return await refresh()
 
     last_stable_id: int | None = None
@@ -1197,7 +1201,11 @@ async def _channel_members_screen(
             else:
                 _announce_line(session, f"Withdrew {name}'s invitation.")
             continue
-        await lane.run(remove_member, channel, target, removed_by=actor)
+        try:
+            await lane.run(remove_member, channel, target, removed_by=actor)
+        except MembershipError as exc:  # as when adding
+            _announce_line(session, colored(f"Not removed: {exc}.", fg_color=MUTED_COLOR))
+            return
         _announce_line(session, f"{name} is no longer a member of {channel.name!r}.")
         if chat_hub is not None:
             await put_out_former_member(lane, chat_hub, channel, target)

@@ -22,10 +22,10 @@ from netbbs.chat import (
     list_members,
     membership_entries,
 )
-from netbbs.chat.channels import create_channel, get_channel_by_name, list_channels
+from netbbs.chat.channels import create_channel, delete_channel, get_channel_by_name, list_channels
 from netbbs.moderation import ChannelPermission
 from netbbs.moderation.roles import grant_permissions
-from netbbs.net import admin_chat, chat_flow
+from netbbs.net import admin_chat, admin_users, chat_flow
 from netbbs.rendering import strip_ansi
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
@@ -240,6 +240,25 @@ def test_a_member_taken_off_the_list_while_inside_is_put_out_at_once(db, lane, s
     asyncio.run(scenario())
     assert hub.participant_count("vip") == 0
     assert "removed" in _text(inside)
+
+
+@pytest.mark.parametrize("adding", [True, False])
+def test_a_channel_deleted_while_its_list_is_open_is_said_to_be_gone(db, lane, sysop, alice, monkeypatch, adding):
+    channel = create_channel(db, "ops", creator=sysop, members_only=True)
+    add_member(db, channel, sysop if adding else alice, granted_by=sysop)
+
+    async def _deleted_meanwhile(*args, **kwargs):
+        delete_channel(db, channel, deleted_by=sysop)
+        return alice if adding else True
+
+    monkeypatch.setattr(*(
+        (admin_users, "_pick_target_user") if adding else (admin_chat, "prompt_yes_no")
+    ), _deleted_meanwhile)
+    session = ConsoleSession(["a", "b"] if adding else ["0", "1"])
+    asyncio.run(admin_chat._channel_members_screen(session, lane, sysop, channel, chat_hub=None))
+
+    shown = _text(session) + _announced_text(session)
+    assert ("Not added" if adding else "Not removed") in shown and "no longer exists" in shown
 
 
 def test_a_manager_taken_off_the_list_may_stay(db, lane, sysop, alice):
