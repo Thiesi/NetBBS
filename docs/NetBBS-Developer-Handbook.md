@@ -36,7 +36,7 @@ a BBS. A door does not need to implement Link merely to publish game results;
 use the outbound hook. NetBBS has no general external plugin API granting
 arbitrary access to accounts, private mail, or administration.
 
-Current compatibility identifiers are **door API 4**, durable **Link envelope
+Current compatibility identifiers are **door API 5**, durable **Link envelope
 version 1**, and **real-time Link protocol version 4**. They version different
 contracts; none is interchangeable with the package version. Link v1 is still
 a pre-freeze protocol. Independent interoperability is unclaimed pending
@@ -80,7 +80,7 @@ directories for experiments.
    `_load_door_info`, input helpers, `out_line`/`out_prompt`, and main loop
    show a complete stdlib-only application. Run the installed example with
    `python -m netbbs.doors.bundled.retro_trivia` in a real terminal.
-2. Register that bundled example through **SysOp → Content → Doors → Gallery**
+2. Register that bundled example through **Content ▸ Doors ▸ Gallery**
    and play it over the caller transports you intend to support.
 3. For your own program, use the **native-stdio** or **native-python-module**
    template. Set the absolute interpreter/executable, argv, and persistent
@@ -645,6 +645,9 @@ All paths below have prefix `/link/v1`. The braces are path parameters.
 | POST `/peers/{fingerprint}` | Authenticated peer discovery |
 | POST `/inventory/{fingerprint}` | Signed bounded catch-up request |
 | POST `/trust-pull/{fingerprint}` | Pull authorized trust material |
+| POST `/trust-deposit/{fingerprint}` | Leave one's own signed trust objects with the node that relays for it |
+| POST `/attestation-bundle` | Deliver an issuer's sealed attestation snapshot; the bundle authenticates itself |
+| POST `/identities/{fingerprint}` | Fetch the hello bundles held for named fingerprints |
 | POST `/file-chunk/{fingerprint}` | Request bounded file bytes and signed response metadata |
 | POST `/relay-consent/{fingerprint}` | Negotiate relay consent |
 | POST `/relay-mailbox/{fingerprint}/deposit` | Deposit relayed work for an unreachable recipient |
@@ -781,9 +784,9 @@ two-way exchange explicit without relying on discovery scheduling.
 2. In two separate terminals using the environment's interpreter, change to
    `node-a` or `node-b` and run `python -m netbbs --config netbbs.toml`.
    The full-peer warning is expected for these loopback configurations.
-3. Connect to each Telnet port and open **SysOp → Link status**. Confirm the
+3. Connect to each Telnet port and open **Operations ▸ Link status**. Confirm the
    peer identities. Record the fingerprints before testing restart.
-4. On A, create a board through **Content → Message boards**, then use its
+4. On A, create a board through **Content ▸ Message boards**, then use its
    **Link this board** action. Review and save the settings shown by the
    current editor. Post a new message after promotion.
 5. On B, inspect/carry the linked resource as needed and browse the materialized
@@ -946,7 +949,7 @@ Use `python -m netbbs --help` for the complete installed CLI.
 Every `[link]` policy key (seeds, sync interval, relay consent and capacity,
 peer and carried-resource caps, catalogue and transfer limits, request rate,
 diagnostic retention, live-relay bounds), all of `[throttle]` and all of
-`[shutdown]` can also be set from **Settings → Network & login limits**
+`[shutdown]` can also be set from **Settings ▸ Operating limits**
 (`netbbs.net.policy_settings`, issue #730). Per key: an explicit TOML or CLI
 value wins (`NodeConfig.explicit_keys` records which keys were supplied), then
 a console value stored in `node_config` as `policy.<section>.<name>`, then the
