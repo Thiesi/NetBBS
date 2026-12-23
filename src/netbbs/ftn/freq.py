@@ -60,6 +60,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from netbbs.files.areas import FileArea, list_file_areas
+from netbbs.files.storage import storage_path_for
 from netbbs.ftn.address import FtnAddress, parse_address
 from netbbs.ftn.binkp import MAX_FILE_BYTES, BatchContext, OutgoingFile, SessionResult, safe_file_name
 from netbbs.ftn.networks import FtnNetwork
@@ -259,7 +260,7 @@ def _servable_files(db: Database, areas: list[FileArea]) -> list[_Servable]:
     files = []
     for area in areas:
         rows = db.connection.execute(
-            "SELECT f.filename, f.size_bytes, f.created_at, f.description, f.storage_path FROM files f "
+            "SELECT f.filename, f.size_bytes, f.created_at, f.description, f.sha256 FROM files f "
             "JOIN file_areas a ON a.id = f.area_id WHERE f.area_id = ? AND f.status = 'approved' AND ("
             "f.exempt_from_expiry = 1 OR a.max_file_age_days IS NULL "
             "OR julianday(f.created_at) >= julianday(?) - a.max_file_age_days) "
@@ -267,7 +268,7 @@ def _servable_files(db: Database, areas: list[FileArea]) -> list[_Servable]:
             (area.id, now),
         ).fetchall()
         files.extend(_Servable(area.name, row["filename"], row["size_bytes"], row["created_at"], row["description"],
-                               row["storage_path"]) for row in rows)
+                               str(storage_path_for(db, row["sha256"]))) for row in rows)
     return files
 
 
