@@ -121,6 +121,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1462,6 +1463,28 @@ def _discard_incomplete_backup(destination: Path, exc: BaseException) -> None:
                           "Remove it manually before retrying.") from exc
 
 
+def _make_private(archive: Path, manifest: dict) -> None:
+    """Take every other user's access away from an archive's content (issue
+    #1668): the directory's own mode no longer protects a copy made
+    elsewhere. Captured door installations keep their modes, which their
+    games may depend on."""
+    if os.name != "posix":
+        return
+    kept = archive / _DOOR_INSTALLS_DIRNAME if manifest.get("door_installs") is not None else None
+    for directory, subdirectories, files in os.walk(archive):
+        here = Path(directory)
+        if here == archive and kept is not None and kept.name in subdirectories:
+            subdirectories.remove(kept.name)
+        for path in (here, *(here / name for name in files)):
+            if not path.is_symlink():
+                path.chmod(stat.S_IMODE(path.stat().st_mode) & 0o700)
+
+
+def _write_private(path: Path, text: str) -> None:
+    path.touch(mode=0o600)
+    path.write_text(text)
+
+
 def create_backup(*, db_path: Path, identity_dir: Path, destination: Path,
                   voidrunner_save_dir: Path | None = None, trigger: str = "manual") -> Path:
     """
@@ -1523,7 +1546,7 @@ def create_backup(*, db_path: Path, identity_dir: Path, destination: Path,
     if destination.resolve().is_relative_to(node_lunar_lander_dir(db_path)):
         # A restore moves that whole directory, backups and all.
         raise BackupError("A backup destination cannot be inside the Lunar Lander records directory.")
-    destination.mkdir(parents=True)
+    destination.mkdir(mode=0o700, parents=True)
 
     checksums = {}
     try:
@@ -1623,6 +1646,7 @@ def create_backup(*, db_path: Path, identity_dir: Path, destination: Path,
         _validate_door_outbound_component(destination, manifest)
         _validate_bot_state_component(destination, manifest)
         (destination / _MANIFEST_FILENAME).write_text(json.dumps(manifest, indent=2))
+        _make_private(destination, manifest)
     except BaseException as exc:
         _discard_incomplete_backup(destination, exc)
         raise
@@ -2169,8 +2193,10 @@ def _game_data_entries(directory: Path) -> list[Path]:
 
 
 def _switch_game(staged_path: Path, live_path: Path, rollback_dir: Path) -> None:
+    # One at a time: `mode` applies to the last directory only.
+    rollback_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     old = rollback_dir / "voidrunner"
-    old.mkdir(parents=True)
+    old.mkdir(mode=0o700)
     live_path.mkdir(parents=True, exist_ok=True)
     moved = []
     try:
@@ -2198,7 +2224,7 @@ def _switch_one(name: str, staged_path: Path | None, live_path: Path, rollback_d
         # and switching absence over a dangling link would leave it in place
         # for its target to come back to, holding a generation this restore
         # replaced.
-        rollback_dir.mkdir(parents=True, exist_ok=True)
+        rollback_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         live_path.rename(rollback_dir / name)
         moved = True
     try:
@@ -2403,7 +2429,7 @@ def restore_backup(*, source: Path, db_path: Path, identity_dir: Path,
                 _require_not_in_use(path)
         if target:
             leases.enter_context(_voidrunner_maintenance(target))
-        staging_dir.mkdir(parents=True)
+        staging_dir.mkdir(mode=0o700, parents=True)
         try:
             # `door-installs` is capture-only: restore never writes it back,
             # so staging it buys nothing and costs plenty. It also actively
@@ -2419,14 +2445,23 @@ def restore_backup(*, source: Path, db_path: Path, identity_dir: Path,
             # database snapshot and make a good backup unrestorable.
             skip = ({_DOOR_INSTALLS_DIRNAME}
                     if manifest.get("door_installs") is not None else set())
-            shutil.copytree(source, staging_dir, dirs_exist_ok=True,
-                            ignore=lambda directory, names:
-                            skip if Path(directory).resolve() == source.resolve() else set())
+            # Entry by entry: copying the archive as a whole would give
+            # staging the archive's mode, and an older one may be open to
+            # everyone.
+            for entry in source.iterdir():
+                if entry.name in skip:
+                    continue
+                if entry.is_dir():
+                    shutil.copytree(entry, staging_dir / entry.name)
+                else:
+                    shutil.copy2(entry, staging_dir / entry.name)
             staged_manifest = _validate_backup_source(staging_dir, allow_migrate=True)
+            _make_private(staging_dir, {})  # an archive from before it was private
             plan = _restore_switch_plan(staging_dir, db_path, identity_dir,
                                         _database_filename_from_manifest(staged_manifest))
             if target:
-                shutil.copytree(staging_dir / _VOIDRUNNER_DIRNAME, game_stage)
+                game_stage.mkdir(mode=0o700, parents=True)
+                shutil.copytree(staging_dir / _VOIDRUNNER_DIRNAME, game_stage, dirs_exist_ok=True)
                 # Verify the final filesystem-local staging copy too.
                 for relative in staged_manifest["voidrunner"]["files"]:
                     if _sha256_of_file(game_stage / relative) != staged_manifest["checksums"][f"voidrunner/{relative}"]:
@@ -2434,6 +2469,7 @@ def restore_backup(*, source: Path, db_path: Path, identity_dir: Path,
                 plan.append(("voidrunner", game_stage, target))
             for key, path in war_targets.items():
                 staged = war_stages[key]
+                staged.touch(mode=0o600, exist_ok=False)
                 shutil.copy2(staging_dir / _WAR_DIALER_DIRNAME / (key + ".db"), staged)
                 expected_hash = staged_manifest["checksums"][f"{_WAR_DIALER_DIRNAME}/{key}.db"]
                 if _sha256_of_file(staged) != expected_hash:
@@ -2468,16 +2504,16 @@ def restore_backup(*, source: Path, db_path: Path, identity_dir: Path,
                                       f"the previous generation: {exc}") from exc
             if war_targets:
                 try:
-                    rollback_dir.mkdir(parents=True, exist_ok=True)
-                    (rollback_dir / "war-dialer-rollback.json").write_text(json.dumps(
+                    rollback_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    _write_private(rollback_dir / "war-dialer-rollback.json", json.dumps(
                         {name: value for name, value in external.items() if name.startswith("war-dialer-")}, indent=2))
                 except OSError as exc:
                     raise BackupError(f"Restored data is in place, but rollback metadata could not be written; "
                                       f"see {state_path} before restarting.") from exc
             if game_rollback and game_rollback.exists():
                 try:
-                    rollback_dir.mkdir(parents=True, exist_ok=True)
-                    (rollback_dir / "voidrunner-rollback.json").write_text(json.dumps(external["voidrunner"], indent=2))
+                    rollback_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    _write_private(rollback_dir / "voidrunner-rollback.json", json.dumps(external["voidrunner"], indent=2))
                 except OSError as exc:
                     raise BackupError(f"Restored data is in place, but rollback metadata could not be written; "
                                       f"see {state_path} for manual recovery before restarting.") from exc
