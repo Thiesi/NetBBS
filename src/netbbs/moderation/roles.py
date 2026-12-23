@@ -211,8 +211,9 @@ def grant_permissions(
             )
         else:
             db.connection.execute(
-                "UPDATE moderator_grants SET permissions = ? WHERE id = ?",
-                (row["permissions"] | int(permissions), row["id"]),
+                "UPDATE moderator_grants SET permissions = ?, granted_by_user_id = ?, granted_by_label = NULL "
+                "WHERE id = ?",
+                (row["permissions"] | int(permissions), granted_by.id, row["id"]),
             )
         record_action_without_commit(
             db,
@@ -272,8 +273,9 @@ def grant_everywhere(
                 )
             else:
                 db.connection.execute(
-                    "UPDATE moderator_grants SET permissions = ? WHERE id = ?",
-                    (row["permissions"] | int(permissions), row["id"]),
+                    "UPDATE moderator_grants SET permissions = ?, granted_by_user_id = ?, granted_by_label = NULL "
+                    "WHERE id = ?",
+                    (row["permissions"] | int(permissions), granted_by.id, row["id"]),
                 )
             record_action_without_commit(
                 db, actor=granted_by, action="grant", object_type=object_type, object_id=None,

@@ -29,6 +29,7 @@ from netbbs.moderation.roles import (
     BoardPermission,
     ChannelPermission,
     get_grant,
+    grant_everywhere,
     grant_permissions,
     list_grants_for_user,
 )
@@ -160,6 +161,22 @@ def test_placing_it_again_replaces_the_deleted_persons_name(db, sysop, kim, alic
     assert (ban.imposed_by_user_id, ban.imposed_by_label) == (sysop.id, None)
     member = db.connection.execute("SELECT granted_by_user_id, granted_by_label FROM channel_members").fetchone()
     assert tuple(member) == (sysop.id, None)
+
+
+def test_adding_to_a_grant_replaces_the_deleted_persons_name(db, sysop, kim, alice):
+    board = create_board(db, "general", creator=sysop)
+    for giver in (kim, sysop):
+        grant_permissions(db, alice, object_type="board", object_id=board.id, granted_by=giver,
+                          permissions=BoardPermission.EDIT if giver is kim else BoardPermission.APPROVE)
+        grant_everywhere(db, alice, board_permissions=BoardPermission.EDIT,
+                         channel_permissions=ChannelPermission.MODERATE, granted_by=giver)
+        if giver is kim:
+            delete_user(db, kim, deleted_by=sysop)
+            assert {grant.granted_by_label for grant in list_grants_for_user(db, alice)} == {"kim"}
+
+    grants = list_grants_for_user(db, alice)
+    assert len(grants) == 4
+    assert {(grant.granted_by_user_id, grant.granted_by_label) for grant in grants} == {(sysop.id, None)}
 
 
 # -- the console -------------------------------------------------------------------

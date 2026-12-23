@@ -17,7 +17,7 @@ import pytest
 
 from netbbs import communities as communities_module
 from netbbs import mail as mail_module
-from netbbs.activity import is_following
+from netbbs.activity import follow, is_following
 from netbbs.auth.users import SYSOP_LEVEL, create_user
 from netbbs.boards.boards import BoardError, create_board, delete_board, get_board_by_id, move_board, update_board
 from netbbs.boards.posts import (
@@ -77,11 +77,12 @@ from netbbs.moderation.roles import (
     grant_permissions,
     list_grants_for_user,
 )
-from netbbs.net import board_flow, file_flow, ftn_console
+from netbbs.net import admin_chat, board_flow, file_flow, ftn_console
 from netbbs.net.notices import pending_notices
 from netbbs.row_identity import permanent_id
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
+from tests.test_admin_flow import FakeSession as ConsoleSession
 from tests.test_board_list_and_reader import FakeSession as BoardSession
 from tests.test_file_flow_remote import FakeSession as FileSession
 from tests.test_ftn_netmail_extras import ATTR_FILE_ATTACHED, _netmail, _packet, _toss_session
@@ -330,6 +331,47 @@ def test_changing_or_deleting_a_deleted_file_area_leaves_its_successor_alone(db,
         delete_file_area(db, old, deleted_by=sysop)
 
     assert get_file_area_by_area_id(db, new.area_id) == new
+
+
+@pytest.mark.parametrize("filled", [False, True])
+def test_unfollowing_a_deleted_file_area_keeps_following_its_successor(db, lane, sysop, alice, filled):
+    """From the empty screen and from the list."""
+    area = create_file_area(db, "Uploads", creator=sysop)
+    if filled:
+        upload_file(db, area, sysop, "game.zip", b"game")
+    follow(db, alice, "file_area", area.id)
+
+    class _ReplacedWhileReading(FileSession):
+        async def read_key(self, echo=True):
+            if not made:
+                delete_file_area(db, area, deleted_by=sysop)
+                made.append(create_file_area(db, "Staff files", creator=sysop))
+                follow(db, alice, "file_area", made[0].id)
+            return await super().read_key(echo)
+
+    made = []
+    session = _ReplacedWhileReading(["f"])
+    asyncio.run(file_flow._show_area(session, lane, area, alice))
+
+    assert made[0].id == area.id
+    assert is_following(db, alice, "file_area", area.id)
+    assert "This file area no longer exists." in "".join(pending_notices(session))
+
+
+def test_lifting_a_ban_on_a_channel_deleted_meanwhile_says_so(db, lane, sysop, alice, monkeypatch):
+    channel = create_channel(db, "lobby", creator=sysop)
+    ban_user(db, channel, alice, duration=None, reason=None, banned_by=sysop)
+
+    async def _yes_but_deleted_meanwhile(session, question, *, default):
+        delete_channel(db, channel, deleted_by=sysop)
+        return True
+
+    monkeypatch.setattr(admin_chat, "prompt_yes_no", _yes_but_deleted_meanwhile)
+    session = ConsoleSession(["0", "1"])
+    asyncio.run(admin_chat._channel_restrictions_screen(session, lane, sysop, channel))
+
+    shown = "".join(session.written) + "".join(pending_notices(session))
+    assert "Not lifted" in shown and "no longer exists" in shown
 
 
 def test_the_file_area_screen_closes_when_its_area_is_replaced(db, lane, sysop, alice):
