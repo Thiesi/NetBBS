@@ -714,17 +714,20 @@ class UplinkRep:
     text_bytes: int = 0
 
 
-def build_uplink_rep(db: Database, network: QwknetNetwork, *, budget: int = MAX_REP_TEXT_BYTES) -> UplinkRep:
-    """The reply packet for the hub: queued posts after `uplink_seq` that
-    did not come from the hub, up to `MAX_REP_MESSAGES` and `budget` bytes
+def build_uplink_rep(
+    db: Database, network: QwknetNetwork, *, budget: int = MAX_REP_TEXT_BYTES, after: int = 0,
+) -> UplinkRep:
+    """The reply packet for the hub: queued posts after `uplink_seq`, and
+    after `after`, that did not come from the hub, up to `MAX_REP_MESSAGES` and `budget` bytes
     of text, but at least one."""
+    start = max(network.uplink_seq, after)
     rows = db.connection.execute(
         "SELECT * FROM qwknet_outbound WHERE network_id = ? AND seq > ? AND from_uplink = 0 ORDER BY seq LIMIT ?",
-        (network.id, network.uplink_seq, MAX_REP_MESSAGES),
+        (network.id, start, MAX_REP_MESSAGES),
     ).fetchall()
     boards = network_conferences(db, network.id)
     replies: list[OutgoingReply] = []
-    upto = network.uplink_seq
+    upto = start
     used = 0
     for row in rows:
         out = _outgoing(db, network, row, boards, network.hub_id)

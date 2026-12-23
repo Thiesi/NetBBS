@@ -3859,7 +3859,9 @@ list shows what the last call came to; a failed call is tried again after a
 few minutes. A packet that can't be read, or that names another BBS, is held
 whole under <kbd>H</kbd> **Held**. A large backlog goes up in parts over
 several calls. If the hub refuses even a single post as too large, a copy is
-held there with the reason; the post stays on your board.
+held there with the reason; the post stays on your board. An FTP hub answers
+the same when its disk is full, so there a post is held only once the hub has
+taken a later one.
 
 ### Carry conferences
 

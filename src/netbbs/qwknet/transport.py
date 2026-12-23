@@ -63,7 +63,12 @@ class TransportError(Exception):
 
 
 class PacketTooLarge(TransportError):
-    """The hub refused the reply packet for its size; nothing of it was used."""
+    """The hub refused the reply packet for its size; nothing of it was used.
+    `maybe_full`: its answer would be the same with a full disk."""
+
+    def __init__(self, reason: str, *, maybe_full: bool = False) -> None:
+        super().__init__(reason)
+        self.maybe_full = maybe_full
 
 
 @dataclass
@@ -212,11 +217,12 @@ class _FtpCall:
         try:
             self.ftp.storbinary(f"STOR {self.network.hub_id.lower()}.rep", io.BytesIO(rep))
         except ftplib.error_perm as exc:
+            reason = f"the hub refused the reply packet: {_reply(exc)}"
             # 552 is also what a hub says whose disk or quota is full. No size
             # limit is this small (a NetBBS hub's can't be set lower).
-            for_size = str(exc).startswith("552") and len(rep) > MIN_REP_KIB * 1024
-            refused = PacketTooLarge if for_size else TransportError
-            raise refused(f"the hub refused the reply packet: {_reply(exc)}") from exc
+            if str(exc).startswith("552") and len(rep) > MIN_REP_KIB * 1024:
+                raise PacketTooLarge(reason, maybe_full=True) from exc
+            raise TransportError(reason) from exc
 
     def download(self) -> bytes | None:
         assert self.ftp is not None

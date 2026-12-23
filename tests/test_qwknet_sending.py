@@ -36,7 +36,7 @@ from netbbs.qwknet.networks import (
     save_network,
     save_node,
 )
-from netbbs.qwknet.transport import CallOutcome, PacketTooLarge, _FtpCall
+from netbbs.qwknet.transport import CallOutcome, PacketTooLarge, TransportError, _FtpCall
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
 
@@ -265,6 +265,64 @@ def test_a_hub_with_a_full_disk_gets_everything_once_it_has_room(node, hub):
     finally:
         lane.close()
     assert delivered(hub, taken) == subjects
+
+
+def test_large_posts_are_not_set_aside_while_the_disk_is_full(node, hub):
+    subjects = ["Large 1", "Large 2", "Small", "Large 3"]
+    for index, subject in enumerate(subjects):
+        node.write(noise(index, 120_000 if "Large" in subject else 500), subject)
+    room = [0]
+    poll, taken, lane = ftp_poll(node, room)
+    try:
+        assert poll().startswith("failed: the hub refused the reply packet: 552")
+        assert list_held(node.db, node.network.id) == []
+        room[0] = 10_000_000
+        assert poll() == "sent 4; nothing waiting"
+    finally:
+        lane.close()
+    assert delivered(hub, taken) == subjects
+
+
+def test_a_post_an_ftp_hub_never_takes_is_held_once_it_took_a_later_one(node, hub):
+    node.write(noise(1, 500), "One")
+    node.write(noise(2, 120_000), "Huge")
+    poll, taken, lane = ftp_poll(node, [70_000])
+    try:
+        assert poll() == "sent 1; nothing waiting"
+        # Nothing behind it: its disk may be full. Fetching goes on.
+        assert poll() == "1 refused, offered again next time; sent nothing; nothing waiting"
+        assert list_held(node.db, node.network.id) == []
+        node.write(noise(3, 500), "Three")
+        assert poll() == "1 too large for the hub, held; sent 1; nothing waiting"
+        assert poll() == "sent nothing; nothing waiting"
+    finally:
+        lane.close()
+    assert delivered(hub, taken) == ["One", "Three"]
+    (held,) = list_held(node.db, node.network.id)
+    assert "'Huge' by Carrier" in held.reason
+
+
+@pytest.mark.parametrize("refusal", ["413", "552"])
+def test_a_size_the_hub_took_is_remembered_though_the_download_failed(node, refusal):
+    for index in range(8):
+        node.write(noise(index, 30_000), f"Post {index}")
+    offered = []
+
+    async def call(network, rep, toss, *, on_uploaded=None):
+        offered.append(len(rep))
+        if len(rep) > 70_000:
+            raise PacketTooLarge(refusal, maybe_full=refusal == "552")
+        await on_uploaded()
+        raise TransportError("the hub answered 500 to the download")
+
+    lane = DatabaseLane(node.db.path)
+    mailer = QwknetMailer(lane, call=call)
+    try:
+        for _ in range(2):
+            asyncio.run(mailer.poll(get_network(node.db, node.network.id)))
+    finally:
+        lane.close()
+    assert [size > 70_000 for size in offered] == [True, True, False, False]
 
 
 def test_an_ftp_hub_with_a_size_limit_gets_smaller_packets(node, hub):

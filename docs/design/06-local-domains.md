@@ -3508,9 +3508,10 @@ sent never goes back to it), nor one whose route names it.
 - **A hub that refuses the size** (HTTP 413, FTP 552) is offered half as much
   in the same call, and no more than it took from then on until this node
   restarts. A single message it still refuses is held as a packet with the
-  reason, and the queue goes on. FTP 552 also means a full disk, so for a
-  packet of 64 KiB or less it is a failed call like any other: nothing is held
-  and everything is offered again later.
+  reason, and the queue goes on. FTP 552 also means a full disk. For a packet
+  of 64 KiB or less it is therefore a failed call like any other, and a larger
+  single message is passed over: held once the hub takes a packet behind it,
+  offered again next call if none is taken.
 - **A caller's text stays text** (#1632). Synchronet takes every line starting
   `@` at the top of a message for a kludge, and `To:`, `From:` or `Subject:`
   for a header, skipping blank lines before them. Such a first line goes out
