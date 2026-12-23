@@ -241,6 +241,7 @@ def test_list_boards_activity_reflects_a_fresh_edit_of_an_old_post(db, alice):
     old_post = create_post(db, board, alice, "Subject", "v1")
     db.connection.execute("UPDATE posts SET created_at = ? WHERE id = ?", ("2020-01-01T00:00:00.000000Z", old_post.id))
     db.connection.execute("UPDATE boards SET created_at = ? WHERE name = ?", ("2020-01-01T00:00:00.000000Z", "general"))
+    db.connection.commit()
     other_post = create_post(db, other, alice, "Other", "body")  # newer than the (backdated) edit target
     db.connection.commit()
 

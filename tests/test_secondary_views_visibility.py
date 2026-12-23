@@ -21,6 +21,8 @@ from netbbs.net.file_transfer import DOWNLOAD, TransferError, TransferGrants, re
 from netbbs.qwk.offline import build_caller_packet
 from netbbs.qwk.packet import read_packet
 from netbbs.search import search_files, search_posts
+from netbbs.moderation import ChannelPermission
+from netbbs.moderation.roles import grant_permissions
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
 from tests.test_search import _run_main_menu, _visible_text
@@ -82,6 +84,19 @@ def test_find_shows_chat_of_a_members_only_channel_to_its_members(db, lane, syso
 
     assert "zebra crossing" not in _find(db, lane, alice, "zebra")
     assert "zebra crossing" in _find(db, lane, bob, "zebra")
+
+
+def test_find_shows_chat_of_a_members_only_channel_to_whoever_may_enter_it_by_right(db, lane, sysop, alice, bob):
+    """A SysOp, and a manager of its members, without being on its list (issue #1629)."""
+    channel = _channel(db, sysop, "zebra crossing", members_only=True)
+    grant_permissions(db, alice, object_type="channel", object_id=channel.id,
+                      permissions=ChannelPermission.MANAGE_MEMBERS, granted_by=sysop)
+    grant_permissions(db, bob, object_type="channel", object_id=channel.id,
+                      permissions=ChannelPermission.MODERATE, granted_by=sysop)
+
+    assert "zebra crossing" in _find(db, lane, sysop, "zebra")
+    assert "zebra crossing" in _find(db, lane, alice, "zebra")
+    assert "zebra crossing" not in _find(db, lane, bob, "zebra")
 
 
 def test_find_neither_uses_up_nor_counts_a_pending_invitation(db, lane, sysop, alice):

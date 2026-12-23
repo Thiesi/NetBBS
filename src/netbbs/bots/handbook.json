@@ -89,7 +89,7 @@
   {
    "chapter": "Read and post",
    "title": "The line editor",
-   "text": "The text editor shows its commands. In the line editor:\n\nType: What it does\nA blank line: Starts a new paragraph\n[Enter] on an empty line twice, or /done: Finishes\n/insert N: Writes the next lines before line N until you type /end -- this is how you answer between the quoted lines of a reply\n/list: Shows every line and where you are writing\n/unquote: Removes the whole quote a reply opens with\n/delete N-M: Removes lines N to M, so you can keep only the part you answer\n/exit or /quit: Keeps a draft for later\n/cancel: Discards it\n\nTip:\nBoth editors keep what you have typed if the connection drops."
+   "text": "The text editor shows its commands. In the line editor:\n\nType: What it does\nA blank line: Starts a new paragraph\n[Enter] on an empty line twice, or /done: Finishes\n/insert N: Writes the next lines before line N until you type /end -- this is how you answer between the quoted lines of a reply\n/list: Shows every line and where you are writing\n/unquote: Removes the whole quote a reply opens with\n/delete N-M: Removes lines N to M, so you can keep only the part you answer\n/exit or /quit: Keeps a draft for later\n/cancel: Discards it\n\nTip:\nBoth editors keep what you have typed if the connection drops. So does the\nreview screen: your text stays a draft until you post it, send it or\ndiscard it."
   },
   {
    "chapter": "Read and post",
@@ -99,7 +99,7 @@
   {
    "chapter": "Read and post",
    "title": "Drafts come back where you started",
-   "text": "A draft comes back where you started it:\n\n- A new post's draft is offered when you return to that board.\n- A reply's draft is offered when you reply to the same post or message\n  again.\n- An unfinished letter is shown on the mail screen under [D] Draft,\n  with its recipient and subject, and [C] Compose offers it\n  before starting a new one: resume it, delete it, or leave it for later.\n\nA draft is never sent or posted by itself."
+   "text": "A draft comes back where you started it:\n\n- A new post's draft is offered when you return to that board.\n- A reply's draft is offered when you reply to the same post or message\n  again.\n- An unfinished letter is shown on the mail screen under [D] Draft,\n  with its recipient and subject, and [C] Compose offers it\n  before starting a new one: resume it, delete it, or leave it for later.\n\nIf the SysOp closes a message board to you while you are writing there, you are\nreturned to the list and told why, and your text is kept as a draft in case the\nboard opens to you again.\n\nA draft keeps the text, the subject and, for a letter, the recipient. It is never sent or posted by itself."
   },
   {
    "chapter": "Read and post",

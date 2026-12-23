@@ -19,6 +19,7 @@ also split out, hold only session-entry/auth logic).
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
@@ -54,6 +55,7 @@ from netbbs.boards import (
     visible_post,
     withdraw_post,
 )
+from netbbs.boards.boards import current_board
 from netbbs.boards.categories import Category, list_subcategories, list_top_level_categories
 from netbbs.boards.categories import get_category_by_id as get_board_category_by_id
 from netbbs.boards.posts import BoardGoneError, count_pending_posts, sweep_expired_posts, visible_crosspost_copies
@@ -99,6 +101,7 @@ from netbbs.link.boards import (
     queue_board_post_moderator_edit_if_linked,
     queue_board_post_tombstone_if_linked,
 )
+from netbbs.permissions import InsufficientLevelError
 from netbbs.link.polls import queue_board_poll_vote_if_linked
 from netbbs.moderation import BoardPermission, has_permission
 from netbbs.ftn.networks import is_board_ftn
@@ -127,7 +130,16 @@ from netbbs.net.composition import (
 )
 from netbbs.net.confirm import prompt_yes_no
 from netbbs.net.detail_view import show_detail
-from netbbs.net.draft_storage import delete_draft, drafts_directory, load_draft
+from netbbs.net.draft_storage import (
+    delete_draft,
+    draft_under_review,
+    drafts_directory,
+    forget_draft,
+    load_draft,
+    load_draft_fields,
+    offer_draft_recovery,
+    save_draft_fields,
+)
 from netbbs.net.editor_preference import fullscreen_editor_enabled
 from netbbs.net.file_ref_view import (
     attached_rows,
@@ -141,6 +153,7 @@ from netbbs.net.help_overlay import show_help, show_menu_help
 from netbbs.net.mail_flow import (
     caller_mail_refusal, mail_blocked_notice, mail_someone, post_reply_key, split_link_address,
 )
+from netbbs.net.live_access import Visit, board_refusal, visiting
 from netbbs.net.location import crumbs, entered
 from netbbs.net.menu_description_preference import menu_description_level
 from netbbs.net.node_theme import (
@@ -1023,6 +1036,93 @@ _DRAFT_MENU_ENTRY = MenuEntry(label=menu_key("D", "raft"), brief="Resume or disc
 _POLL_MENU_ENTRY = MenuEntry(label=menu_key("N", "ew poll"), brief="Ask a question to vote on")
 
 
+@dataclass(frozen=True)
+class _BoardRights:
+    """What a board's screen offers one caller, by the settings stored now."""
+
+    closed: bool
+    can_post: bool
+    may_reply: bool
+    can_draw: bool
+    can_poll: bool
+    can_approve: bool
+    body_mode: str
+    name_requirement: str | None
+    gates: list
+    unmet: frozenset
+    #: Not compared: it depends on the terminal's width, not only the board.
+    read_only_reason: str | None = field(compare=False)
+
+
+def _board_rights(
+    session: Session, db: Database, board: Board, user: User, *, own_fingerprint: str | None, unicode_style: bool,
+) -> _BoardRights:
+    # A closed Linked board refuses every new post (`create_post`, design
+    # doc §9.5), so [P]ost is not offered on one: the caller would write a
+    # whole post before learning that (issue #677).
+    closed = is_board_closed(db, board)
+    passes_gates = (
+        not closed
+        and meets_write_gate(db, user, board)
+        and meets_resource_age(db, user, board)
+        and meets_name_requirement(db, user, get_effective_name_requirement(db, board))
+    )
+    # Issue #1443: a board that sends real names to its FTN network takes no
+    # post from an author without a verified one, or with one too long for
+    # the network -- a SysOp, whom the name gate lets through, included. Said
+    # here, before anything is written for nothing.
+    real_name_problem = real_name_refusal(db, board, user) if passes_gates else None
+    may_write = passes_gates and real_name_problem is None
+    # Issue #993: the board's origin may have kept new threads, or all
+    # posting, to its own callers. [P]ost (a new thread) and [R]eply follow
+    # it here instead of a post being refused after it was written.
+    posting = posting_here(db, board, own_fingerprint=own_fingerprint)
+    can_post = may_write and posting == "all"
+    may_reply = may_write and posting != "none"
+    body_mode = post_body_mode(
+        board_allows_color=board.allow_color, reader_wants_color=post_colors_enabled(db, user)
+    )
+    # The ANSI art editor is a third way to write a post, on a board that
+    # shows color (issue #711).
+    can_draw = can_post and board.allow_color
+    # Issue #1299: a poll is a new thread, never on a board gated to an FTN
+    # network, which has no way to carry one. On a Linked board it travels
+    # with its post, and its votes as signed events.
+    can_poll = can_post and not is_board_ftn(db, board) and not is_board_qwknet(db, board)  # issue #1481
+    name_requirement = get_effective_name_requirement(db, board)
+    # The gates this board applies, named under its title (issue #1105),
+    # with the ones this caller does not meet marked (issue #1115).
+    board_gates = resource_gates(db, board)
+    board_unmet = unmet_gates(db, user, board)
+    if can_post:
+        read_only_reason = None
+    elif real_name_problem is not None:
+        read_only_reason = f"Read only: {real_name_problem}"
+    elif may_write:
+        read_only_reason = posting_refusal(db, board, own_fingerprint=own_fingerprint, is_reply=False)
+    elif unmet_gates_shown(
+        board_gates, board_unmet, width=session.terminal_width, unicode_style=unicode_style,
+        ellipsis=ellipsis_for(session, unicode_style=unicode_style),
+    ):
+        # The marked gate on the "Requires:" line already says why; a
+        # second "Read only: posting needs level N." repeated it (#1115).
+        # Only when the line really shows it: a narrow screen cuts the line
+        # (review on #1116), and then the separate reason stays.
+        read_only_reason = None
+    else:
+        read_only_reason = _read_only_reason(db, user, board, closed=closed)
+    # Issue #678: a caller who may approve posts here decides on them here,
+    # not only a SysOp in the console.
+    can_approve = has_permission(
+        db, user, object_type="board", object_id=board.id, permission=BoardPermission.APPROVE
+    )
+    return _BoardRights(
+        closed=closed, can_post=can_post, may_reply=may_reply, can_draw=can_draw, can_poll=can_poll,
+        can_approve=can_approve, body_mode=body_mode, name_requirement=name_requirement,
+        gates=board_gates, unmet=board_unmet, read_only_reason=read_only_reason,
+    )
+
+
 @records_activity(lambda args: args["board"].name)
 async def _show_board(
     session: Session,
@@ -1036,16 +1136,24 @@ async def _show_board(
 ) -> None:
     """`board`'s screen, named after the board, so a post, a reply and a
     review are under it in the breadcrumb (`netbbs.net.location`)."""
-    with entered(session, sanitize_text(board.name)):
-        try:
-            await _board_screen(
-                session, db, board, user,
-                link_context=link_context, initial_cursor=initial_cursor, transfers=transfers,
-            )
-        except BoardGoneError:
-            # Deleted while the caller was on it. Its number may be a newer
-            # board's by now, which this caller did not open (issue #1626).
-            announce(session, "This message board no longer exists.", tone="error")
+    # A caller put out while inside (issue #1625) returns from here too, with
+    # the reason announced for the list they came from.
+    async with visiting(session, db.path, lambda asked: board_refusal(asked, board, user)) as visit:
+        with entered(session, sanitize_text(board.name)):
+            try:
+                await _board_screen(
+                    session, db, board, user, visit,
+                    link_context=link_context, initial_cursor=initial_cursor, transfers=transfers,
+                )
+            except BoardGoneError:
+                # Deleted while the caller was on it. Its number may be a newer
+                # board's by now, which this caller did not open (issue #1626).
+                announce(session, f"The message board {board.name!r} no longer exists.", tone="error")
+            except InsufficientLevelError:
+                # Refused between two looks at the board: an ordinary refusal,
+                # never a lost connection.
+                visit.check(db)
+                announce(session, f"You may no longer do that on {board.name}.", tone="error")
 
 
 async def _board_screen(
@@ -1053,6 +1161,7 @@ async def _board_screen(
     db: Database,
     board: Board,
     user: User,
+    visit: Visit,
     *,
     link_context: LinkContext | None = None,
     initial_cursor: tuple[str, str] | None = None,
@@ -1098,72 +1207,41 @@ async def _board_screen(
         announce(session, age_verification_refusal("This message board"), tone="error")
         return
     board_name = sanitize_text(board.name)
-    # A closed Linked board refuses every new post (`create_post`, design
-    # doc §9.5), so [P]ost is not offered on one: the caller would write a
-    # whole post before learning that (issue #677).
-    closed = is_board_closed(db, board)
-    passes_gates = (
-        not closed
-        and meets_write_gate(db, user, board)
-        and meets_resource_age(db, user, board)
-        and meets_name_requirement(db, user, get_effective_name_requirement(db, board))
-    )
-    # Issue #1443: a board that sends real names to its FTN network takes no
-    # post from an author without a verified one, or with one too long for
-    # the network -- a SysOp, whom the name gate lets through, included. Said
-    # here, before anything is written for nothing.
-    real_name_problem = real_name_refusal(db, board, user) if passes_gates else None
-    may_write = passes_gates and real_name_problem is None
-    # Issue #993: the board's origin may have kept new threads, or all
-    # posting, to its own callers. [P]ost (a new thread) and [R]eply follow
-    # it here instead of a post being refused after it was written.
-    own_fingerprint = link_context.node_identity.fingerprint if link_context is not None else None
-    posting = posting_here(db, board, own_fingerprint=own_fingerprint)
-    can_post = may_write and posting == "all"
-    may_reply = may_write and posting != "none"
     description_level = menu_description_level(db, user)
     redraw_in_place = redraw_in_place_enabled(db, user)
     unicode_style = unicode_style_enabled(db, user)
     collapsed = breadcrumb_collapsed_enabled(db, user)
     truecolor = effective_truecolor(session, db, user)
-    body_mode = post_body_mode(
-        board_allows_color=board.allow_color, reader_wants_color=post_colors_enabled(db, user)
-    )
-    # The ANSI art editor is a third way to write a post, on a board that
-    # shows color (issue #711).
-    can_draw = can_post and board.allow_color
-    # Issue #1299: a poll is a new thread, never on a board gated to an FTN
-    # network, which has no way to carry one. On a Linked board it travels
-    # with its post, and its votes as signed events.
-    can_poll = can_post and not is_board_ftn(db, board) and not is_board_qwknet(db, board)  # issue #1481
-    name_requirement = get_effective_name_requirement(db, board)
-    # The gates this board applies, named under its title (issue #1105),
-    # with the ones this caller does not meet marked (issue #1115).
-    board_gates = resource_gates(db, board)
-    board_unmet = unmet_gates(db, user, board)
-    if can_post:
-        read_only_reason = None
-    elif real_name_problem is not None:
-        read_only_reason = f"Read only: {real_name_problem}"
-    elif may_write:
-        read_only_reason = posting_refusal(db, board, own_fingerprint=own_fingerprint, is_reply=False)
-    elif unmet_gates_shown(
-        board_gates, board_unmet, width=session.terminal_width, unicode_style=unicode_style,
-        ellipsis=ellipsis_for(session, unicode_style=unicode_style),
-    ):
-        # The marked gate on the "Requires:" line already says why; a
-        # second "Read only: posting needs level N." repeated it (#1115).
-        # Only when the line really shows it: a narrow screen cuts the line
-        # (review on #1116), and then the separate reason stays.
-        read_only_reason = None
-    else:
-        read_only_reason = _read_only_reason(db, user, board, closed=closed)
+    own_fingerprint = link_context.node_identity.fingerprint if link_context is not None else None
+
+    def _may_do() -> _BoardRights:
+        return _board_rights(
+            session, db, board, user, own_fingerprint=own_fingerprint, unicode_style=unicode_style,
+        )
+
+    visit.check(db)  # it may have changed since the caller's list was read
+    board = current_board(db, board) or board
+    may = _may_do()
+
+    def _look_again() -> bool:
+        """Go by the board as stored now (issue #1625): its settings, and
+        what this caller holds on it, can change while they are here. Asked
+        after each key and before each page load. Raises `PutOut` for one who
+        may no longer read it. Returns whether what the screen offers changed;
+        one who may no longer write reads on."""
+        nonlocal board, may
+        visit.check(db)
+        before = may
+        board = current_board(db, board) or board
+        may = _may_do()
+        return may != before
+
     linked_note = _linked_note(db, board, link_context)
 
     def _gates_note() -> str | None:
         return gates_line(
-            board_gates, width=session.terminal_width, unicode_style=unicode_style,
-            ellipsis=ellipsis_for(session, unicode_style=unicode_style), unmet=board_unmet,
+            may.gates, width=session.terminal_width, unicode_style=unicode_style,
+            ellipsis=ellipsis_for(session, unicode_style=unicode_style), unmet=may.unmet,
         )
 
     # A first visit counts what is already here as read; from then on a
@@ -1177,14 +1255,8 @@ async def _board_screen(
     unread["menu"] = bool(unread["count"])
     separator = " · " if unicode_style else " - "
     follows = {"on": is_following(db, user, "board", board.id)}
-    # Issue #678: a caller who may approve posts here decides on them here,
-    # not only a SysOp in the console.
-    can_approve = has_permission(
-        db, user, object_type="board", object_id=board.id, permission=BoardPermission.APPROVE
-    )
-
     def _queue_count() -> int:
-        return count_pending_posts(db, board) if can_approve else 0
+        return count_pending_posts(db, board) if may.can_approve else 0
 
     async def _open_queue() -> None:
         """The board's moderation queue, on the console's own screens. The
@@ -1243,21 +1315,21 @@ async def _board_screen(
                 colored(row, fg_color=MUTED_COLOR)
                 for row in _bounded_rows(sanitize_text(board.description), session.terminal_width, _DESCRIPTION_ROWS)
             )
-        if closed:
+        if may.closed:
             notes.append(colored(_CLOSED_BOARD_NOTICE, fg_color=MUTED_COLOR))
-        elif read_only_reason:
-            notes.append(colored(read_only_reason, fg_color=MUTED_COLOR))
+        elif may.read_only_reason:
+            notes.append(colored(may.read_only_reason, fg_color=MUTED_COLOR))
         has_draft = _has_saved_draft()
         if has_draft:
             notes.append(colored(_SAVED_DRAFT_NOTICE, fg_color=MUTED_COLOR))
         above = "\r\n".join(["", header, *notes])
         options = _list_options(
-            current_page, can_post=can_post, has_draft=has_draft,
+            current_page, can_post=may.can_post, has_draft=has_draft,
             row_count=len(current_page.posts) if row_count is None else row_count,
             # The page budget measures the longer `[F]ollow: off`, so
             # following never changes how many posts fit (Codex review on #788).
-            has_unread=unread["menu"], can_draw=can_draw, following=follows["on"] and not measuring,
-            queue_count=_queue_count(), can_poll=can_poll,
+            has_unread=unread["menu"], can_draw=may.can_draw, following=follows["on"] and not measuring,
+            queue_count=_queue_count(), can_poll=may.can_poll,
         )
         # Descriptions double the action bar. Where they would leave the
         # list fewer rows than a page worth having, the bar goes compact:
@@ -1267,9 +1339,9 @@ async def _board_screen(
         busiest = menu_row(
             _list_options(
                 PostPage(posts=[], has_older=True, has_newer=True),
-                can_post=can_post, has_draft=has_draft, row_count=9, has_unread=unread["menu"],
-                can_draw=can_draw, following=True,  # the longer label
-                queue_count=999 if can_approve else 0, can_poll=can_poll,
+                can_post=may.can_post, has_draft=has_draft, row_count=9, has_unread=unread["menu"],
+                can_draw=may.can_draw, following=True,  # the longer label
+                queue_count=999 if may.can_approve else 0, can_poll=may.can_poll,
             ),
             width=session.terminal_width, height=session.terminal_height,
             description_level=description_level,
@@ -1313,12 +1385,12 @@ async def _board_screen(
         rule_color = 238 if truecolor else RULE_COLOR
         rule = list_rule(width, unicode_style=unicode_style, color=rule_color)
         lines = [above, ""]
-        heading = _post_list_heading(current_page.posts, width=width, db=db, name_requirement=name_requirement)
+        heading = _post_list_heading(current_page.posts, width=width, db=db, name_requirement=may.name_requirement)
         if heading is not None:
             lines.append(heading)
         rows = _post_list_rows(
             db, current_page.posts, width=width, highlighted=highlighted,
-            new_ids=_new_ids(current_page), name_requirement=name_requirement,
+            new_ids=_new_ids(current_page), name_requirement=may.name_requirement,
             accent=effective_accent_color(session, db), held_edits=current_page.held_edits,
         )
         pinned = current_page.pinned_count
@@ -1348,6 +1420,7 @@ async def _board_screen(
         position, see netbbs.boards.posts._resolve_current_version)
         so [E]diting a post doesn't also silently jump the SysOp back
         to page one as an unrelated side effect."""
+        _look_again()
         rows = limit if limit is not None else _page_limit()
         if page_anchor is None:
             return list_posts_page(
@@ -1434,7 +1507,7 @@ async def _board_screen(
             # can be done with it until it is approved or rejected.
             held = post.status == "pending"
             byline = _post_byline(
-                db, post, name_requirement=name_requirement, is_new=was_new,
+                db, post, name_requirement=may.name_requirement, is_new=was_new,
                 separator=separator, width=width,
                 held="post" if held else "edit" if post.root_post_id in page.held_edits else None,
                 also_in=[copy_board.name for copy_board, _copy in visible_crosspost_copies(db, user, post)],
@@ -1442,7 +1515,7 @@ async def _board_screen(
             can_decode = post.layout != "art" and post.tombstoned_at is None and not post.withdrawn
             decoded = can_decode and decoded_post_id == post.post_id
             body_rows = post_body_rows(
-                rot13(post.body) if decoded else post.body, post_body_width(session, post.layout), body_mode,
+                rot13(post.body) if decoded else post.body, post_body_width(session, post.layout), may.body_mode,
                 truecolor=truecolor, layout=post.layout,
             )
             # Files the post points at (issue #842), as this reader finds
@@ -1458,7 +1531,7 @@ async def _board_screen(
             if poll is not None:
                 closed_poll = poll_closed(db, poll)
                 approved_poll = poll_approved(db, poll)
-                can_vote = may_reply and approved_poll and not closed_poll and not held
+                can_vote = may.may_reply and approved_poll and not closed_poll and not held
                 can_close_poll = (
                     not held and not closed_poll and may_manage_poll(db, poll, post.author_user_id, board, user)
                 )
@@ -1476,7 +1549,7 @@ async def _board_screen(
             actions = []
             # Anyone who may post here may answer a post that is still there
             # (issue #675).
-            can_reply = may_reply and post.tombstoned_at is None and not held
+            can_reply = may.may_reply and post.tombstoned_at is None and not held
             if can_reply:
                 actions.append(("r", menu_key("R", "eply")))
             if can_vote:
@@ -1547,6 +1620,8 @@ async def _board_screen(
             )
             if key == "b":
                 return index
+            if _look_again():
+                continue  # the same post, with what may still be done with it
             if key == "d" and can_decode:
                 decoded_post_id = None if decoded else post.post_id
                 continue
@@ -1572,7 +1647,7 @@ async def _board_screen(
             if key == "h" and can_see_history:
                 await _show_history(
                     session, db, board, post, user,
-                    name_requirement=name_requirement, body_mode=body_mode, truecolor=truecolor,
+                    name_requirement=may.name_requirement, body_mode=may.body_mode, truecolor=truecolor,
                     redraw_in_place=redraw_in_place, unicode_style=unicode_style, collapsed=collapsed,
                     separator=separator,
                 )
@@ -1598,7 +1673,7 @@ async def _board_screen(
                     await mail_someone(
                         session, mail_lane, user, recipient=account, link_address=address,
                         subject=reply_subject(post.subject, max_bytes=MAX_MAIL_SUBJECT_BYTES),
-                        quote=_reply_quote(db, post, board, name_requirement=name_requirement),
+                        quote=_reply_quote(db, post, board, name_requirement=may.name_requirement),
                         reply_key=post_reply_key(post.root_post_id), link_context=link_context,
                     )
                 finally:
@@ -1788,7 +1863,9 @@ async def _board_screen(
         `resumed` (issue #814): `initial_body` is the saved new-post draft,
         which stays on disk until the editor replaces it -- a subject left
         empty, or a connection dropped before the first keystroke, no
-        longer loses it."""
+        longer loses it. A reply's saved draft is offered here instead, before
+        its subject is asked: the subject it was kept with (issue #1624) is
+        the one to start from, but only if the draft is taken up."""
         # `[P]ost` is a hotkey followed straight by a line prompt: an Enter
         # typed right behind it ("P<Enter>") would otherwise be read as a
         # blank subject and cancel the post. Same guard as mail's compose.
@@ -1798,27 +1875,33 @@ async def _board_screen(
         compose_title = "Reply" if reply_to is not None else "New post"
         # Its own screen, not a prompt under the post list (issue #813).
         await _compose_screen(compose_title)
-        # Checked as it is typed, not at Publish (issue #812).
-        subject = await read_subject(
-            session, max_bytes=MAX_SUBJECT_BYTES, blank_cancels=True,
-            current=reply_subject(reply_to.subject, max_bytes=MAX_SUBJECT_BYTES) if reply_to is not None else None,
-        )
-        if not subject:
-            if resumed:
-                announce(session, _SAVED_DRAFT_KEPT_NOTICE, tone="muted")
-                return False
-            announce(session, "Reply cancelled." if reply_to else "Post cancelled.", tone="muted")
-            return False
         if reply_to is None:
             draft_path = _post_draft_path(db, kind="new", board=board, user=user)
             draft_saved_notice = "Draft saved -- you'll be offered it next time you visit this message board."
+            draft_kept_notice = _SAVED_DRAFT_KEPT_NOTICE
             cancelled_notice = "Post cancelled."
         else:
             draft_path = _post_draft_path(db, kind="reply", board=board, user=user, root_post_id=reply_to.root_post_id)
             draft_saved_notice = "Draft saved -- you'll be offered it when you reply to this post again."
+            draft_kept_notice = draft_saved_notice
             cancelled_notice = "Reply cancelled."
-            if initial_body is None:
-                initial_body = _reply_quote(db, reply_to, board, name_requirement=name_requirement) or None
+            if draft_path.exists():
+                resumed = await _take_up_draft(session, draft_path)
+            if resumed:
+                initial_body = load_draft(draft_path)
+            elif initial_body is None:
+                initial_body = _reply_quote(db, reply_to, board, name_requirement=may.name_requirement) or None
+        starting_subject = load_draft_fields(draft_path).get("subject") if resumed else None
+        if starting_subject is None and reply_to is not None:
+            starting_subject = reply_subject(reply_to.subject, max_bytes=MAX_SUBJECT_BYTES)
+        # Checked as it is typed, not at Publish (issue #812).
+        subject = await read_subject(
+            session, max_bytes=MAX_SUBJECT_BYTES, blank_cancels=True, current=starting_subject,
+        )
+        if not subject:
+            announce(session, draft_kept_notice if resumed else cancelled_notice, tone="muted")
+            return False
+        save_draft_fields(draft_path, {"subject": subject})
         published = {"done": False}
         # [T]o boards (issue #1298): a new post only, never a reply.
         targets = _crosspost_targets("prose") if reply_to is None else None
@@ -1865,6 +1948,7 @@ async def _board_screen(
             if draft_path.exists():
                 announce(session, draft_saved_notice, tone="muted")
             else:
+                forget_draft(draft_path)
                 announce(session, cancelled_notice, tone="muted")
             return False
         await _review_and_commit(
@@ -1897,10 +1981,14 @@ async def _board_screen(
         if _art_canvas(session, resumed) is None:
             return False
         await _compose_screen("New art post")
-        subject = await read_subject(session, max_bytes=MAX_SUBJECT_BYTES, blank_cancels=True)
+        subject = await read_subject(
+            session, max_bytes=MAX_SUBJECT_BYTES, blank_cancels=True,
+            current=load_draft_fields(draft_path).get("subject") if resumed is not None else None,
+        )
         if not subject:
             announce(session, "Post cancelled.", tone="muted")
             return False
+        save_draft_fields(draft_path, {"subject": subject})
         body = await _draw_body(session, db, user, initial_text=resumed, draft_path=draft_path)
         if body is None:
             announce(session, "Post cancelled.", tone="muted")
@@ -1967,6 +2055,10 @@ async def _board_screen(
                 db, board, user, subject, body, layout=layout, parent_post_id=parent_post_id, files=files,
                 poll=poll,
             )
+        except InsufficientLevelError:
+            # The write level was raised, or the grant revoked, meanwhile.
+            announce(session, "Could not create post: you may no longer post here.", tone="error")
+            return False
         except (PostError, PollError) as exc:
             announce(session, f"Could not create post: {exc}", tone="muted")
             return False
@@ -1994,7 +2086,7 @@ async def _board_screen(
         # Gated on `can_post` the same way [P]ost itself already is: no
         # point surfacing a draft the caller couldn't act on to post if
         # they resumed it.
-        return can_post and _post_draft_path(db, kind="new", board=board, user=user).exists()
+        return may.can_post and _post_draft_path(db, kind="new", board=board, user=user).exists()
 
     async def _saved_draft_menu(*, from_post: bool = False) -> bool:
         """Issue #149's other half, reshaped by issue #282: the saved
@@ -2058,7 +2150,7 @@ async def _board_screen(
                 await session.write_line("")
                 return False
             if choice == "d":
-                delete_draft(draft_path)
+                forget_draft(draft_path)
                 announce(session, "Draft deleted.", tone="muted")
                 if from_post:
                     await _compose_new_post()
@@ -2142,10 +2234,10 @@ async def _board_screen(
             await session.write_line(
                 f"\r\n{empty_state('This message board has no posts yet', detail='It is ready for its first conversation.', width=session.terminal_width, header_color=header_color)}"
             )
-            if closed:
+            if may.closed:
                 await session.write_line(colored(f"\r\n{_CLOSED_BOARD_NOTICE}", fg_color=MUTED_COLOR))
-            elif read_only_reason:
-                await session.write_line(colored(f"\r\n{read_only_reason}", fg_color=MUTED_COLOR))
+            elif may.read_only_reason:
+                await session.write_line(colored(f"\r\n{may.read_only_reason}", fg_color=MUTED_COLOR))
             if has_draft:
                 await session.write_line(colored(f"\r\n{_SAVED_DRAFT_NOTICE}", fg_color=MUTED_COLOR))
             options = _empty_board_options(has_draft)
@@ -2161,11 +2253,11 @@ async def _board_screen(
 
         def _empty_board_options(has_draft: bool) -> list[MenuEntry]:
             options = []
-            if can_post:
+            if may.can_post:
                 options.append(MenuEntry(label=menu_key("P", "ost"), brief="Write the first post"))
-            if can_draw:
+            if may.can_draw:
                 options.append(MenuEntry(label=menu_key("A", "rt post"), brief="Draw the first post"))
-            if can_poll:
+            if may.can_poll:
                 options.append(MenuEntry(label=menu_key("N", "ew poll"), brief="Ask the first question"))
             if has_draft:
                 options.append(_DRAFT_MENU_ENTRY)
@@ -2193,6 +2285,9 @@ async def _board_screen(
             if choice == "b":
                 await session.write_line("")
                 return
+            if _look_again():
+                has_draft = await _draw_empty_board()
+                continue
             if choice == "f":
                 await session.write_line("")
                 _toggle_follow()
@@ -2203,15 +2298,15 @@ async def _board_screen(
                 await _open_queue()
                 # As on a populated page: an approved post may be new here.
                 unread["count"] = unread_post_count(db, user, board) or 0
-                page = list_posts_page(db, board, user, limit=_page_limit(), with_pinned=True, pinned_block_rows=_PINNED_BLOCK_ROWS)
+                page = _refetch_current_page()
                 if page.posts:
                     # An approval gave the board its first post.
                     break
                 has_draft = await _draw_empty_board()
                 continue
             if (
-                (choice == "p" and can_post) or (choice == "d" and has_draft) or (choice == "a" and can_draw)
-                or (choice == "n" and can_poll)
+                (choice == "p" and may.can_post) or (choice == "d" and has_draft) or (choice == "a" and may.can_draw)
+                or (choice == "n" and may.can_poll)
             ):
                 await session.write_line("")
                 if choice == "a":
@@ -2220,7 +2315,7 @@ async def _board_screen(
                     await _compose_poll_post()
                 else:
                     await _saved_draft_menu(from_post=choice == "p")
-                page = list_posts_page(db, board, user, limit=_page_limit(), with_pinned=True, pinned_block_rows=_PINNED_BLOCK_ROWS)
+                page = _refetch_current_page()
                 if page.posts:
                     # A post was actually created (not cancelled) --
                     # fall through to the ordinary render+navigation
@@ -2254,7 +2349,14 @@ async def _board_screen(
                 await session.write_line("")
 
         step = page_step(key)
-        if key.kind == EditorKeyKind.ESCAPE:
+        leaving = char == "b" or (key.kind == EditorKeyKind.ESCAPE and highlighted is None)
+        if not leaving and _look_again():
+            # Drawn again with what is offered now, instead of acting on what
+            # the old screen offered.
+            await _moved_on()
+            page, highlighted = _refetch_keeping(page, highlighted)
+            await _render_fresh(page, highlighted)
+        elif key.kind == EditorKeyKind.ESCAPE:
             # Esc drops the highlight, then is Back (issue #1158).
             if highlighted is not None:
                 highlighted = None
@@ -2312,7 +2414,7 @@ async def _board_screen(
             page = _refetch_current_page()
             highlighted = None
             await _render_fresh(page)
-        elif char == "p" and can_post:
+        elif char == "p" and may.can_post:
             await _moved_on()
             if await _saved_draft_menu(from_post=True):
                 page_anchor = None  # a freshly-created post always lands on the newest page
@@ -2322,7 +2424,7 @@ async def _board_screen(
                 # Nothing was posted: the same page, the highlight kept.
                 page, highlighted = _refetch_keeping(page, highlighted)
             await _render_fresh(page, highlighted)
-        elif char == "a" and can_draw:
+        elif char == "a" and may.can_draw:
             await _moved_on()
             if await _compose_art_post():
                 page_anchor = None  # a new post lands on the newest page
@@ -2331,7 +2433,7 @@ async def _board_screen(
             else:
                 page, highlighted = _refetch_keeping(page, highlighted)
             await _render_fresh(page, highlighted)
-        elif char == "n" and can_poll:
+        elif char == "n" and may.can_poll:
             await _moved_on()
             if await _compose_poll_post():
                 page_anchor = None  # a new poll lands on the newest page
@@ -2423,15 +2525,21 @@ async def _edit_existing_post(
     # anything is asked (Codex review on #753).
     art = post.layout == "art"
     initial_body = post.body
+    initial_subject = post.subject
+    edit_draft_path = _post_draft_path(
+        db, kind="art_edit" if art else "edit", board=board, user=user, root_post_id=post.root_post_id
+    )
     if art:
-        art_draft = _post_draft_path(db, kind="art_edit", board=board, user=user, root_post_id=post.root_post_id)
-        choice = await _art_draft_choice(session, db, user, art_draft)
+        choice = await _art_draft_choice(session, db, user, edit_draft_path)
         if choice == "back":
             return
         if choice == "resume":
             # The drawing from the draft, under this post's own signature.
             signature_block = split_signature(post.body)[1]
-            initial_body = _recovered_drawing(art_draft) + (f"\x1b[0m{signature_block}" if signature_block else "")
+            initial_body = _recovered_drawing(edit_draft_path) + (
+                f"\x1b[0m{signature_block}" if signature_block else ""
+            )
+            initial_subject = load_draft_fields(edit_draft_path).get("subject") or post.subject
         if _art_canvas(session, split_signature(initial_body)[0]) is None:
             return  # said why; the draft stays
 
@@ -2477,15 +2585,18 @@ async def _edit_existing_post(
             collapsed=breadcrumb_collapsed_enabled(db, user),
             header_color=effective_header_color(session, db), accent_color=effective_accent_color(session, db),
         )
-        subject = await read_subject(session, max_bytes=MAX_SUBJECT_BYTES, current=post.subject)
+        if not art and edit_draft_path.exists() and await _take_up_draft(session, edit_draft_path):
+            initial_body = load_draft(edit_draft_path)
+            initial_subject = load_draft_fields(edit_draft_path).get("subject") or post.subject
+        subject = await read_subject(session, max_bytes=MAX_SUBJECT_BYTES, current=initial_subject)
+        save_draft_fields(edit_draft_path, {"subject": subject})
 
-    edit_draft_path = _post_draft_path(
-        db, kind="art_edit" if art else "edit", board=board, user=user, root_post_id=post.root_post_id
-    )
     draft_saved_notice = "Draft saved -- you'll be offered it next time you edit this post."
     editor = _draw_body if art else partial(
         _compose_body, keep_pasted_color=board.allow_color,
         header=_editor_header(session, db, board, "Edit post", subject),
+        # Offered above, before the subject; a poll's is left to the editor.
+        offer_recovery=poll is not None,
     )
     body = await editor(session, db, user, initial_text=initial_body, draft_path=edit_draft_path)
     if body is None:
@@ -2498,6 +2609,7 @@ async def _edit_existing_post(
         if edit_draft_path.exists():
             announce(session, draft_saved_notice, tone="muted")
         else:
+            forget_draft(edit_draft_path)
             announce(session, "Edit cancelled.", tone="muted")
         return
 
@@ -2531,8 +2643,7 @@ async def _edit_existing_post(
                 poll_change=carried_poll_change,
             )
         except PostError as exc:
-            # Back to review with the revision intact: the editor already
-            # deleted its draft on /done, so returning here would lose it.
+            # Back to review with the revision intact.
             announce(session, f"Could not save edit: {exc}", tone="muted")
             return False
         if link_context is not None:
@@ -2623,9 +2734,12 @@ async def _review_and_commit(
 
     `commit` returns whether the composition is finished. A `False`
     (the domain refused it -- a subject over the byte cap, a board
-    closed meanwhile) keeps the caller in review with the text intact:
-    the editor deleted its draft when it handed the body back, so this
-    loop is the only copy left.
+    closed meanwhile) keeps the caller in review with the text intact.
+
+    The text is a draft for as long as this lasts (issue #1624): the editor
+    leaves it on disk, the subject is kept beside it, and both go once the
+    post is stored or the caller discards it. A connection lost here, or a
+    caller sent away from the board, loses nothing.
 
     The draft is previewed as `board`'s readers will see it: in color
     where the board allows it and the caller wants it (issue #711).
@@ -2742,22 +2856,27 @@ async def _review_loop(
                 file_lane.close()
             continue
         if action is ReviewAction.CANCEL:
+            forget_draft(draft_path)
             announce(session, cancelled_notice, tone="muted")
             return
         if action is ReviewAction.EDIT_SUBJECT:
             subject = await read_subject(
                 session, max_bytes=MAX_SUBJECT_BYTES, current=subject, place=review_places.get("u"),
             )
+            save_draft_fields(draft_path, {"subject": subject})
             continue
         if action is ReviewAction.EDIT_BODY:
             editor = _draw_body if layout == "art" else partial(
                 _compose_body, keep_pasted_color=board.allow_color,
-                header=_editor_header(session, db, board, title, subject),
+                header=_editor_header(session, db, board, title, subject), offer_recovery=False, revising=True,
             )
-            revised = await editor(session, db, user, initial_text=body, draft_path=draft_path)
+            with draft_under_review(draft_path):
+                revised = await editor(session, db, user, initial_text=body, draft_path=draft_path)
+                # The art editor has no way to leave with the drawing kept.
+                left = revised is None and layout != "art" and draft_path.exists()
             if revised is not None:
                 body = revised
-            elif draft_path.exists():
+            elif left:
                 # /exit or /quit while revising -- issue #149: this
                 # leaves the whole in-progress composition as a saved
                 # draft, not just "keep the previous body and stay in
@@ -2770,6 +2889,7 @@ async def _review_loop(
         if too_long is not None:
             continue
         if await commit(subject, body, files):
+            forget_draft(draft_path)
             return
 
 
@@ -2909,6 +3029,15 @@ def _post_draft_path(db: Database, *, kind: str, board: Board, user: User, root_
     return drafts_directory(db) / f"{kind}_{board.id}_{user.id}{suffix}.draft"
 
 
+async def _take_up_draft(session: Session, draft_path: Path) -> bool:
+    """Offer the draft at `draft_path`; declining deletes it, with the
+    subject kept beside it."""
+    if await offer_draft_recovery(session):
+        return True
+    forget_draft(draft_path)
+    return False
+
+
 # The smallest canvas the art editor opens on: the project's 40x12
 # terminal floor, less the editor's status rows (Codex review on #753).
 _ART_MIN_WIDTH = 40
@@ -3004,7 +3133,7 @@ async def _art_draft_choice(session: Session, db: Database, user: User, draft_pa
             return "resume"
         if choice == "d":
             await session.write_line("")
-            delete_draft(draft_path)
+            forget_draft(draft_path)
             announce(session, "Drawing deleted.", tone="muted")
             return "discard"
         if choice == "b":
@@ -3056,11 +3185,13 @@ async def _draw_body(
         unicode_style=unicode_style_enabled(db, user),
         collapsed=breadcrumb_collapsed_enabled(db, user),
         offer_recovery=False,
+        keep_draft=True,
     )
     if data is None:
         return None
     drawn = art_body_from_editor(data)
     if not drawn:
+        delete_draft(draft_path)
         return None
     return f"{drawn}\x1b[0m{signature_block}" if signature_block else drawn
 
@@ -3084,6 +3215,7 @@ async def _compose_body(
     cursor_at_end: bool = False,
     header: EditorHeader | None = None,
     offer_recovery: bool = True,
+    revising: bool = False,
 ) -> str | None:
     """The single place a post body (or an edit of one) is actually
     entered: the fullscreen prose editor if `user` has opted in,
@@ -3100,12 +3232,18 @@ async def _compose_body(
     where they are text, it is dropped rather than left as ``|04``.
 
     `offer_recovery` False: `initial_text` already is the saved draft
-    (issue #814), so neither editor asks about it again."""
+    (issue #814), so neither editor asks about it again. `revising`: it is
+    the text the review screen holds (`edit_prose`).
+
+    The finished text stays on disk as the draft (issue #1624): every
+    caller shows it on the review screen, which deletes the draft once the
+    text is posted or discarded."""
     if fullscreen_editor_enabled(db, user):
         return await edit_prose(
             session, initial_text=initial_text, draft_path=draft_path, max_bytes=MAX_BODY_BYTES,
             unicode_style=unicode_style_enabled(db, user), keep_pasted_color=keep_pasted_color,
             cursor_at_end=cursor_at_end, header=header, offer_recovery=offer_recovery,
+            keep_draft=True, revising=revising,
         )
     return await edit_line_body(
         session,
@@ -3115,6 +3253,7 @@ async def _compose_body(
         draft_path=draft_path,
         keep_pasted_color=keep_pasted_color,
         offer_recovery=offer_recovery,
+        keep_draft=True,
     )
 
 

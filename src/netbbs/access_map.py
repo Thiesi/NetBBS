@@ -328,7 +328,7 @@ def account_level_change(db: Database, user: User, new_level: int) -> AccountCha
     still leaves blocked for them -- the preview a SysOp sees before
     applying a level change (issue #1006)."""
     from netbbs.attestation import meets_age, meets_name_requirement
-    from netbbs.chat.membership import has_pending_invitation, is_member
+    from netbbs.chat.membership import has_pending_invitation, may_enter_without_invitation
     from netbbs.guest import guest_is_eligible
     from netbbs.moderation.roles import BoardPermission, has_permission
     from netbbs.mrc.settings import load_open_room_settings
@@ -376,8 +376,8 @@ def account_level_change(db: Database, user: User, new_level: int) -> AccountCha
             fails = () if meets_resource_age(db, account, channel) else _resource_age_condition(db, channel)
             if not meets_name_requirement(db, account, get_effective_name_requirement(db, channel)):
                 fails += _name_condition(get_effective_name_requirement(db, channel))
-            if channel.members_only and not (
-                is_member(db, channel, account) or has_pending_invitation(db, channel, account)
+            if not (
+                may_enter_without_invitation(db, channel, account) or has_pending_invitation(db, channel, account)
             ):
                 fails += ("members only",)
             return fails

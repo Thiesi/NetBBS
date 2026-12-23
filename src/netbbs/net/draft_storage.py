@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -193,6 +195,33 @@ def delete_draft_fields(draft_path: Path) -> None:
         _fields_path(draft_path).unlink(missing_ok=True)
     except OSError:
         _logger.warning("could not delete draft fields beside %s", draft_path, exc_info=True)
+
+
+def forget_draft(draft_path: Path) -> None:
+    """Delete the draft at `draft_path` and the fields beside it: its text
+    was posted, sent or discarded."""
+    delete_draft(draft_path)
+    delete_draft_fields(draft_path)
+
+
+@contextmanager
+def draft_under_review(draft_path: Path) -> Iterator[None]:
+    """Put the draft back if the block deletes it. A caller on the review
+    screen who opens the editor again and cancels there keeps the text they
+    are reviewing, and it is still a draft until it is posted, sent or
+    discarded (issue #1624)."""
+    try:
+        kept = draft_path.read_bytes()
+    except OSError:
+        kept = None
+    try:
+        yield
+    finally:
+        if kept is not None and not draft_path.exists():
+            try:
+                draft_path.write_bytes(kept)
+            except OSError:
+                _logger.warning("could not write draft to %s", draft_path, exc_info=True)
 
 
 async def offer_draft_recovery(session: Session) -> bool:

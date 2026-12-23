@@ -9,8 +9,10 @@ fall to, the newer item.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import itertools
+import sqlite3
 from dataclasses import replace
 
 import pytest
@@ -236,8 +238,9 @@ def test_a_caller_on_a_deleted_board_neither_reads_nor_posts_on_its_successor(db
     assert [post.subject for post in list_posts_page(db, new, sysop).posts] == ["Not for the lounge"]
 
 
-def test_a_board_deleted_between_the_check_and_the_write_takes_no_post(db, sysop, alice, monkeypatch):
-    """The deletion lands on another connection after the poster's checks."""
+def test_no_board_is_deleted_between_the_check_and_the_write_of_a_post(db, sysop, alice, monkeypatch):
+    """The checks hold the write lock, so a deletion on another connection
+    comes before them or after the post."""
     from netbbs.boards import posts as posts_module
 
     board = create_board(db, "Lounge", creator=sysop)
@@ -245,15 +248,20 @@ def test_a_board_deleted_between_the_check_and_the_write_takes_no_post(db, sysop
 
     def _deleted_meanwhile(*args, **kwargs):
         checked(*args, **kwargs)
-        delete_board(db, board, deleted_by=sysop)
-        create_board(db, "Staff only", creator=sysop)
+        with contextlib.closing(sqlite3.connect(db.path, timeout=0)) as other:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                other.execute("DELETE FROM boards")
+        tried.append(True)
 
+    tried = []
     monkeypatch.setattr(posts_module, "_refuse_new_post", _deleted_meanwhile)
+    create_post(db, board, alice, "Hello lounge", "body")
+    monkeypatch.undo()
+    delete_board(db, board, deleted_by=sysop)
     with pytest.raises(BoardGoneError):
-        create_post(db, board, alice, "Hello lounge", "body")
+        create_post(db, board, alice, "Hello again", "body")
 
-    assert db.connection.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 0
-    assert not db.connection.in_transaction
+    assert tried and not db.connection.in_transaction
 
 
 def test_a_deleted_boards_age_limit_does_not_expire_its_successors_posts(db, sysop, replaced_board):
@@ -298,7 +306,7 @@ def test_the_board_screen_closes_when_its_board_is_replaced(db, sysop, alice):
     asyncio.run(board_flow._show_board(session, db, board, alice))
 
     assert not is_following(db, alice, "board", board.id)
-    assert "This message board no longer exists." in "".join(pending_notices(session))
+    assert "The message board 'Lounge' no longer exists." in "".join(pending_notices(session))
 
 
 @pytest.fixture
@@ -355,7 +363,7 @@ def test_unfollowing_a_deleted_file_area_keeps_following_its_successor(db, lane,
 
     assert made[0].id == area.id
     assert is_following(db, alice, "file_area", area.id)
-    assert "This file area no longer exists." in "".join(pending_notices(session))
+    assert "The file area 'Uploads' no longer exists." in "".join(pending_notices(session))
 
 
 def test_lifting_a_ban_on_a_channel_deleted_meanwhile_says_so(db, lane, sysop, alice, monkeypatch):
@@ -387,7 +395,7 @@ def test_the_file_area_screen_closes_when_its_area_is_replaced(db, lane, sysop, 
     asyncio.run(file_flow._show_area(session, lane, area, alice))
 
     assert not is_following(db, alice, "file_area", area.id)
-    assert "This file area no longer exists." in "".join(pending_notices(session))
+    assert "The file area 'Uploads' no longer exists." in "".join(pending_notices(session))
 
 
 # -- a chat channel deleted under its moderator ------------------------------------

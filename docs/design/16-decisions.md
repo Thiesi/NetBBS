@@ -106,6 +106,7 @@ Each decision lives in its own file under [`decisions/`](decisions/), named afte
 | #1453 | [verified names are frozen when a record is written](decisions/1453-verified-names-frozen-when-written.md) | decided and built |
 | #1528 | [removing trust anchors](decisions/1528-remove-trust-anchors.md) | decided and built |
 | #1560 | [quarter blocks per caller](decisions/1560-quarter-blocks-per-caller.md) | decided and built |
+| #1625 | [settings reach callers inside](decisions/1625-settings-reach-callers-inside.md) | decided and built |
 | — | [Staff edit a member's Profile](decisions/staff-edit-a-members-profile.md) | decided |
 | — | [SFTP over the SSH transport](decisions/sftp-over-the-ssh-transport.md) | declined |
 | — | [Deliberately deferred without active issue](decisions/deliberately-deferred-without-active-issue.md) | — |

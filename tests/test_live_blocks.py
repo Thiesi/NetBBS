@@ -23,7 +23,7 @@ import pytest
 from netbbs.auth.users import SYSOP_LEVEL, create_user
 from netbbs.chat import ChatHub, DirectChatInvites, MessageMailbox, PresenceRegistry
 from netbbs.chat.channels import create_channel
-from netbbs.chat.membership import has_pending_invitation
+from netbbs.chat.membership import add_member, has_pending_invitation
 from netbbs.link.realtime_direct import IncomingDirectMessage
 from netbbs.mail import block_link_sender, block_local_sender, blocks_link_sender, blocks_local_sender
 from netbbs.messaging_preferences import (
@@ -298,6 +298,7 @@ def test_the_sysop_cannot_be_blocked_from_inviting(db, lane, alice, bob):
 def test_invite_without_the_right_says_so_before_any_block(db, lane, alice, bob):
     block_local_sender(db, bob, alice)
     channel = create_channel(db, "den", creator=bob, members_only=True)
+    add_member(db, channel, alice, granted_by=create_user(db, "sysop", password="hunter2", user_level=255))
 
     text = asyncio.run(_chat(lane, PresenceRegistry(), channel, alice, ["/invite bob", "/quit"]))
 

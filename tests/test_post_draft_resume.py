@@ -26,6 +26,7 @@ from netbbs.boards.boards import create_board
 from netbbs.boards.posts import list_posts_page
 from netbbs.net import board_flow
 from netbbs.net.char_input import EditorKey, EditorKeyKind
+from netbbs.net.draft_storage import delete_draft_fields
 from netbbs.net.editor_preference import set_fullscreen_editor_enabled
 from netbbs.net.session import Session
 from netbbs.storage.database import Database
@@ -339,9 +340,9 @@ def test_reopening_an_edited_post_offers_recovery_of_its_saved_draft(db, alice):
     exit_session = FakeSession(["0", "1", "e", "", "A line added before leaving", "/exit", "b", "b"])
     asyncio.run(board_flow._show_board(exit_session, db, board, alice))
 
-    # Re-opening the *same* post's [E]dit again hits the existing
-    # crash-recovery prompt inside _compose_body -- "y" resumes it.
-    reopen_session = FakeSession(["0", "1", "e", "", "y", "/done", "s", "b", "b"])
+    # Re-opening the *same* post's [E]dit again offers the draft before the
+    # subject, which it was kept with (issue #1624) -- "y" resumes it.
+    reopen_session = FakeSession(["0", "1", "e", "y", "", "/done", "s", "b", "b"])
     asyncio.run(board_flow._show_board(reopen_session, db, board, alice))
     assert "Post updated" in _written_text(reopen_session)
     assert list_posts_page(db, board, alice).posts[0].body == "Original body\nA line added before leaving"
@@ -353,6 +354,8 @@ def test_a_resumed_draft_survives_leaving_its_subject_empty(db, alice):
     keystroke -- lost it. It stays until the editor replaces it."""
     board = create_board(db, "general", creator=alice)
     asyncio.run(board_flow._show_board(FakeSession(["p", "Subject", "saved body", "/exit", "b"]), db, board, alice))
+    # A draft kept before issue #1624 has no subject beside it to open on.
+    delete_draft_fields(board_flow._post_draft_path(db, kind="new", board=board, user=alice))
 
     resume_session = FakeSession(["d", "r", "", "b"])
     asyncio.run(board_flow._show_board(resume_session, db, board, alice))

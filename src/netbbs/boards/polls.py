@@ -443,6 +443,8 @@ def cast_vote(db: Database, poll: Poll, board: Board, voter: User, choices) -> t
     `poll` is the poll as the voter saw it, and a position means the answer
     it named then: once the answers have changed, the vote is refused
     (issue #1627). Returns the vote as stored."""
+    from netbbs.boards.boards import current_board  # it imports this module
+
     picked = sorted(set(choices))
     if not picked:
         raise PollError("pick an answer to vote")
@@ -454,6 +456,7 @@ def cast_vote(db: Database, poll: Poll, board: Board, voter: User, choices) -> t
         raise PollError("no such answer")
     with _write_transaction(db):
         _refuse_if_board_unavailable(db, board)
+        board = current_board(db, board) or board  # its gates as stored now (issue #1625)
         current = get_poll(db, poll.root_post_id)
         if current is None:
             raise PollError("this poll no longer exists")

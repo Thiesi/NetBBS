@@ -1296,19 +1296,26 @@ are the anti-forgery boundary, so the frozen columns (`posts.author_*_name`,
 `files.uploader_*_name`, `channel_messages.author_verified_name`) are written
 only by this node's own write paths and never from a peer's payload; a new
 write path for one of those records must freeze too, and a new revision path
-must copy its root's values (`posts.frozen_author_of`). Live send and `/me`
-revalidate current participation requirements so a session cannot keep
-posting after policy or attestation changes.
+must copy its root's values (`posts.frozen_author_of`). Every line entered
+in a channel asks its entry rules again (`chat_flow._live_send_refusal`), so a
+session cannot keep posting after policy or attestation changes.
 
 `_chat_loop` holds one `Channel` snapshot (a frozen dataclass) for the whole
 session. Anything rendered from it that can change mid-session — topic,
-`min_age`/name-requirement gates, visibility — must re-fetch fresh via
-`get_channel_by_name` at render/check time rather than trust the snapshot,
-or the change silently never appears (or never takes effect) until the
-channel is re-joined. Hit twice already: `_meets_live_participation_
-requirements` (age/name gates) and `_render_chat_status_line` (topic).
-Anything new that reads channel-level mutable state from a long-lived chat
-session needs the same treatment.
+the entry rules, visibility — must re-fetch fresh via `_fresh_channel` (by
+`channel_id`) at render/check time rather than trust the snapshot, or the
+change silently never appears (or never takes effect) until the channel is
+re-joined. Anything new that reads channel-level mutable state from a
+long-lived chat session needs the same treatment.
+
+Boards and file areas have the same trap (issue #1625), and the domain
+functions take the snapshot as an argument. A function that writes, or loads a
+page, starts from `boards.current_board` / `files.areas.current_file_area` and
+uses nothing else of what it was handed; a write does so after `BEGIN
+IMMEDIATE`. `board_flow._board_screen` and `file_flow._area_screen` keep what
+they offer in one `_BoardRights` / `_AreaRights` value and replace it in
+`_look_again` after each key and before each draw: a new condition on an action
+goes into that value, not into a local computed on entry.
 
 ### MRC bridge (issue #275)
 
@@ -2645,6 +2652,14 @@ may call persistence, and fullscreen-editor save output enters this identical
 state. A fullscreen cancel while revising a body means "keep the reviewed body
 unchanged"; cancellation of the overall composition remains a review action.
 
+A composition with a review step passes the editors `keep_draft=True` and
+owns the draft from then on (issue #1624): it calls `forget_draft` after the
+commit or a discard, and nowhere else. Reopening the editor on a reviewed
+text goes through `draft_storage.draft_under_review`, because an editor
+cancelled there deletes the file while review still holds the text. Without
+`keep_draft` the editors delete the draft on finishing, which is right only
+where the caller stores the text at once (bio, signature, file descriptions).
+
 ### Confirmation and visual interaction primitives
 
 `read_key()` deliberately swallows CR/LF and must keep doing so for ordinary
@@ -2837,9 +2852,20 @@ session. Consequences for every screen below the main menu:
 - Cleanup in `finally` must leave the terminal usable for the next screen.
   Chat already resets its scroll region and pinned-notice hook there. A
   disconnect never needed this, because nothing was drawn afterwards.
-- Only the main menu arms the unwind, for exactly the span in which it
+- Only the main menu arms the level unwind, for exactly the span in which it
   catches it; the handler itself must not await before the loop is back
   inside its `try`.
+- A visit to a board or file area is a second, inner stop
+  (`netbbs.net.live_access.visiting`, issue #1625): a caller who may no longer
+  be there is cancelled the same way and caught at the end of the visit. Each
+  stop absorbs only its own cancellation, counted with `Task.uncancel()`, so a
+  level unwind or a disconnect that arrives as well goes on past it. A session
+  is never cancelled twice for two visits, one inside the other: the pending
+  one is moved to the outer. A channel is a visit too, but leaves through its
+  `ChatHub` queue.
+- A console action that can shut callers out calls `recheck_visits` once it is
+  stored. Everything saved or done on an `admin_ui.edit_resource_draft` screen
+  already does; a new screen outside it has to.
 
 Ancillary background tasks use an explicit policy. A cosmetic task may
 gracefully degrade after logging its exception, but its failure must never
@@ -6443,30 +6469,11 @@ same two questions this one already answers: what already-constructed
 objects hold a stale reference to the old identity, and what already-
 established sessions/connections were authenticated using it.
 
-**A caller-facing "resume a saved draft?" prompt must consume (delete) the
-draft file before handing its text to the editor as `initial_text`, or the
-editor's own crash-recovery check double-prompts for the same file.**
-Issue #149's board-entry prompt (`board_flow._offer_saved_draft_if_any`) and
-both editors' pre-existing crash-recovery offer
-(`edit_line_body`/`edit_prose`'s own `draft_path.exists()` check, via
-`netbbs.net.draft_storage.offer_draft_recovery`) read the *same* file
-convention (`board_flow._post_draft_path`) for two genuinely different
-purposes -- proactively announcing an intentional `/exit`/"Keep draft &
-exit" the moment the board is entered, versus recovering from a connection
-that simply dropped mid-edit. Both fire from the identical trigger
-(`draft_path.exists()`), so if the board-entry prompt's own "[E]dit"
-choice left the file in place while also passing its contents through as
-`initial_text`, the editor it opens into would immediately re-offer
-"a draft was found, resume it?" for the very draft the outer prompt just
-handed over -- a redundant second prompt for the same content. The fix is
-ordering, not a flag: read the file, delete it, *then* call into the
-editor with the loaded text as `initial_text`. This also means the two
-recovery paths never overlap in practice for a `kind="new"` draft --
-whichever one reaches the file first (board entry, if `can_post`, else
-whatever later re-enters the editor) always consumes it -- while a
-`kind="edit"` draft (one specific existing post) has no board-entry
-counterpart at all and is only ever recoverable through the editor's own
-crash-recovery path when that exact post is reopened.
+**A screen that offers a saved draft itself passes the text to the editor with
+`offer_recovery=False`, and leaves the file in place.** The screens' own offers
+and the editors' recovery prompt look at the same file, so without the flag the
+caller is asked twice. Deleting the file first also stops the second question,
+but loses the draft if the line drops before the first keystroke.
 
 **Ctrl-H cannot be given new meaning inside any `read_line()`-editable
 context, only at `read_key()`'s single-keystroke layer -- both send the
