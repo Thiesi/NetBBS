@@ -59,6 +59,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from netbbs.digits import is_ascii_number
 from netbbs.files.areas import FileArea, list_file_areas
 from netbbs.ftn.address import FtnAddress, parse_address
 from netbbs.ftn.binkp import MAX_FILE_BYTES, BatchContext, OutgoingFile, SessionResult, safe_file_name
@@ -547,7 +548,7 @@ def _magic_prefixes(network: FtnNetwork, name: str) -> tuple[str, ...]:
 
 def _answers(network: FtnNetwork, names: str, received: str) -> bool:
     for word in names.split():
-        if word[:1] in "+-" and word[1:].isdigit():
+        if word[:1] in "+-" and is_ascii_number(word[1:]):
             continue
         if word.upper() in MAGIC_NAMES:
             if received.upper().startswith(_magic_prefixes(network, word.upper())):

@@ -45,6 +45,7 @@ import nacl.signing
 
 from netbbs.net.redraw_preference import start_new_account_redrawing_in_place
 from netbbs.backup import running_node_pid
+from netbbs.digits import bounded_number
 from netbbs.link.key_rotation import KeyRotationError, rotate_offline
 from netbbs.net.confirm import prompt_yes_no
 from netbbs.auth.users import (
@@ -427,7 +428,7 @@ def run_ftn_listen(db: Database, *, host: str | None = None, port: str | None = 
         text = text.strip().lower()
         if allow_off and text in ("", "off"):
             return ""
-        if not text.isdigit() or not 0 < int(text) < 65536:
+        if not bounded_number(text, 65535):
             raise ValueError(f"{label} must be 1-65535{' or off' if allow_off else ''}")
         return str(int(text))
 

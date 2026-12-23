@@ -186,6 +186,11 @@ def toss_packet(
         except (_Unstorable, FtnFormatError) as exc:
             db.connection.rollback()
             _hold_message(db, network, header, packed, data, remote_address, file_name, str(exc), result)
+        except Exception as exc:  # noqa: BLE001 -- the packet's other messages must not be lost with it
+            db.connection.rollback()
+            _logger.exception("FTN %s: a message in %s could not be tossed", network.name, file_name)
+            _hold_message(db, network, header, packed, data, remote_address, file_name,
+                          f"could not be read: {exc}", result)
     if result.unknown_areas or result.not_for_us or result.held or result.truncated_packet:
         _logger.warning(
             "FTN %s: packet %s from %s -- %d posts, %d netmail, %d duplicates, unknown areas %s, "
@@ -200,9 +205,10 @@ def toss_packet(
 
 def release_held(db: Database, network: FtnNetwork, held_id: int) -> TossResult:
     """Toss a held packet as if it came from a secure session -- the SysOp
-    looked at it and vouches for it -- and drop it from the held store.
+    looked at it and vouches for it -- and then drop it from the held store.
     What still can't be stored is held again, as a new entry with the
-    reason it gives now. Only a packet can be released: a held file or
+    reason it gives now. If the held store has no room for that, the packet
+    stays as it is. Only a packet can be released: a held file or
     TIC raises `FtnFormatError` saying so, and stays held (issue #1460)."""
     from netbbs.ftn.queue import HELD_PACKET, delete_held, get_held, held_content
 
@@ -215,27 +221,46 @@ def release_held(db: Database, network: FtnNetwork, held_id: int) -> TossResult:
             f"{held.file_name} is a {'TIC' if held.kind == 'tic' else 'file'}, not a mail packet, so it can't be "
             "released: [S]ave it to a file area or [E]xport it"
         )
-    delete_held(db, held_id)
-    return toss_packet(db, network, content, secure=True, vouched=True, remote_address=held.remote_address,
-                       file_name=held.file_name, link=link_of(db, network, held.remote_address))
+    result = toss_packet(db, network, content, secure=True, vouched=True, remote_address=held.remote_address,
+                         file_name=held.file_name, link=link_of(db, network, held.remote_address))
+    if not keeps_original(result):
+        delete_held(db, held_id)
+    return result
+
+
+def keeps_original(result: TossResult) -> bool:
+    """After releasing a held item: whether it must stay held, because the
+    store had no room for what it couldn't toss. That is then held, not
+    lost."""
+    if not result.lost:
+        return False
+    result.held, result.lost = result.held + result.lost, 0
+    return True
 
 
 def retoss_bad_echo(db: Database, network: FtnNetwork, tag: str) -> TossResult:
     """Toss a bad echo's held messages again, oldest first, through the
     ordinary tosser -- the board's moderation, duplicate checks and
     threading -- once the SysOp has created or mapped its board. A message
-    is taken out of the bad-echo store as it is tossed; one whose area is
-    still unmapped comes straight back."""
-    from netbbs.ftn.queue import bad_echo_ids, take_bad_echo
+    leaves the bad-echo store once it is tossed; while the area is still
+    unmapped they all stay where they are."""
+    from netbbs.ftn.queue import bad_echo_ids, delete_bad_echo_message, read_bad_echo
 
     total = TossResult()
-    for message_id in bad_echo_ids(db, network.id, tag):
-        taken = take_bad_echo(db, message_id)
-        if taken is None:
+    waiting = bad_echo_ids(db, network.id, tag)
+    if waiting and board_id_for_area(db, network.id, tag) is None:
+        total.bad_echo = total.unknown_areas[tag.upper()] = len(waiting)
+        return total
+    for message_id in waiting:
+        found = read_bad_echo(db, message_id)
+        if found is None:
             continue
-        remote, packet = taken
-        total.add(toss_packet(db, network, packet, secure=True, vouched=True, remote_address=remote,
-                              file_name=f"unknown echo {tag.upper()}", link=link_of(db, network, remote)))
+        remote, packet = found
+        result = toss_packet(db, network, packet, secure=True, vouched=True, remote_address=remote,
+                             file_name=f"unknown echo {tag.upper()}", link=link_of(db, network, remote))
+        if not keeps_original(result):
+            delete_bad_echo_message(db, message_id)
+        total.add(result)
     return total
 
 

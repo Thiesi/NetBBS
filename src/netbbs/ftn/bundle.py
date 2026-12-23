@@ -33,6 +33,7 @@ import datetime
 import io
 import zipfile
 
+from netbbs.archives import UNREADABLE_ARCHIVE
 from netbbs.files.extract import KIND_LABELS, ArchiveError, ArchiveToolMissing, Member, unpack_with_tools
 from netbbs.ftn import FtnFormatError
 from netbbs.ftn.address import FtnAddress
@@ -96,7 +97,7 @@ def unpack_bundle(data: bytes) -> tuple[list[tuple[str, bytes]], list[tuple[str,
         raise FtnFormatError(f"bundle is {kind or 'not a recognised archive'}; only ZIP bundles can be unpacked")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as exc:
+    except UNREADABLE_ARCHIVE as exc:
         raise FtnFormatError(f"damaged ZIP bundle: {exc}") from exc
     with archive:
         members = [info for info in archive.infolist() if not info.is_dir()]
@@ -116,7 +117,9 @@ def unpack_bundle(data: bytes) -> tuple[list[tuple[str, bytes]], list[tuple[str,
                         if total > MAX_UNPACKED_BYTES:
                             raise FtnFormatError(f"bundle unpacks to more than {MAX_UNPACKED_BYTES} bytes")
                         content += chunk
-            except (zipfile.BadZipFile, NotImplementedError, OSError, EOFError) as exc:
+            except FtnFormatError:
+                raise
+            except UNREADABLE_ARCHIVE as exc:
                 raise FtnFormatError(f"cannot unpack {name!r} from the bundle: {exc}") from exc
             (packets if _is_packet(name) else others).append((name, bytes(content)))
         return packets, others

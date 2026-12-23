@@ -29,6 +29,7 @@ import contextlib
 import logging
 import time
 
+from netbbs.inbound_spool import details_of, keep, leftovers, read_content, settle, spool_dir
 from netbbs.qwknet.exchange import build_uplink_rep, confirm_uplink, pending_for_uplink, prune, toss_hub_packet
 from netbbs.qwknet.networks import QwknetNetwork, get_network, list_networks, record_poll
 from netbbs.qwknet.transport import TransportError, call_hub
@@ -53,6 +54,7 @@ class QwknetMailer:
         self._task: asyncio.Task | None = None
         self._wake = asyncio.Event()
         self._last_maintenance: float | None = None
+        self._leftovers: list = []
         self._last_attempt: dict[int, float] = {}
         self._failures: dict[int, int] = {}
         self._requested: set[int] = set()
@@ -60,6 +62,7 @@ class QwknetMailer:
 
     async def start(self) -> None:
         if self._task is None:
+            self._leftovers = leftovers(await self._lane.run(spool_dir, "qwknet"))
             self._task = asyncio.create_task(self._run(), name="qwknet-mailer")
 
     async def close(self) -> None:
@@ -77,7 +80,27 @@ class QwknetMailer:
     def is_calling(self, network_id: int) -> bool:
         return network_id in self._calling
 
+    async def _resume(self) -> None:
+        """Toss the packets an earlier run fetched and did not finish."""
+        for path in self._leftovers:
+            details = await asyncio.to_thread(details_of, path)
+            network = await self._lane.run(get_network, details["network"]) if details else None
+            if details is not None and network is None:
+                _logger.warning("QWKnet: a packet left in %s belongs to a network that was removed; deleted", path)
+            elif network is not None:
+                result = await self._lane.run(toss_hub_packet, network, await asyncio.to_thread(read_content, path))
+                _logger.warning("QWKnet %s: tossed a packet an earlier run had fetched -- %s", network.name,
+                                result.summary())
+            if details is not None:
+                await asyncio.to_thread(settle, path)
+
     async def _run(self) -> None:
+        try:
+            await self._resume()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 -- calls must go on; the packets stay for the next start
+            _logger.exception("QWKnet: packets left by the last run could not all be tossed")
         while True:
             try:
                 await self.check_once()
@@ -122,30 +145,45 @@ class QwknetMailer:
         self._last_attempt[network.id] = self._clock()
         self._calling.add(network.id)
         try:
-            outgoing = await self._lane.run(build_uplink_rep, network)
-            if outgoing.data is None and outgoing.upto > network.uplink_seq:
-                await self._lane.run(confirm_uplink, network.id, outgoing.upto)
-
-            async def uploaded() -> None:
-                await self._lane.run(confirm_uplink, network.id, outgoing.upto)
-
-            async def toss(data: bytes) -> str:
-                current = await self._lane.run(get_network, network.id) or network
-                return (await self._lane.run(toss_hub_packet, current, data)).summary()
-
-            try:
-                result = await self._call(network, outgoing.data, toss, on_uploaded=uploaded)
-            except TransportError as exc:
-                self._failures[network.id] = self._failures.get(network.id, 0) + 1
-                line = f"failed: {exc}"
-                _logger.warning("QWKnet %s: call to %s failed: %s", network.name, network.hub_id, exc)
-            else:
-                self._failures.pop(network.id, None)
-                parts = [f"sent {outgoing.messages}" if result.uploaded else "sent nothing"]
-                parts.append(f"received {result.toss_summary}" if result.received else "nothing waiting")
-                line = "; ".join(parts)
-                _logger.info("QWKnet %s: called %s: %s", network.name, network.hub_id, line)
+            return await self._poll(network)
+        except Exception as exc:  # noqa: BLE001 -- an outcome is stored whatever happens (issue #1621)
+            _logger.exception("QWKnet %s: call to %s failed", network.name, network.hub_id)
+            self._failures[network.id] = self._failures.get(network.id, 0) + 1
+            line = f"failed: {type(exc).__name__}: {exc}"[:300]
             await self._lane.run(record_poll, network.id, line)
             return line
         finally:
             self._calling.discard(network.id)
+
+    async def _poll(self, network: QwknetNetwork) -> str:
+        outgoing = await self._lane.run(build_uplink_rep, network)
+        if outgoing.data is None and outgoing.upto > network.uplink_seq:
+            await self._lane.run(confirm_uplink, network.id, outgoing.upto)
+
+        async def uploaded() -> None:
+            await self._lane.run(confirm_uplink, network.id, outgoing.upto)
+
+        async def toss(data: bytes) -> str:
+            # Kept on disk first: an FTP hub counts the packet as
+            # delivered once it is fetched (issue #1621).
+            directory = await self._lane.run(spool_dir, "qwknet")
+            path = await asyncio.to_thread(keep, directory, {"network": network.id}, data)
+            current = await self._lane.run(get_network, network.id) or network
+            summary = (await self._lane.run(toss_hub_packet, current, data)).summary()
+            await asyncio.to_thread(settle, path)
+            return summary
+
+        try:
+            result = await self._call(network, outgoing.data, toss, on_uploaded=uploaded)
+        except TransportError as exc:
+            self._failures[network.id] = self._failures.get(network.id, 0) + 1
+            line = f"failed: {exc}"
+            _logger.warning("QWKnet %s: call to %s failed: %s", network.name, network.hub_id, exc)
+        else:
+            self._failures.pop(network.id, None)
+            parts = [f"sent {outgoing.messages}" if result.uploaded else "sent nothing"]
+            parts.append(f"received {result.toss_summary}" if result.received else "nothing waiting")
+            line = "; ".join(parts)
+            _logger.info("QWKnet %s: called %s: %s", network.name, network.hub_id, line)
+        await self._lane.run(record_poll, network.id, line)
+        return line

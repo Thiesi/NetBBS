@@ -2672,6 +2672,19 @@ off by default; a node that is itself a point publishes nothing.
 Nothing a session received is dropped without being held or counted. A file
 from an unsecure session is held as it came, unopened, before any of this.
 
+- **Kept before it is confirmed.** `M_GOT` makes the remote delete its copy,
+  so each file is first written to the inbound spool (`.ftn-inbound` in the
+  node's file storage, `netbbs.inbound_spool`), with what the tosser needs
+  to know about its session. It leaves the spool once it is tossed or held.
+  A file that can't be written there is not confirmed, and the session ends.
+  A `.REQ` is not kept: it is answered in its session or refused.
+- **After a stop or crash** the mailer tosses what the spool still holds
+  when it starts. What was already stored is dropped as a duplicate.
+- **One bad item costs only itself.** An error nobody foresaw holds that
+  file, or that one message, with its reason; the others are tossed.
+- **A held item leaves the store only after it is tossed**, so releasing or
+  re-tossing never destroys it.
+
 **Echomail on boards.** A board is either local, Linked or FTN; it cannot be
 two of these. One echo area maps to one board, and the SysOp sets the mapping
 per board. Nothing is mapped by default.
@@ -3394,8 +3407,11 @@ when the poll interval has passed, when posts wait to go up and the last
 call was at least 15 minutes ago, or at once on **[P]oll now**. A call
 uploads first, and moves the upload cursor only once the hub has taken the
 reply packet; it tosses the fetched packet before telling the hub it
-arrived. A call cut off part way therefore loses nothing, and what comes
-twice is a duplicate. A failed call is retried after 1, 2, 4 ... minutes,
+arrived. An FTP hub counts a packet as delivered once it is fetched, so
+every packet is first written to an inbound spool (`.qwknet-inbound`, as
+§6.8's for FTN) and tossed from there at the next start if this node stops.
+A call cut off part way therefore loses nothing, and what comes twice is a
+duplicate. A failed call is retried after 1, 2, 4 ... minutes,
 never later than the poll interval. Each call's outcome is stored on the
 network and listed.
 
@@ -3409,7 +3425,9 @@ empty line makes it local again (its posts stay). Polls are not offered on a
 QWKnet board, as on an FTN board: QWKnet's vote packets are not carried.
 
 **Tossing** -- a hub's packet on the node, a node's reply packet on the
-hub -- goes message by message, each in its own transaction:
+hub -- goes message by message, each in its own transaction. A message that
+fails for a reason nobody foresaw is held with that reason, and the rest of
+the packet goes on:
 
 - **Untrusted and bounded.** Packets are read by §6.10's strict readers.
   Text is CP437, or UTF-8 where `HEADERS.DAT` says `Utf8`; control

@@ -1738,6 +1738,15 @@ session needs the same treatment.
   established.** A file received whole was confirmed with `M_GOT`, so the
   remote deleted it; the mailer and listener toss it even when the session
   then fails. Callers must not drop a failed session's received files.
+- **Settle a spooled file last.** `run_session`'s `keep` writes a file to the
+  inbound spool (`netbbs.inbound_spool`) before `M_GOT`; it goes only once the
+  database holds what it brought, or the held store does. A backup copies the
+  spool *before* it snapshots the database, so a file being tossed meanwhile
+  is in at least one of the two. Never add a step that deletes first.
+- **Numbers and archives from outside** go through
+  `netbbs.digits.bounded_number` and `netbbs.archives.UNREADABLE_ARCHIVE`.
+  That tuple includes `ValueError`, so a parser whose own error is a
+  `ValueError` re-raises it before catching the tuple.
 - **ND/NDA is deliberately not offered** (§6.8): implementing it without
   binkd to test against risks the mail-losing direction.
 - **TLS pins are learned only after a completed call**, and only into an

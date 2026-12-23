@@ -41,7 +41,10 @@ answers (`netbbs.ftn.listener`). Design doc §6.8.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
+import uuid
 
 from netbbs import __version__
 from netbbs.auth.users import is_usable_sysop, list_users
@@ -50,11 +53,13 @@ from netbbs.files.diz import fit_description, read_archive_description
 from netbbs.files.storage import store_bytes
 from netbbs.ftn import FtnFormatError
 from netbbs.ftn import fileecho, freq
+from netbbs.ftn.address import parse_address
 from netbbs.ftn.attach import claim_received, expire_attach_waits
 from netbbs.ftn.binkp import ReceivedFile, SessionResult, SystemInfo
 from netbbs.files.extract import KIND_LABELS
 from netbbs.ftn.bundle import BundleToolMissing, archive_kind, is_openable_archive, open_bundle
-from netbbs.ftn.networks import FtnNetwork
+from netbbs.ftn.links import get_link
+from netbbs.ftn.networks import FtnNetwork, get_network
 from netbbs.ftn.queue import (
     HELD_FILE,
     HELD_TIC,
@@ -66,7 +71,8 @@ from netbbs.ftn.queue import (
     hold_inbound,
 )
 from netbbs.ftn.tic import Tic, is_tic_name
-from netbbs.ftn.tosser import TossResult, link_of, toss_packet
+from netbbs.ftn.tosser import TossResult, keeps_original, link_of, toss_packet
+from netbbs.inbound_spool import details_of, keep, read_content, settle, spool_dir
 
 _logger = logging.getLogger(__name__)
 
@@ -94,27 +100,123 @@ async def toss_received(lane, network: FtnNetwork, result: SessionResult, *, lin
                 if requested is not None:
                     reason = f"{requested}; {reason}"
             # --- end file requests ---
-            await _hold(lane, network, remote, received, reason, total)
+            async with _settling(lane, network, remote, [received], total):
+                await _hold(lane, network, remote, received, reason, total)
         return total
     pool = [received for received in result.received if not is_tic_name(received.name)]
     for received in result.received:
         if is_tic_name(received.name):
-            await _toss_tic(lane, network, remote, received, pool, total)
+            items = [received]
+            async with _settling(lane, network, remote, items, total):
+                await _toss_tic(lane, network, remote, received, pool, total, items)
     # Bare packets first (issue #1470): a netmail's attached files are
     # known by the time they are looked at.
     pool.sort(key=lambda received: archive_kind(received.data) != "pkt")
     for received in pool:
-        if await _pair_with_waiting_tic(lane, network, remote, received, total):
-            continue
-        if archive_kind(received.data) != "pkt" and await lane.run(
-                claim_received, network, remote, received.name, received.data, total):
-            continue
-        await _toss_file(lane, network, received, remote, total, result, link=link)
+        async with _settling(lane, network, remote, [received], total):
+            if await _pair_with_waiting_tic(lane, network, remote, received, total):
+                continue
+            if archive_kind(received.data) != "pkt" and await lane.run(
+                    claim_received, network, remote, received.name, received.data, total):
+                continue
+            await _toss_file(lane, network, received, remote, total, result, link=link)
     return total
 
 
+@contextlib.asynccontextmanager
+async def _settling(lane, network, remote: str, items: list[ReceivedFile], total: TossResult):
+    """Sort `items` inside this: they leave the inbound spool after it. An
+    error nobody foresaw holds them with its reason instead of ending the
+    run, which would take the session's other files along. When even holding
+    fails they stay in the spool for the next start (issue #1621)."""
+    try:
+        yield
+    except Exception as exc:  # noqa: BLE001 -- see above
+        names = ", ".join(item.name for item in items)
+        _logger.exception("FTN %s: %s from %s could not be sorted; holding it", network.name, names, remote)
+        try:
+            await lane.run(_rollback)
+            for item in items:
+                await _hold(lane, network, remote, item, f"could not be sorted: {exc}", total)
+        except Exception:  # noqa: BLE001
+            total.lost += len(items)
+            _logger.exception("FTN %s: %s could not be held either; %s", network.name, names,
+                              "it is tried again at the next start" if all(item.spooled for item in items)
+                              else "it is lost")
+            return
+    for item in items:
+        await asyncio.to_thread(settle, item.spooled)
+
+
+def _rollback(db) -> None:
+    db.connection.rollback()
+
+
+def spooler(lane, *, network_of, link_of_session=lambda: None, secure: bool = True):
+    """`run_session`'s `keep`: writes each file to the inbound spool with
+    what `resume_inbound` needs to toss it. `network_of(result)` and
+    `link_of_session()` are asked per file, since an answered call shows
+    both only once it has begun. `secure=False` for a call whose files are
+    held whatever the session proved."""
+
+    session = uuid.uuid4().hex
+
+    async def keep_file(received: ReceivedFile, result: SessionResult):
+        if freq.is_req_name(received.name):
+            return None  # answered in its session or not at all (§6.8)
+        link = link_of_session()
+        network = network_of(result)
+        details = {
+            "session": session, "network": network.id, "network_name": network.name,
+            "link": [link.id, str(link.address)] if link is not None and result.secure else None,
+            "secure": secure and result.secure, "remote": [str(address) for address in result.remote_addresses],
+            "sent": list(result.sent), "name": received.name,
+        }
+        directory = await lane.run(spool_dir, "ftn")
+        return await asyncio.to_thread(keep, directory, details, received.data)
+
+    return keep_file
+
+
+async def resume_inbound(lane, paths) -> None:
+    """Toss what an earlier run acknowledged and did not settle: `paths` are
+    its spool's `leftovers`, read before this run took any call. Files of
+    one session go together, so a TIC still meets its file."""
+    sessions: dict[str, list] = {}
+    for path in paths:
+        details = await asyncio.to_thread(details_of, path)
+        if details is not None:
+            sessions.setdefault(details["session"], []).append((path, details))
+    for items in sessions.values():
+        details = items[-1][1]
+        network = await lane.run(get_network, details["network"])
+        if network is not None and network.name != details["network_name"]:
+            network = None  # the number now belongs to another network (issue #1626)
+        received = [ReceivedFile(each["name"], await asyncio.to_thread(read_content, path), path)
+                    for path, each in items]
+        if network is None:
+            for item in received:
+                if await lane.run(_hold_file, None, " ".join(details["remote"]) or "?", item.name, item.data,
+                                  "its network was removed or renamed before it could be sorted", None):
+                    await asyncio.to_thread(settle, item.spooled)
+            continue
+        link = await lane.run(get_link, details["link"][0]) if details["link"] is not None else None
+        if link is not None and str(link.address) != details["link"][1]:
+            link = None
+        result = SessionResult(
+            remote_addresses=[parse_address(text) for text in details["remote"]],
+            # A link that is gone can no longer vouch for what it sent.
+            secure=details["secure"] and (details["link"] is None or link is not None),
+            received=received, sent=details["sent"],
+        )
+        total = await toss_received(lane, network, result, link=link)
+        _logger.warning("FTN %s: tossed %d file(s) an earlier run had received -- %s", network.name, len(received),
+                        summary(0, len(received), total))
+
+
 async def _toss_tic(lane, network, remote: str, received: ReceivedFile, pool: list[ReceivedFile],
-                    total: TossResult) -> None:
+                    total: TossResult, items: list[ReceivedFile]) -> None:
+    """`items` takes the TIC's file too once it is found: they settle together."""
     opened = await lane.run(fileecho.open_tic, network, received.data, [r.name for r in pool])
     if opened.tic is None:
         await _hold(lane, network, remote, received, opened.error or "unreadable TIC", total, kind=HELD_TIC)
@@ -123,6 +225,7 @@ async def _toss_tic(lane, network, remote: str, received: ReceivedFile, pool: li
     file_half = opened.held_file
     if opened.session_index is not None:
         partner = pool.pop(opened.session_index)
+        items.append(partner)
         file_half = fileecho.Half(partner.name, partner.data)
     await settle_pair(lane, network, remote, tic_half, opened.tic, file_half, total)
 
@@ -248,10 +351,11 @@ async def release_held_bundle(lane, network: FtnNetwork, held_id: int) -> TossRe
     packets, others = await open_bundle(content)
     if not packets:
         raise FtnFormatError(f"{held.file_name} holds no mail packets")
-    await lane.run(delete_held, held_id)
     total = TossResult()
     link = await lane.run(link_of, network, held.remote_address)  # a point's bundle: its echomail goes on
     await _toss_unpacked(lane, network, held.remote_address, held.file_name, packets, others, total, link=link)
+    if not keeps_original(total):
+        await lane.run(delete_held, held_id)
     return total
 
 
