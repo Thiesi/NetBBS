@@ -2108,7 +2108,11 @@ records why:
    pip runs as an owned subprocess, bounded at 900 seconds, and only the tail
    of its output is kept, for the failure screen. A fresh interpreter then
    reports the installed version. Anything other than the target counts as a
-   failed install.
+   failed install. The new version then reads the configuration this node was
+   started with, file and command line, because it may refuse what the old one
+   accepted (issue #1630). If it does, the node is not restarted: it keeps
+   running, and the SysOp is told what to correct before restarting the
+   service.
 4. **Restart.** The node records the install, then does one of two things:
    - It shuts down gracefully: callers are warned and the configured delay
      applies. It then exits with status 75, so the service manager starts the
