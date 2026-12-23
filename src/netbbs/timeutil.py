@@ -259,6 +259,33 @@ def _parse_stored_timestamp(iso_timestamp: str) -> datetime.datetime:
         raise ValueError(f"{iso_timestamp!r} cannot be normalized to UTC") from exc
 
 
+def carried_utc_iso(created_at: str) -> str:
+    """The date of content from another node as this node stores it: the same
+    instant in `utc_now_iso()`'s shape, so that it sorts and expires with
+    local content (issue #1631). The signed original keeps its own text.
+
+    One that cannot be read is returned as it is. Such content is refused on
+    arrival, but an event kept from before that check can still be projected.
+    """
+    try:
+        return utc_iso(parse_utc_iso(created_at))
+    except (TypeError, ValueError):
+        return created_at
+
+
+UNKNOWN_DATE = "unknown date"
+
+
+def content_date_for_display(iso_timestamp: str, db: Database | None = None, **overrides) -> str:
+    """`format_for_display` for a post or file, which may have come from
+    another node: `UNKNOWN_DATE` when there is no string to show, so that one
+    bad date cannot keep a caller from the page it is on (issue #1631)."""
+    try:
+        return format_for_display(iso_timestamp, db, **overrides)
+    except ValueError:
+        return UNKNOWN_DATE
+
+
 def format_for_display(
     iso_timestamp: str,
     db: Database | None = None,

@@ -457,18 +457,18 @@ def test_wire_bounds_for_blocks(tmp_path):
     oversized = {"title": "T", "rows": [{"text": "x" * 200}] * 80}
     frame = build_channel_message_frame("c", "Baud.bot", "Baud.bot", "fallback", utc_now_iso(), block=block)
     assert frame.payload["block"] == block
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="channel_message payload.block exceeds 12288 bytes"):
         build_channel_message_frame("c", "Baud.bot", "Baud.bot", "fallback", utc_now_iso(), block=oversized)
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="channel_message payload.block must be an object"):
         build_channel_message_frame("c", "Baud.bot", "Baud.bot", "fallback", utc_now_iso(), block="text")
     build_bot_frame("bot_result", {"request_id": "r", "error": "", "private": {"text": "x", "block": block}})
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="private.block exceeds 12288 bytes"):
         build_bot_frame("bot_result", {"request_id": "r", "error": "", "private": {"text": "x", "block": oversized}})
     entry = {"kind": "message", "author_label": "Baud.bot@n", "author_node_fingerprint": "n",
              "author_user_id": "Baud.bot", "content_id": None, "body": "fallback", "body_truncated": False,
              "created_at": utc_now_iso()}
     build_scrollback_snapshot_frame("c", "r", [{**entry, "block": block}])
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="block belongs on a message"):
         build_scrollback_snapshot_frame("c", "r", [{**entry, "kind": "action", "block": block}])
 
 

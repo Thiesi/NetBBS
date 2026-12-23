@@ -132,8 +132,9 @@ accepted order — local `id` (strict insertion order) therefore agrees with
 logical edit recency even when the remote-claimed `created_at` doesn't (clock
 skew, out-of-order network delivery), the same tie-break reasoning issue #68
 already established for purely local edits. `created_at` on a materialized
-row is the *authored* timestamp from the signed event, never the local
-arrival time — see the separate node-local-arrival-order issue (#72) for why
+row is the *authored* timestamp from the signed event, converted to UTC for
+display, sorting and expiry (issue #1631; the signed event keeps its own
+text), never the local arrival time — see the separate node-local-arrival-order issue (#72) for why
 unread/New Scan ordering is a distinct concern from this display field.
 
 **Local moderation stays event-history-safe by construction.** `delete_post`

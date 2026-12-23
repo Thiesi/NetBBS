@@ -21,6 +21,7 @@ from netbbs.moderation.roles import BoardPermission, grant_permissions
 from netbbs.net.file_transfer import (
     DOWNLOAD,
     UPLOAD,
+    PrivateTransfer,
     TransferError,
     TransferGrants,
     hash_and_measure,
@@ -93,7 +94,7 @@ def test_outstanding_grants_are_bounded(db, alice):
     for _ in range(3):
         grants.issue(direction=UPLOAD, user=alice, area=area)
 
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="already has 3 transfers waiting to start"):
         grants.issue(direction=UPLOAD, user=alice, area=area)
 
 
@@ -145,7 +146,7 @@ def test_a_disabled_account_cannot_redeem(db, alice):
     grant = _download_grant(db, grants, alice, area, entry)
     set_user_disabled(db, alice, True, changed_by=create_user(db, "admin", password="hunter2", user_level=255))
 
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="this account can no longer transfer files"):
         resolve(db, grant)
 
 
@@ -158,7 +159,7 @@ def test_a_raised_read_level_stops_a_live_download_grant(db, alice):
     db.connection.execute("UPDATE file_areas SET min_read_level = 250 WHERE id = ?", (area.id,))
     db.connection.commit()
 
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="you may no longer read this file area"):
         resolve(db, grant)
 
 
@@ -170,7 +171,7 @@ def test_a_raised_write_level_stops_a_live_upload_grant(db, alice):
     db.connection.execute("UPDATE file_areas SET min_write_level = 250 WHERE id = ?", (area.id,))
     db.connection.commit()
 
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="you may no longer upload to this file area"):
         resolve(db, grant)
 
 
@@ -185,7 +186,7 @@ def test_a_deleted_file_stops_its_grant(db, alice):
     )
     delete_file(db, entry, deleted_by=alice)
 
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="that file is no longer in this area"):
         resolve(db, grant)
 
 
@@ -196,7 +197,7 @@ def test_a_deleted_area_stops_its_grant(db, alice):
     db.connection.execute("DELETE FROM file_areas WHERE id = ?", (area.id,))
     db.connection.commit()
 
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="that file area no longer exists"):
         resolve(db, grant)
 
 
@@ -209,7 +210,7 @@ def test_someone_elses_pending_upload_is_not_downloadable(db, alice):
     # Its own uploader may fetch it back while it waits.
     assert resolve(db, _download_grant(db, grants, alice, area, entry)).entry.file_id == entry.file_id
 
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="that file has not been approved yet"):
         resolve(db, _download_grant(db, grants, bob, area, entry))
 
 
@@ -275,7 +276,7 @@ def test_an_age_requirement_is_re_checked(db, alice):
     db.connection.commit()
     set_birthdate(db, alice, date.today().replace(year=date.today().year - 19))
 
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="has an age requirement"):
         resolve(db, grant)
 
 
@@ -297,7 +298,7 @@ def test_a_name_requirement_gates_uploads_but_not_downloads(db, alice):
     # Downloading is still allowed...
     assert resolve(db, _download_grant(db, grants, alice, area, entry)).entry is not None
     # ... uploading is not.
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="has a name requirement"):
         resolve(db, grants.issue(direction=UPLOAD, user=alice, area=area))
 
     verifier = create_user(db, "verifier", password="hunter2", user_level=255)
@@ -317,7 +318,26 @@ def test_a_blocklisted_account_cannot_redeem(db, alice):
 
     block_user(db, alice, blocked_by=sysop, reason="spam")
 
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="this account can no longer transfer files"):
+        resolve(db, grant)
+
+
+@pytest.mark.parametrize("direction", [DOWNLOAD, UPLOAD])
+def test_a_blocklisted_account_cannot_redeem_a_private_link(db, alice, tmp_path, direction):
+    """The caller's own packet has no area whose gates could refuse it."""
+    from netbbs.moderation.blocklist import block_user
+
+    sysop = create_user(db, "sysop", password="hunter2", user_level=255)
+    packet = tmp_path / "TESTBBS.QWK"
+    packet.write_bytes(b"PK packet bytes")
+    grant = TransferGrants().issue_private(direction=direction, user=alice, transfer=PrivateTransfer(
+        label="QWK packet", filename="TESTBBS.QWK", path=packet, size=packet.stat().st_size,
+    ))
+    assert resolve(db, grant).user.id == alice.id
+
+    block_user(db, alice, blocked_by=sysop, reason="spam")
+
+    with pytest.raises(TransferError, match="this account can no longer transfer files"):
         resolve(db, grant)
 
 
@@ -332,7 +352,7 @@ def test_an_upload_grant_rechecks_read_access(db, alice):
     db.connection.execute("UPDATE file_areas SET min_read_level = 250 WHERE id = ?", (area.id,))
     db.connection.commit()
 
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="you may no longer read this file area"):
         resolve(db, grant)
 
 
@@ -344,7 +364,7 @@ def test_a_file_whose_content_is_gone_is_refused(db, alice, tmp_path):
     entry = upload_file(db, area, alice, "game.zip", b"payload")
     Path(entry.storage_path).unlink()
 
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="this node no longer has that file's content"):
         resolve(db, _download_grant(db, grants, alice, area, entry))
 
 
@@ -376,7 +396,7 @@ def test_a_reused_account_row_id_does_not_inherit_a_live_grant(db, alice):
     db.connection.execute("UPDATE users SET username = 'someone_else' WHERE id = ?", (alice.id,))
     db.connection.commit()
 
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="this account can no longer transfer files"):
         resolve(db, grant)
 
 
@@ -410,7 +430,7 @@ def test_a_moderator_may_redeem_a_link_for_a_pending_file(db, alice):
 
     # ... and an ordinary caller still cannot.
     bob = create_user(db, "bob", password="hunter2", user_level=10)
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="that file has not been approved yet"):
         resolve(db, grants.issue(direction=DOWNLOAD, user=bob, area=area, file_id=entry.file_id))
 
 

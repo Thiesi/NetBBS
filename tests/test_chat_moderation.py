@@ -108,27 +108,27 @@ def test_parse_duration_rejects_zero_or_negative():
 
 
 def test_mute_requires_moderate_permission(db, bob, alice, channel):
-    with pytest.raises(ChatModerationError):
+    with pytest.raises(ChatModerationError, match="does not hold moderate permission on this channel"):
         mute_user(db, channel, bob, duration=None, reason=None, muted_by=alice)
 
 
 def test_ban_requires_moderate_permission(db, bob, alice, channel):
-    with pytest.raises(ChatModerationError):
+    with pytest.raises(ChatModerationError, match="does not hold moderate permission on this channel"):
         ban_user(db, channel, bob, duration=None, reason=None, banned_by=alice)
 
 
 def test_kick_requires_moderate_permission(db, bob, alice, channel):
-    with pytest.raises(ChatModerationError):
+    with pytest.raises(ChatModerationError, match="does not hold moderate permission on this channel"):
         kick_user(db, channel, bob, reason=None, kicked_by=alice)
 
 
 def test_unmute_requires_moderate_permission(db, bob, alice, channel):
-    with pytest.raises(ChatModerationError):
+    with pytest.raises(ChatModerationError, match="does not hold moderate permission on this channel"):
         unmute_user(db, channel, bob, unmuted_by=alice)
 
 
 def test_unban_requires_moderate_permission(db, bob, alice, channel):
-    with pytest.raises(ChatModerationError):
+    with pytest.raises(ChatModerationError, match="does not hold moderate permission on this channel"):
         unban_user(db, channel, bob, unbanned_by=alice)
 
 

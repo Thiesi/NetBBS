@@ -102,14 +102,14 @@ def test_only_a_sysop_grants_staff_permissions(db, sysop, actor_permissions):
     if actor_permissions:
         actor = set_staff_permissions(db, actor, actor_permissions, changed_by=sysop)
     carol = create_user(db, "carol", password="hunter2")
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         set_staff_permissions(db, carol, APPROVE, changed_by=actor)
     assert get_user_by_id(db, carol.id).staff_permissions == 0
 
 
 def test_a_staff_member_cannot_widen_their_own_permissions(db, sysop):
     helper = _staff(db, sysop, "helper", APPROVE)
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         set_staff_permissions(db, helper, CO_SYSOP_PRESET, changed_by=helper)
 
 
@@ -134,7 +134,7 @@ def test_unknown_staff_bits_are_refused(db, sysop):
 def test_only_a_sysop_grants_the_verify_identity_permission(db, sysop):
     helper = _staff(db, sysop, "helper", CO_SYSOP_PRESET)
     carol = create_user(db, "carol", password="hunter2")
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         set_can_verify_identity(db, carol, True, changed_by=helper)
 
 
@@ -152,7 +152,7 @@ def test_a_manager_sets_a_members_level_up_to_254(db, sysop):
 def test_a_manager_never_raises_anyone_to_255(db, sysop):
     helper = _staff(db, sysop, "helper", MANAGE)
     carol = create_user(db, "carol", password="hunter2")
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         set_user_level(db, carol, SYSOP_LEVEL, changed_by=helper)
     assert get_user_by_id(db, carol.id).user_level != SYSOP_LEVEL
 
@@ -161,7 +161,7 @@ def test_a_manager_never_raises_anyone_to_255(db, sysop):
 def test_a_manager_never_reaches_the_sysop(db, sysop, action):
     helper = _staff(db, sysop, "helper", CO_SYSOP_PRESET)
     boss = create_user(db, "boss", password="hunter2", user_level=SYSOP_LEVEL)
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can change that account"):
         if action == "demote":
             set_user_level(db, boss, 10, changed_by=helper)
         elif action == "disable":
@@ -188,7 +188,7 @@ def test_a_manager_never_reaches_another_staff_member(db, sysop, action):
 @pytest.mark.parametrize("action", ["level", "disable"])
 def test_a_manager_never_acts_on_their_own_account(db, sysop, action):
     helper = _staff(db, sysop, "helper", MANAGE, level=10)
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can change that account"):
         if action == "level":
             set_user_level(db, helper, 254, changed_by=helper)
         else:
@@ -225,7 +225,7 @@ def test_a_moderator_only_account_is_within_reach(db, sysop):
 def test_approve_accounts_alone_does_not_manage_accounts(db, sysop):
     helper = _staff(db, sysop, "helper", APPROVE)
     carol = create_user(db, "carol", password="hunter2")
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         set_user_disabled(db, carol, True, changed_by=helper)
 
 
@@ -234,7 +234,7 @@ def test_a_permission_revoked_meanwhile_stops_the_next_action(db, sysop):
     stale_helper = helper
     set_staff_permissions(db, helper, 0, changed_by=sysop)
     carol = create_user(db, "carol", password="hunter2")
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         set_user_disabled(db, carol, True, changed_by=stale_helper)
 
 
@@ -242,7 +242,7 @@ def test_a_disabled_staff_member_can_do_nothing(db, sysop):
     helper = _staff(db, sysop, "helper", MANAGE)
     set_user_disabled(db, helper, True, changed_by=sysop)
     carol = create_user(db, "carol", password="hunter2")
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         set_user_level(db, carol, 20, changed_by=helper)
 
 
@@ -256,7 +256,7 @@ def test_a_plain_account_can_change_no_other_account(db):
 def test_staff_never_delete_accounts(db, sysop):
     helper = _staff(db, sysop, "helper", CO_SYSOP_PRESET)
     carol = create_user(db, "carol", password="hunter2")
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         delete_user(db, carol, deleted_by=helper)
     assert get_user_by_id(db, carol.id) is not None
 
@@ -276,9 +276,9 @@ def test_an_approver_approves_and_declines_signups(db, sysop):
 def test_manage_accounts_alone_does_not_approve(db, sysop):
     helper = _staff(db, sysop, "helper", MANAGE)
     carol = create_user(db, "carol", password="hunter2pw", pending_approval=True)
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         approve_pending_user(db, carol, approved_by=helper)
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="only a SysOp can do that"):
         decline_pending_user(db, carol, declined_by=helper)
     assert get_user_by_id(db, carol.id).pending_approval is True
 

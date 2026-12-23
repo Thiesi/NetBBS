@@ -97,22 +97,29 @@ def test_realtime_frame_rejects_the_pre_snapshot_identity_protocol_version():
         )
 
 
+def _wire(fields: str = '"type":"ping","message_id":"m1","payload":{}') -> bytes:
+    """A frame of the version in force, so that the version is not what is
+    wrong with it."""
+    return f'{{"version":{REALTIME_PROTOCOL_VERSION},{fields}}}'.encode()
+
+
 @pytest.mark.parametrize(
-    "wire",
+    ("wire", "reason"),
     [
-        b'{"version":1,"version":1,"type":"ping","message_id":"m1","payload":{}}',
-        b'{"version":2,"type":"future","message_id":"m1","payload":{}}',
-        b'{"version":2,"type":[],"message_id":"m1","payload":{}}',
-        b'{"version":true,"type":"ping","message_id":"m1","payload":{}}',
-        b'{"version":2,"type":"ping","message_id":"m1","payload":{"n":1.5}}',
-        b'{"version":2,"type":"ping","message_id":"m1","payload":{"n":9007199254740992}}',
-        b'{"version":2,"type":"ping","message_id":"bad id","payload":{}}',
-        b'{"version":2,"type":"ping","message_id":"m1","payload":{},"extra":true}',
-        b'\xff',
+        (_wire('"version":1,"type":"ping","message_id":"m1","payload":{}'), "duplicate key 'version'"),
+        (_wire('"type":"future","message_id":"m1","payload":{}'), "unsupported real-time frame type 'future'"),
+        (_wire('"type":[],"message_id":"m1","payload":{}'), "unsupported real-time frame type"),
+        (b'{"version":true,"type":"ping","message_id":"m1","payload":{}}', "unsupported real-time protocol version"),
+        (_wire('"type":"ping","message_id":"m1","payload":{"n":1.5}'), "must not contain floating-point"),
+        (_wire('"type":"ping","message_id":"m1","payload":{"n":9007199254740992}'), "exceeds the interoperable JSON"),
+        (_wire('"type":"ping","message_id":"bad id","payload":{}'), "at most 64 ASCII letters"),
+        (_wire('"type":"ping","message_id":"m1","payload":{},"extra":true'), "must contain exactly version, type"),
+        (b"\xff", "malformed real-time JSON"),
     ],
 )
-def test_realtime_frame_rejects_ambiguous_or_invalid_wire_json(wire):
-    with pytest.raises(LinkProtocolError):
+def test_realtime_frame_rejects_ambiguous_or_invalid_wire_json(wire, reason):
+    assert RealtimeFrame.from_json_bytes(_wire()).type == "ping"  # nothing else is wrong with these
+    with pytest.raises(LinkProtocolError, match=reason):
         RealtimeFrame.from_json_bytes(wire)
 
 
@@ -156,8 +163,12 @@ def test_realtime_identity_payload_classifies_the_v1_wire_shape_as_incompatible(
         RealtimeIdentityPayload.from_dict(payload)
 
 
-@pytest.mark.parametrize("tamper", ["fingerprint", "static", "transition"])
-def test_realtime_identity_payload_rejects_broken_root_transport_binding(tamper):
+@pytest.mark.parametrize(("tamper", "reason"), [
+    ("fingerprint", "root fingerprint does not match its public key"),
+    ("static", "does not name the presented Noise static key"),
+    ("transition", "contains a transition from another chain"),
+])
+def test_realtime_identity_payload_rejects_broken_root_transport_binding(tamper, reason):
     identity = bootstrap_node_identity("alice")
     payload = RealtimeIdentityPayload.for_node(identity).to_dict()
     presented = base64.b64decode(payload["noise_static_key"])
@@ -168,7 +179,7 @@ def test_realtime_identity_payload_rejects_broken_root_transport_binding(tamper)
     else:
         payload["transport_transitions"][0]["envelope"]["payload"]["purpose"] = "signing"
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match=reason):
         RealtimeIdentityPayload.from_dict(payload).verify_noise_static(presented)
 
 
@@ -223,100 +234,79 @@ def test_build_frame_helpers_produce_payloads_that_pass_their_own_validator():
         assert RealtimeFrame.from_json_bytes(frame.to_json_bytes()) == frame
 
 
+_MESSAGE = {
+    "channel_id": "c1", "user_id": "u1", "display_label": "A", "body": "hi", "created_at": "2026-01-01T00:00:00+00:00",
+}
+_DELTA = {"change": "join", "user_id": "u1", "display_label": "A"}
+
+
+def _snapshot(entries) -> dict:
+    return {"channel_id": "c1", "request_id": "r1", "entries": entries}
+
+
+def _without(entry: dict, key: str) -> dict:
+    return {name: value for name, value in entry.items() if name != key}
+
+
 @pytest.mark.parametrize(
-    "frame_type, payload",
+    "frame_type, payload, reason",
     [
-        ("subscribe", {}),
-        ("subscribe", {"channel_id": "c1", "extra": True}),
-        ("subscribe", {"channel_id": ""}),
-        ("subscribe", {"channel_id": "x" * 129}),
-        ("unsubscribe", {"channel_id": 7}),
-        ("presence_snapshot", {"channel_id": "c1"}),
-        ("presence_snapshot", {"channel_id": "c1", "entries": "not-a-list"}),
-        ("presence_snapshot", {"channel_id": "c1", "entries": [{"user_id": "u1"}]}),
+        ("subscribe", {}, "must contain exactly channel_id"),
+        ("subscribe", {"channel_id": "c1", "extra": True}, "must contain exactly channel_id"),
+        ("subscribe", {"channel_id": ""}, "channel_id must be a non-empty string"),
+        ("subscribe", {"channel_id": "x" * 129}, "channel_id exceeds 128 bytes"),
+        ("unsubscribe", {"channel_id": 7}, "channel_id must be a non-empty string"),
+        ("presence_snapshot", {"channel_id": "c1"}, "must contain exactly channel_id and entries"),
+        ("presence_snapshot", {"channel_id": "c1", "entries": "not-a-list"}, "entries must be a list"),
+        (
+            "presence_snapshot", {"channel_id": "c1", "entries": [{"user_id": "u1"}]},
+            r"entries\[0\] must contain exactly user_id and display_label",
+        ),
         (
             "presence_snapshot",
             {"channel_id": "c1", "entries": [{"user_id": "u1", "display_label": "A", "extra": 1}]},
+            r"entries\[0\] must contain exactly user_id and display_label",
         ),
-        ("presence_delta", {"channel_id": "c1", "change": "sideways", "user_id": "u1", "display_label": "A"}),
-        ("presence_delta", {"channel_id": "c1", "change": "join", "user_id": "u1"}),
-        ("node_presence_snapshot", {"channel_id": "c1", "entries": []}),  # channel_id not allowed here
-        ("node_presence_snapshot", {"entries": "not-a-list"}),
-        ("node_presence_snapshot", {"entries": [{"user_id": "u1"}]}),
-        ("node_presence_delta", {"change": "sideways", "user_id": "u1", "display_label": "A"}),
-        ("node_presence_delta", {"change": "join", "user_id": "u1"}),
-        ("node_presence_delta", {"channel_id": "c1", "change": "join", "user_id": "u1", "display_label": "A"}),
-        ("channel_message", {"channel_id": "c1", "user_id": "u1", "display_label": "A", "body": ""}),
+        ("presence_delta", {"channel_id": "c1", **_DELTA, "change": "sideways"}, "change must be 'join' or 'leave'"),
+        ("presence_delta", {"channel_id": "c1", **_without(_DELTA, "display_label")}, "must contain exactly"),
+        # channel_id not allowed here
+        ("node_presence_snapshot", {"channel_id": "c1", "entries": []}, "must contain exactly entries"),
+        ("node_presence_snapshot", {"entries": "not-a-list"}, "entries must be a list"),
+        ("node_presence_snapshot", {"entries": [{"user_id": "u1"}]}, r"entries\[0\] must contain exactly user_id"),
+        ("node_presence_delta", {**_DELTA, "change": "sideways"}, "change must be 'join' or 'leave'"),
+        ("node_presence_delta", _without(_DELTA, "display_label"), "must contain exactly change, user_id"),
+        ("node_presence_delta", {"channel_id": "c1", **_DELTA}, "must contain exactly change, user_id"),
+        ("channel_message", _without(_MESSAGE, "created_at"), "must contain exactly channel_id, user_id"),
+        ("channel_message", {**_MESSAGE, "body": ""}, "body must be a non-empty string"),
+        ("channel_message", {**_MESSAGE, "created_at": "not-a-timestamp"}, "created_at is not a valid ISO 8601"),
+        ("channel_message", {**_MESSAGE, "body": "x" * 4001}, "body exceeds 4000 bytes"),
+        ("scrollback_snapshot", {"channel_id": "c1", "entries": []}, "must contain exactly channel_id, request_id"),
+        ("scrollback_snapshot", _snapshot("not-a-list"), "entries must be a list"),
         (
-            "channel_message",
-            {
-                "channel_id": "c1", "user_id": "u1", "display_label": "A",
-                "body": "hi", "created_at": "not-a-timestamp",
-            },
-        ),
-        (
-            "channel_message",
-            {
-                "channel_id": "c1", "user_id": "u1", "display_label": "A",
-                "body": "x" * 4001, "created_at": "2026-01-01T00:00:00+00:00",
-            },
-        ),
-        ("scrollback_snapshot", {"channel_id": "c1"}),
-        ("scrollback_snapshot", {"channel_id": "c1", "entries": "not-a-list"}),
-        (
-            "scrollback_snapshot",
-            {"channel_id": "c1", "entries": [{"kind": "message", "author_label": "A", "body": "hi"}]},
-        ),  # missing created_at
-        (
-            "scrollback_snapshot",
-            {
-                "channel_id": "c1",
-                "entries": [
-                    {"kind": "not-a-real-kind", "author_label": "A", "body": "hi",
-                     "created_at": "2026-01-01T00:00:00+00:00"}
-                ],
-            },
+            "scrollback_snapshot", _snapshot([_without(_snapshot_entry(), "created_at")]),
+            r"entries\[0\] has unexpected or missing fields",
         ),
         (
-            "scrollback_snapshot",
-            {
-                "channel_id": "c1",
-                "entries": [
-                    {"kind": "message", "author_label": "A", "body": "hi", "created_at": "not-a-timestamp"}
-                ],
-            },
+            "scrollback_snapshot", _snapshot([_snapshot_entry(kind="not-a-real-kind")]),
+            "kind is not a recognized scrollback event kind",
         ),
         (
-            "scrollback_snapshot",
-            {
-                "channel_id": "c1",
-                "entries": [
-                    {"kind": "message", "author_label": "A", "body": "x" * 401,
-                     "created_at": "2026-01-01T00:00:00+00:00"}
-                ],
-            },
+            "scrollback_snapshot", _snapshot([_snapshot_entry(created_at="not-a-timestamp")]),
+            r"entries\[0\].created_at is not a valid ISO 8601",
         ),
-        (
-            "scrollback_snapshot",
-            {
-                "channel_id": "c1",
-                "entries": [
-                    {"kind": "message", "author_label": "A", "body": "hi",
-                     "created_at": "2026-01-01T00:00:00+00:00"}
-                ] * 21,
-            },
-        ),
-        ("ping", {"unexpected": True}),
-        ("pong", {"unexpected": True}),
-        ("error", {"code": "bad"}),
-        ("error", {"code": "bad", "detail": "x" * 501}),
-        ("close", {}),
+        ("scrollback_snapshot", _snapshot([_snapshot_entry(body="x" * 401)]), "body exceeds 400 bytes"),
+        ("scrollback_snapshot", _snapshot([_snapshot_entry()] * 21), "entries exceeds 20 entries"),
+        ("ping", {"unexpected": True}, "must be an empty object"),
+        ("pong", {"unexpected": True}, "must be an empty object"),
+        ("error", {"code": "bad"}, "must contain exactly code and detail"),
+        ("error", {"code": "bad", "detail": "x" * 501}, "detail exceeds 500 bytes"),
+        ("close", {}, "must contain exactly reason"),
     ],
 )
-def test_realtime_frame_payload_validator_rejects_malformed_typed_payloads(frame_type, payload):
+def test_realtime_frame_payload_validator_rejects_malformed_typed_payloads(frame_type, payload, reason):
     frame = RealtimeFrame(type=frame_type, message_id="m1", payload=payload)
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match=f"^{frame_type} payload.*{reason}"):
         validate_realtime_frame_payload(frame)
 
 
@@ -502,7 +492,7 @@ def test_handle_hello_rejects_a_descriptor_signed_by_the_wrong_key(tmp_path, clo
         descriptor=forged_descriptor,
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="descriptor does not verify against its current signing key"):
         bob_node.handle_hello(forged_hello)
 
     alice.close()
@@ -527,7 +517,7 @@ def test_handle_hello_rejects_a_descriptor_for_a_different_subject(tmp_path, clo
         descriptor=mismatched_descriptor,
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="carries a descriptor for a different subject"):
         bob_node.handle_hello(forged_hello)
 
     alice.close()
@@ -559,7 +549,7 @@ def test_handle_hello_ignores_a_stale_repeat_hello(tmp_path, clock):
 
 def test_handle_events_refuses_events_from_a_peer_with_no_completed_hello(tmp_path):
     bob_node = LinkNode(identity=spawn_node(tmp_path, "bob").identity)
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received events from .* no completed hello"):
         bob_node.handle_events("some-stranger-fingerprint", [])
 
 
@@ -636,7 +626,7 @@ def test_handle_events_rejects_an_event_claiming_the_wrong_subject(tmp_path, clo
     rotated_mallory = rotate_operational_key(mallory.identity, purpose="signing")
     forged = rotated_mallory.transitions[-1]
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="sent a key_transition for a different subject"):
         bob_node.handle_events(alice.fingerprint, [forged.to_dict()])
 
     alice.close()
@@ -746,7 +736,7 @@ def test_handle_events_still_rejects_a_genuine_fork_when_dedup_is_gone(tmp_path,
     )
     assert forked.content_id != authorize_transition.content_id
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="forked transition chain"):
         bob_node.handle_events(alice.fingerprint, [forked.to_dict()])
 
     alice.close()
@@ -796,7 +786,7 @@ def test_handle_events_rejects_board_genesis_with_mismatched_origin(tmp_path, cl
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a board_genesis originated by .* no completed hello"):
         bob_node.handle_events(alice.fingerprint, [forged.to_dict()])
 
     alice.close()
@@ -859,7 +849,7 @@ def test_handle_events_rejects_a_board_genesis_whose_origin_has_no_completed_hel
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a board_genesis originated by .* no completed hello"):
         bob_node.handle_events(alice.fingerprint, [genesis.to_dict()])
 
     alice.close()
@@ -943,7 +933,7 @@ def test_handle_events_rejects_channel_genesis_from_an_origin_with_no_completed_
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a channel_genesis originated by .* no completed hello"):
         bob_node.handle_events(alice.fingerprint, [genesis.to_dict()])
 
     alice.close()
@@ -974,7 +964,7 @@ def test_handle_events_rejects_conflicting_channel_genesis_for_same_channel_id(t
     )
     assert conflicting.content_id != first.content_id
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a conflicting channel_genesis"):
         bob_node.handle_events(alice.fingerprint, [conflicting.to_dict()])
 
     alice.close()
@@ -1045,7 +1035,7 @@ def test_handle_events_rejects_a_channel_message_for_an_unknown_channel(tmp_path
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a channel_message .* no verified channel_genesis on file"):
         bob_node.handle_events(alice.fingerprint, [message.to_dict()])
 
     alice.close()
@@ -1142,7 +1132,7 @@ def test_handle_events_rejects_conflicting_board_genesis_for_same_board_id(tmp_p
     )
     assert conflicting.content_id != first.content_id
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a conflicting board_genesis"):
         bob_node.handle_events(alice.fingerprint, [conflicting.to_dict()])
 
     alice.close()
@@ -1277,7 +1267,7 @@ def test_handle_events_rejects_board_post_for_unknown_board_id(tmp_path, clock):
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a board_post .* no verified board_genesis on file"):
         bob_node.handle_events(alice.fingerprint, [post.to_dict()])
 
     alice.close()
@@ -1314,7 +1304,7 @@ def test_handle_events_rejects_board_post_with_unsupported_author_kind(tmp_path,
     raw = post.to_dict()
     raw["envelope"]["payload"]["author"] = {"kind": "user_key", "fingerprint": "some-user-fingerprint"}
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="board_post author kind 'user_key' is not yet supported"):
         bob_node.handle_events(alice.fingerprint, [raw])
 
     alice.close()
@@ -1350,7 +1340,7 @@ def test_handle_events_rejects_board_post_vouching_for_a_different_home_node(tmp
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a board_post vouched for by .* no completed hello"):
         bob_node.handle_events(alice.fingerprint, [forged.to_dict()])
 
     alice.close()
@@ -1505,7 +1495,7 @@ def test_handle_events_rejects_board_post_edit_for_unknown_root_post(tmp_path, c
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a board_post_edit for root post .* which is unknown"):
         bob_node.handle_events(alice.fingerprint, [edit.to_dict()])
 
     alice.close()
@@ -1533,7 +1523,7 @@ def test_handle_events_rejects_board_post_edit_with_mismatched_author(tmp_path, 
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="has an author that doesn't match the root post's own author"):
         bob_node.handle_events(alice.fingerprint, [edit.to_dict()])
 
     alice.close()
@@ -1548,9 +1538,10 @@ def test_handle_events_rejects_board_post_edit_vouching_for_a_different_home_nod
     bob_node.handle_hello(alice_hello)
     post = _linked_board_with_post(alice, bob_node, clock)
 
-    # Author matches the root post's *fingerprint* claim, but that
-    # claimed fingerprint isn't the actual sender (mallory relaying as
-    # if from alice) -- refused the same way a forged board_post is.
+    # Mallory is a peer too, or everything it sends is refused for that
+    # alone. Author matches the root post's *fingerprint* claim, but it is
+    # mallory's key that signed.
+    bob_node.handle_hello(_hello_bytes(LinkNode(identity=mallory.identity), clock=clock))
     forged = build_board_post_edit(
         signing_identity=mallory.identity.signing_key,
         author=post.payload["author"],
@@ -1562,7 +1553,7 @@ def test_handle_events_rejects_board_post_edit_vouching_for_a_different_home_nod
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="board_post_edit from home node .* does not verify"):
         bob_node.handle_events(mallory.fingerprint, [forged.to_dict()])
 
     alice.close()
@@ -1591,7 +1582,7 @@ def test_handle_events_rejects_out_of_order_board_post_edit(tmp_path, clock):
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="does not extend the current head"):
         bob_node.handle_events(alice.fingerprint, [edit.to_dict()])
 
     alice.close()
@@ -1683,7 +1674,7 @@ def test_handle_events_rejects_file_area_genesis_from_an_origin_with_no_complete
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a file_area_genesis originated by .* no completed hello"):
         bob_node.handle_events(alice.fingerprint, [genesis.to_dict()])
 
     alice.close()
@@ -1714,7 +1705,7 @@ def test_handle_events_rejects_conflicting_file_area_genesis_for_same_area_id(tm
     )
     assert conflicting.content_id != first.content_id
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a conflicting file_area_genesis"):
         bob_node.handle_events(alice.fingerprint, [conflicting.to_dict()])
 
     alice.close()
@@ -1791,7 +1782,7 @@ def test_handle_events_rejects_a_file_descriptor_for_an_unknown_area(tmp_path, c
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a file_descriptor .* no verified file_area_genesis on file"):
         bob_node.handle_events(alice.fingerprint, [descriptor.to_dict()])
 
     alice.close()
@@ -1813,7 +1804,7 @@ def test_handle_events_rejects_a_file_descriptor_with_an_oversized_filename(tmp_
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="sent a file_descriptor with a 300-byte filename"):
         bob_node.handle_events(alice.fingerprint, [descriptor.to_dict()])
 
     alice.close()
@@ -1835,7 +1826,7 @@ def test_handle_events_rejects_a_file_descriptor_claiming_an_absurd_size(tmp_pat
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="sent a file_descriptor claiming 10737418241 bytes"):
         bob_node.handle_events(alice.fingerprint, [descriptor.to_dict()])
 
     alice.close()
@@ -1973,7 +1964,11 @@ def test_handle_events_accepts_a_valid_origin_transfer_completing_the_handoff(tm
     carol.close()
 
 
-def test_handle_events_rejects_an_offer_not_from_the_current_origin(tmp_path, clock):
+@pytest.mark.parametrize(("claims_to_be", "reason"), [
+    ("mallory", "claims an old_origin_fingerprint .* doesn't match its actual current origin"),
+    ("alice", "board_origin_transfer_offer from current origin .* does not verify"),
+])
+def test_handle_events_rejects_an_offer_not_from_the_current_origin(tmp_path, clock, claims_to_be, reason):
     alice = spawn_node(tmp_path, "alice")
     mallory = spawn_node(tmp_path, "mallory")
     carol = spawn_node(tmp_path, "carol")
@@ -1982,16 +1977,17 @@ def test_handle_events_rejects_an_offer_not_from_the_current_origin(tmp_path, cl
     bob_node.handle_hello(_hello_bytes(LinkNode(identity=mallory.identity), clock=clock))
     genesis = _linked_board(alice, bob_node, clock)
 
-    # mallory (not the origin) tries to offer alice's board to carol.
+    # mallory (not the origin) tries to offer alice's board to carol, in its
+    # own name or in alice's.
     forged_offer = build_board_origin_transfer_offer(
         signing_identity=mallory.identity.signing_key,
         board_id="existing-local-board-id",
         previous_event_id=genesis.content_id,
-        old_origin_fingerprint=mallory.fingerprint,
+        old_origin_fingerprint={"mallory": mallory, "alice": alice}[claims_to_be].fingerprint,
         new_origin_fingerprint=carol.fingerprint,
         created_at=clock.now_iso(),
     )
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match=reason):
         bob_node.handle_events(mallory.fingerprint, [forged_offer.to_dict()])
 
     assert bob_node.current_board_origin("existing-local-board-id") == alice.fingerprint
@@ -2016,7 +2012,7 @@ def test_handle_events_rejects_an_offer_with_a_mismatched_old_origin_claim(tmp_p
         new_origin_fingerprint=carol.fingerprint,
         created_at=clock.now_iso(),
     )
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="claims an old_origin_fingerprint .* actual current origin"):
         bob_node.handle_events(alice.fingerprint, [offer.to_dict()])
 
     alice.close()
@@ -2049,7 +2045,7 @@ def test_handle_events_rejects_a_second_offer_while_one_is_outstanding(tmp_path,
         new_origin_fingerprint=dave.fingerprint,
         created_at=clock.now_iso(),
     )
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="already has an outstanding, unaccepted origin-transfer offer"):
         bob_node.handle_events(alice.fingerprint, [second_offer.to_dict()])
 
     alice.close()
@@ -2071,7 +2067,7 @@ def test_handle_events_rejects_an_offer_for_an_unknown_board(tmp_path, clock):
         new_origin_fingerprint=carol.fingerprint,
         created_at=clock.now_iso(),
     )
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="board_origin_transfer_offer .* no verified board_genesis"):
         bob_node.handle_events(alice.fingerprint, [offer.to_dict()])
 
     alice.close()
@@ -2093,7 +2089,7 @@ def test_handle_events_rejects_an_acceptance_with_no_outstanding_offer(tmp_path,
         new_origin_fingerprint=carol.fingerprint,
         created_at=clock.now_iso(),
     )
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="board_origin_transfer_accepted .* no outstanding offer"):
         bob_node.handle_events(carol.fingerprint, [accepted_event.to_dict()])
 
     alice.close()
@@ -2127,7 +2123,7 @@ def test_handle_events_rejects_an_acceptance_not_from_the_offers_named_new_origi
         new_origin_fingerprint=mallory.fingerprint,
         created_at=clock.now_iso(),
     )
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="names a new_origin_fingerprint that doesn't match the offer"):
         bob_node.handle_events(mallory.fingerprint, [forged_accept.to_dict()])
 
     assert bob_node.current_board_origin("existing-local-board-id") == alice.fingerprint
@@ -2307,7 +2303,7 @@ def test_handle_events_rejects_board_post_moderator_edit_from_a_non_origin_node(
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="board_post_moderator_edit from current origin .* does not verify"):
         bob_node.handle_events(mallory.fingerprint, [forged.to_dict()])
 
     alice.close()
@@ -2392,7 +2388,7 @@ def test_handle_events_rejects_a_second_tombstone_for_the_same_post(tmp_path, cl
         reason=None,
         created_at=clock.now_iso(),
     )
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="is already tombstoned -- refusing a second board_post_tombstone"):
         bob_node.handle_events(alice.fingerprint, [second_tombstone.to_dict()])
 
     alice.close()
@@ -2428,7 +2424,7 @@ def test_handle_events_rejects_a_board_post_edit_extending_past_a_tombstone(tmp_
         body="first post, edited",
         created_at=clock.now_iso(),
     )
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="has been tombstoned -- refusing a further board_post_edit"):
         bob_node.handle_events(alice.fingerprint, [edit.to_dict()])
 
     alice.close()
@@ -2472,7 +2468,7 @@ def test_handle_events_rejects_board_closure_from_a_non_origin_node(tmp_path, cl
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="board_closure from current origin .* does not verify"):
         bob_node.handle_events(mallory.fingerprint, [forged.to_dict()])
 
     alice.close()
@@ -2505,7 +2501,7 @@ def test_handle_events_rejects_a_fresh_transfer_offer_for_an_already_closed_boar
         new_origin_fingerprint=carol.fingerprint,
         created_at=clock.now_iso(),
     )
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="is closed -- refusing a further lifecycle event"):
         bob_node.handle_events(alice.fingerprint, [offer.to_dict()])
 
     alice.close()
@@ -2582,7 +2578,7 @@ def test_handle_events_rejects_link_message_addressed_to_a_different_node(tmp_pa
     # and must refuse it outright, not store it on carol's behalf.
     message = _link_message(alice, carol, clock)
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a link_message addressed to .* not this node"):
         bob_node.handle_events(alice.fingerprint, [message.to_dict()])
 
     alice.close()
@@ -2602,28 +2598,29 @@ def test_handle_events_rejects_link_message_with_unsupported_sender_kind(tmp_pat
     raw = message.to_dict()
     raw["envelope"]["payload"]["sender"] = {"kind": "user_key", "fingerprint": "some-user-fingerprint"}
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="link_message sender kind 'user_key' is not yet supported"):
         bob_node.handle_events(alice.fingerprint, [raw])
 
     alice.close()
     bob.close()
 
 
-def test_handle_events_rejects_link_message_vouching_for_a_different_home_node(tmp_path, clock):
+@pytest.mark.parametrize("claimed_home", ["a peer", "a stranger"])
+def test_handle_events_rejects_link_message_vouching_for_a_different_home_node(tmp_path, clock, claimed_home):
+    """A letter is vouched for by the node that sends it. Alice signs with her
+    own key, which is the one bob checks, so nothing but this refusal stands
+    between bob and a letter from a user of somebody else's node."""
     alice = spawn_node(tmp_path, "alice")
     bob = spawn_node(tmp_path, "bob")
-    mallory = spawn_node(tmp_path, "mallory")
+    carol = spawn_node(tmp_path, "carol")
     bob_node = LinkNode(identity=bob.identity)
+    bob_node.handle_hello(_hello_bytes(LinkNode(identity=alice.identity), clock=clock))
+    if claimed_home == "a peer":
+        bob_node.handle_hello(_hello_bytes(LinkNode(identity=carol.identity), clock=clock))
 
-    alice_hello = _hello_bytes(LinkNode(identity=alice.identity), clock=clock)
-    bob_node.handle_hello(alice_hello)
-
-    # mallory's own valid message, relayed as if it came from alice --
-    # mallory has no completed hello with bob at all, so this must be
-    # refused even though alice (the actual sender) does.
     forged = build_link_message(
-        signing_identity=mallory.identity.signing_key,
-        home_node_fingerprint=mallory.fingerprint,
+        signing_identity=alice.identity.signing_key,
+        home_node_fingerprint=carol.fingerprint,
         local_user_id="wanderer",
         recipient_home_node_fingerprint=bob.fingerprint,
         recipient_local_user_id="bob",
@@ -2632,7 +2629,35 @@ def test_handle_events_rejects_link_message_vouching_for_a_different_home_node(t
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="sent a link_message vouching for a different home node"):
+        bob_node.handle_events(alice.fingerprint, [forged.to_dict()])
+    assert forged.content_id not in bob_node.events
+
+    alice.close()
+    bob.close()
+    carol.close()
+
+
+def test_handle_events_rejects_link_message_signed_by_another_node(tmp_path, clock):
+    """The other half: alice is named, but it is not her key that signed."""
+    alice = spawn_node(tmp_path, "alice")
+    bob = spawn_node(tmp_path, "bob")
+    mallory = spawn_node(tmp_path, "mallory")
+    bob_node = LinkNode(identity=bob.identity)
+    bob_node.handle_hello(_hello_bytes(LinkNode(identity=alice.identity), clock=clock))
+
+    forged = build_link_message(
+        signing_identity=mallory.identity.signing_key,
+        home_node_fingerprint=alice.fingerprint,
+        local_user_id="wanderer",
+        recipient_home_node_fingerprint=bob.fingerprint,
+        recipient_local_user_id="bob",
+        confidentiality_tier="tier1_home_node_key",
+        ciphertext=b"opaque sealed bytes",
+        created_at=clock.now_iso(),
+    )
+
+    with pytest.raises(LinkProtocolError, match="link_message from .* does not verify"):
         bob_node.handle_events(alice.fingerprint, [forged.to_dict()])
 
     alice.close()
@@ -2714,7 +2739,7 @@ def test_handle_events_rejects_link_message_accepted_for_unknown_message(tmp_pat
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="is not a link_message this node knows about"):
         alice_node.handle_events(bob.fingerprint, [ack.to_dict()])
 
     alice.close()
@@ -2753,7 +2778,7 @@ def test_handle_events_rejects_link_message_accepted_for_a_message_this_node_did
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="which this node did not originate"):
         alice_node.handle_events(bob.fingerprint, [ack.to_dict()])
 
     alice.close()
@@ -2780,7 +2805,7 @@ def test_handle_events_rejects_link_message_accepted_vouching_for_a_different_re
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="sent a link_message_accepted vouching for a different recipient node"):
         alice_node.handle_events(bob.fingerprint, [ack.to_dict()])
 
     alice.close()
@@ -2808,7 +2833,7 @@ def test_handle_events_rejects_link_message_accepted_from_a_node_the_message_was
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="that message was addressed to a different recipient"):
         alice_node.handle_events(mallory.fingerprint, [ack.to_dict()])
 
     alice.close()
@@ -2882,7 +2907,7 @@ def test_handle_events_rejects_link_message_bounced_for_unknown_message(tmp_path
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="is not a link_message this node knows about"):
         alice_node.handle_events(bob.fingerprint, [bounced.to_dict()])
 
     alice.close()
@@ -3000,7 +3025,7 @@ def test_handle_peer_list_rejects_from_a_peer_with_no_completed_hello(tmp_path, 
 
     message = PeerListMessage(descriptors=(_descriptor_for(carol, clock),))
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a peer list from .* no completed hello"):
         alice_node.handle_peer_list(bob.fingerprint, message)
 
     alice.close()
@@ -3130,7 +3155,7 @@ def test_handle_peer_list_rejects_an_oversized_request(tmp_path, clock):
 
     too_many = [_descriptor_for(spawn_node(tmp_path, f"stranger-{i}"), clock) for i in range(101)]
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="carries 101 descriptors, more than the 100"):
         alice_node.handle_peer_list(bob.fingerprint, PeerListMessage(descriptors=tuple(too_many)))
 
     alice.close()
@@ -3183,7 +3208,7 @@ def test_handle_hello_rejects_a_new_peer_once_at_max_peers_cap(tmp_path, clock):
     alice_node.handle_hello(bob_hello, max_peers=1)  # under cap -- allowed
 
     carol_hello = _hello_bytes(LinkNode(identity=carol.identity), clock=clock)
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match=r"already at this node's own max_peers limit \(1\)"):
         alice_node.handle_hello(carol_hello, max_peers=1)  # a brand new peer, at cap -- refused
     assert carol.fingerprint not in alice_node.peers
 
@@ -3237,7 +3262,7 @@ def test_handle_events_rejects_an_oversized_event_batch(tmp_path, clock, monkeyp
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="sent 2 events in one request, more than the 1"):
         bob_node.handle_events(alice.fingerprint, [genesis.to_dict(), other_genesis.to_dict()])
 
     alice.close()
@@ -3268,7 +3293,7 @@ def test_handle_events_rejects_a_board_post_with_an_oversized_subject(tmp_path, 
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="sent a board_post with a 301-byte subject"):
         bob_node.handle_events(alice.fingerprint, [post.to_dict()])
 
     alice.close()
@@ -3299,7 +3324,7 @@ def test_handle_events_rejects_a_board_post_with_an_oversized_body(tmp_path, clo
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="sent a board_post with a 200001-byte body"):
         bob_node.handle_events(alice.fingerprint, [post.to_dict()])
 
     alice.close()
@@ -3323,7 +3348,7 @@ def test_handle_events_rejects_a_board_post_edit_with_an_oversized_body(tmp_path
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="sent a board_post_edit with a 200001-byte body"):
         bob_node.handle_events(alice.fingerprint, [edit.to_dict()])
 
     alice.close()
@@ -3438,12 +3463,12 @@ def test_relay_request_and_ready_optional_fields_are_bounded(tmp_path):
     assert frame.payload == {"target_fingerprint": "b", "requester_fingerprint": "a", "via_relay": "r2", "hops": 1}
     plain = build_relay_request_frame(target_fingerprint="b", requester_fingerprint="a")
     assert set(plain.payload) == {"target_fingerprint", "requester_fingerprint"}
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="payload.hops must be an integer between 0 and"):
         validate_realtime_frame_payload(RealtimeFrame(
             type="relay_request", message_id="m",
             payload={"target_fingerprint": "b", "requester_fingerprint": "a", "hops": REALTIME_RELAY_MAX_HOPS + 1},
         ))
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="payload must contain target_fingerprint and requester_fingerprint"):
         validate_realtime_frame_payload(RealtimeFrame(
             type="relay_request", message_id="m",
             payload={"target_fingerprint": "b", "requester_fingerprint": "a", "extra": 1},

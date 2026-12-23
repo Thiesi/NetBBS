@@ -163,6 +163,13 @@ from storage (for example, after a restart) must walk the same
 `previous_event_id`/head-pointer links original acceptance already verified,
 or rely on the storage layer's own locally-assigned, monotonic receipt
 ordering — never re-sort on the payload's own claimed `created_at` alone.
+It does have to be a date: a post, any revision of one, a file entry or a
+poll vote whose `created_at` is not an ISO 8601 date is refused (issue
+#1631). An offset is allowed, and a date without one is read as UTC. In an
+inventory response only that event and what builds on it are left out, since
+a carrier from before the check may still serve them, and the rest is taken.
+The date is looked at after the chain and the signature, so that a bad one
+cannot hide a fork.
 Ordering among unrelated immutable events for local presentation (for
 example, a board's post listing) is a separate, local concern with its own
 stable tie-break, not a protocol question.

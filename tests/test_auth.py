@@ -49,19 +49,19 @@ def test_create_user_with_both(db):
 
 
 def test_create_user_with_neither_fails(db):
-    with pytest.raises(AuthError):
+    with pytest.raises(AuthError, match="a new account needs a password, a keypair, or both"):
         create_user(db, "thiesi")
 
 
 def test_create_duplicate_username_fails(db):
     create_user(db, "thiesi", password="hunter2")
-    with pytest.raises(AuthError):
+    with pytest.raises(AuthError, match="is already taken"):
         create_user(db, "thiesi", password="different")
 
 
 def test_create_case_variant_duplicate_username_fails(db):
     create_user(db, "thiesi", password="hunter2")
-    with pytest.raises(AuthError):
+    with pytest.raises(AuthError, match="is already taken"):
         create_user(db, "Thiesi", password="different")
 
 
@@ -72,7 +72,7 @@ def test_create_user_rejects_a_colon_in_the_username(db):
     """The delimiter netbbs.chat.hub.ParticipantId's string-encoded
     predecessor used to be parsed against -- a username containing ':'
     could be mistaken for a different account's session ID."""
-    with pytest.raises(AuthError):
+    with pytest.raises(AuthError, match="usernames may only contain ASCII letters"):
         create_user(db, "alice:alt", password="hunter2")
 
 
@@ -88,7 +88,7 @@ def test_create_user_rejects_a_colon_in_the_username(db):
     ],
 )
 def test_create_user_rejects_usernames_outside_the_allowlist(db, bad_username):
-    with pytest.raises(AuthError):
+    with pytest.raises(AuthError, match="usernames may only contain ASCII letters"):
         create_user(db, bad_username, password="hunter2")
 
 
@@ -99,7 +99,7 @@ def test_create_user_allows_usernames_within_the_allowlist(db, good_username):
 
 
 def test_create_user_rejects_a_username_over_the_length_limit(db):
-    with pytest.raises(AuthError):
+    with pytest.raises(AuthError, match="at most 32 characters"):
         create_user(db, "a" * 33, password="hunter2")
 
 
@@ -331,7 +331,7 @@ def test_add_ssh_key_refuses_a_key_already_used_by_another_account(db):
     create_user(db, "bob", verify_key=shared_key.verify_key)
     thiesi = create_user(db, "thiesi", password="hunter2")
 
-    with pytest.raises(AuthError):
+    with pytest.raises(AuthError, match="that key is already registered"):
         add_ssh_key(db, thiesi, shared_key.verify_key, label="shared", changed_by=sysop)
 
     # Refused cleanly -- thiesi's own row is untouched, not left half-updated.
@@ -407,7 +407,7 @@ def test_remove_ssh_key_refuses_a_key_only_accounts_last_key_with_no_password(db
     thiesi = create_user(db, "thiesi", verify_key=signing_key.verify_key)
     assert thiesi.fingerprint is not None
 
-    with pytest.raises(AuthError):
+    with pytest.raises(AuthError, match="last SSH key"):
         remove_ssh_key(db, thiesi, thiesi.fingerprint, changed_by=sysop)
 
     # Refused cleanly -- the key is still there and still usable.
@@ -576,7 +576,7 @@ def test_add_ssh_key_refuses_past_the_per_account_cap(db):
     assert len(list_ssh_keys(db, thiesi)) == _MAX_SSH_KEYS_PER_ACCOUNT
 
     one_too_many = nacl.signing.SigningKey.generate()
-    with pytest.raises(AuthError):
+    with pytest.raises(AuthError, match="already has the maximum of 10 SSH keys"):
         add_ssh_key(db, thiesi, one_too_many.verify_key, label="one too many", changed_by=sysop)
 
     assert len(list_ssh_keys(db, thiesi)) == _MAX_SSH_KEYS_PER_ACCOUNT

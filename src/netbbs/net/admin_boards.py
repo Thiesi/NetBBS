@@ -138,7 +138,7 @@ from netbbs.rendering.detail import Field, Note, Section
 from netbbs.row_identity import permanent_id
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
-from netbbs.timeutil import format_for_display, resolve_display_preferences
+from netbbs.timeutil import content_date_for_display, resolve_display_preferences
 from netbbs.net.admin_ui import (
     _announce,
     _announce_line,
@@ -1414,7 +1414,7 @@ async def _board_screen(
                 activity = "no posts yet"
             else:
                 display_format, display_timezone = await lane.run(resolve_display_preferences)
-                activity = "last post " + format_for_display(
+                activity = "last post " + content_date_for_display(
                     last_post_at, override_format=display_format, override_timezone=display_timezone,
                 )
             linked = await lane.run(is_board_linked, board) if link_context is not None else False

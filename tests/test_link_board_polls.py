@@ -360,7 +360,7 @@ def test_a_malformed_vote_is_refused(net, choices):
     vote = net.remote_vote("bob", [0])
     raw = vote.to_dict()
     raw["envelope"]["payload"]["choices"] = choices
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="sent a malformed board_poll_vote -- refusing"):
         net.o.handle_events(net.carrier.fingerprint, [raw])
 
 

@@ -24,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from netbbs.auth.users import SYSOP_LEVEL, StaffPermission, User
-from netbbs.boards.boards import Board, current_board
+from netbbs.boards.boards import Board, current_board, revision_age_sql
 from netbbs.boards.content_id import compute_content_id
 from netbbs.boards.limits import MAX_BODY_BYTES, MAX_SUBJECT_BYTES
 from netbbs.boards.moderation_notices import record_moderation_outcome
@@ -1417,12 +1417,12 @@ def count_listed_posts(db: Database, board: Board) -> tuple[int, str | None]:
     # any revision is not expired.
     return count_visible_roots(
         db, board.id,
-        extra_sql="""
+        extra_sql=f"""
           AND EXISTS (
               SELECT 1 FROM posts fresh
               WHERE fresh.root_post_id = root.root_post_id AND fresh.board_id = root.board_id
                 AND fresh.status = 'approved'
-                AND (fresh.exempt_from_expiry = 1 OR MAX(fresh.created_at, COALESCE((SELECT origin.created_at FROM posts origin WHERE origin.post_id = fresh.root_post_id), fresh.created_at)) >= ?)
+                AND (fresh.exempt_from_expiry = 1 OR COALESCE({revision_age_sql('fresh')} >= julianday(?), 1))
           )""",
         extra_params=(_cutoff_iso(board.max_post_age_days),),
     )
@@ -2049,8 +2049,7 @@ def _require_board_permission(db: Database, post: Post, user: User, permission: 
 
 def _cutoff_iso(days: int) -> str:
     """The ISO timestamp `days` ago from now, in the same fixed format
-    `netbbs.timeutil.utc_now_iso` produces — comparable directly against
-    stored `created_at` strings, same as `list_posts_page`'s cursors."""
+    `netbbs.timeutil.utc_now_iso` produces."""
     cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
     return cutoff.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -2125,28 +2124,28 @@ def _sweep_expired_posts(db: Database, board: Board) -> None:
     expiring_roots = {
         row["root_post_id"]
         for row in db.connection.execute(
-            """
+            f"""
             SELECT DISTINCT root_post_id FROM posts
             WHERE board_id = ? AND status = 'approved' AND exempt_from_expiry = 0
-                  AND MAX(posts.created_at, COALESCE((SELECT origin.created_at FROM posts origin WHERE origin.post_id = posts.root_post_id), posts.created_at)) < ?
+                  AND {revision_age_sql('posts')} < julianday(?)
             """,
             (board.id, expiry_cutoff),
         ).fetchall()
     }
     db.connection.execute(
-        """
+        f"""
         UPDATE posts SET status = 'expired'
         WHERE board_id = ? AND status = 'approved' AND exempt_from_expiry = 0
-              AND MAX(posts.created_at, COALESCE((SELECT origin.created_at FROM posts origin WHERE origin.post_id = posts.root_post_id), posts.created_at)) < ?
+              AND {revision_age_sql('posts')} < julianday(?)
         """,
         (board.id, expiry_cutoff),
     )
 
     grace_days = get_expiry_grace_period_days(db)
     deletion_cutoff = _cutoff_iso(board.max_post_age_days + grace_days)
-    _deletable_where = """
+    _deletable_where = f"""
         board_id = ? AND status = 'expired' AND exempt_from_expiry = 0
-              AND MAX(posts.created_at, COALESCE((SELECT origin.created_at FROM posts origin WHERE origin.post_id = posts.root_post_id), posts.created_at)) < ?
+              AND {revision_age_sql('posts')} < julianday(?)
               AND NOT EXISTS (
                   SELECT 1 FROM posts child
                   WHERE child.post_id != posts.post_id

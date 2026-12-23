@@ -183,16 +183,18 @@ def test_private_flags_on_the_wire_are_bounded():
     assert build_bot_frame("bot_request", {**base, "private": True}).payload["private"] is True
     build_bot_frame("bot_request", {**base, "private": True, "access": {"level": 1, "authenticated": True}})
     build_bot_frame("bot_result", {"request_id": "r", "error": "", "private": {"text": "x" * 500}})
-    for kind, payload in (
-        ("bot_request", {**base, "private": False}),
-        ("bot_request", {**base, "other": 1}),
-        ("bot_result", {"request_id": "r", "error": "", "private": {"text": "x" * 501}}),
-        ("bot_result", {"request_id": "r", "error": "", "private": {"text": "  "}}),
-        ("bot_result", {"request_id": "r", "error": "", "private": "bare text"}),
-        ("bot_result", {"request_id": "r", "error": "", "private": {"text": "x", "to": "someone"}}),
-        ("bot_result", {"request_id": "r", "error": "refused", "private": {"text": "x"}}),
+    for kind, payload, reason in (
+        ("bot_request", {**base, "private": False}, "private must be true when present"),
+        ("bot_request", {**base, "other": 1}, "needs channel_id, bot, caller and text"),
+        ("bot_result", {"request_id": "r", "error": "", "private": {"text": "x" * 501}}, "1-500 characters"),
+        ("bot_result", {"request_id": "r", "error": "", "private": {"text": "  "}}, "1-500 characters"),
+        ("bot_result", {"request_id": "r", "error": "", "private": "bare text"}, "must contain exactly text"),
+        ("bot_result", {"request_id": "r", "error": "", "private": {"text": "x", "to": "someone"}},
+         "must contain exactly text"),
+        ("bot_result", {"request_id": "r", "error": "refused", "private": {"text": "x"}},
+         "a private answer or an error, not both"),
     ):
-        with pytest.raises(LinkProtocolError):
+        with pytest.raises(LinkProtocolError, match=reason):
             build_bot_frame(kind, payload)
 
 

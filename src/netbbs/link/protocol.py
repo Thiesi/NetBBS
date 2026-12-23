@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import re
@@ -2121,6 +2122,14 @@ class MissingDependency(LinkProtocolError):
         self.missing_identity = missing_identity
 
 
+class UnreadableDate(LinkProtocolError):
+    """A post, edit, file entry or vote whose `created_at` is not a date
+    (issue #1631). A node from before this check still serves it, so
+    `handle_events_tolerantly` leaves it out, with what builds on it, instead
+    of ending the response. Raised only once its chain and its signature have
+    been checked, or a bad date would hide a fork (design doc §12.5)."""
+
+
 class TolerantOutcome(NamedTuple):
     """What `LinkNode.handle_events_tolerantly` made of one carrier's response."""
 
@@ -2131,8 +2140,10 @@ class TolerantOutcome(NamedTuple):
     refusal: LinkProtocolError | None
     # Content IDs dropped for good because their signer marked the key that
     # signed them compromised (issue #624): a carrier's copy from before the
-    # signer re-signed it. Skipped rather than refused, or one stale copy
-    # would end every response it appears in.
+    # signer re-signed it. Or because their date cannot be read, or that of
+    # the event they build on (issue #1631).
+    # Skipped rather than refused, or one such event would end every response
+    # it appears in.
     skipped: tuple[str, ...] = ()
 
 
@@ -3017,6 +3028,15 @@ class LinkNode:
         skipped: list[str] = []
         # Content IDs set aside in this call, with the identity each waits for.
         set_aside_here: dict[str, str | None] = {}
+        # Content IDs left out in this call for an unreadable date, and what
+        # builds on them. The carrier offers both again in every response.
+        left_out: set[str] = set()
+
+        def _leave_out(raw: dict) -> None:
+            with contextlib.suppress(Exception):  # unvalidated input, as above
+                content_id = event_content_id(raw["envelope"])
+                left_out.add(content_id)
+                skipped.append(content_id)
 
         def _set_aside(raw: dict, exc: MissingDependency) -> None:
             deferred.append((raw, exc))
@@ -3030,10 +3050,18 @@ class LinkNode:
             try:
                 accepted.extend(self.handle_events(sender_fingerprint, [raw]))
             except MissingDependency as exc:
-                _set_aside(raw, exc)
+                if self._builds_on(raw, left_out):
+                    _leave_out(raw)
+                else:
+                    _set_aside(raw, exc)
+            except UnreadableDate:
+                _leave_out(raw)
             except LinkProtocolError as exc:
                 if self._signed_by_compromised_key(raw):
                     skipped.append(event_content_id(raw["envelope"]))
+                    continue
+                if self._builds_on(raw, left_out):
+                    _leave_out(raw)
                     continue
                 # An event that builds on one set aside, in this response or
                 # an earlier one, fails in whatever way its branch checks a
@@ -3102,6 +3130,16 @@ class LinkNode:
             if verify_signature(key, message, signature):
                 return True
         return False
+
+    @staticmethod
+    def _builds_on(raw: dict, content_ids: set[str]) -> bool:
+        """Whether `raw` names one of `content_ids` as its predecessor or its post."""
+        envelope = raw.get("envelope") if isinstance(raw, dict) else None
+        payload = envelope.get("payload") if isinstance(envelope, dict) else None
+        return isinstance(payload, dict) and any(
+            isinstance(payload.get(key), str) and payload[key] in content_ids
+            for key in ("previous_event_id", "root_post_id")
+        )
 
     def _set_aside_predecessor(
         self, raw: dict, set_aside_here: dict[str, str | None]
@@ -4128,12 +4166,17 @@ class LinkNode:
             or not isinstance(payload.get("nonce"), str)
         ):
             raise LinkProtocolError(f"{sender_fingerprint} sent a malformed board_poll_vote -- refusing")
-        created_at = payload.get("created_at")
+        self._check_readable_date(payload, sender_fingerprint, "board_poll_vote")
+
+    def _check_readable_date(self, payload: dict, sender_fingerprint: str, kind: str) -> None:
+        """Every screen that lists a post or file shows its `created_at`, and
+        expiry counts from it (issue #1631). Any ISO 8601 spelling will do,
+        with an offset or without one, which is read as UTC."""
         try:
-            parse_utc_iso(created_at)
+            parse_utc_iso(payload.get("created_at"))
         except (TypeError, ValueError) as exc:
-            raise LinkProtocolError(
-                f"{sender_fingerprint} sent a board_poll_vote with an unreadable date -- refusing"
+            raise UnreadableDate(
+                f"{sender_fingerprint} sent a {kind} with an unreadable date -- refusing"
             ) from exc
 
     def _check_file_descriptor_content_size(self, payload: dict, sender_fingerprint: str) -> None:
@@ -4513,6 +4556,7 @@ class LinkNode:
                         f"board_post from home node {home_node_fingerprint} does not verify "
                         "against its signing keys"
                     )
+                self._check_readable_date(post.payload, sender_fingerprint, "board_post")
 
                 self.known_event_ids.add(post.content_id)
                 self.events[post.content_id] = raw
@@ -4584,6 +4628,7 @@ class LinkNode:
                         f"board_post_edit from home node {home_node_fingerprint} does not verify "
                         "against its signing keys"
                     )
+                self._check_readable_date(edit.payload, sender_fingerprint, "board_post_edit")
 
                 self.board_events.extend_edit_chain(root_post_id, edit)
                 self.known_event_ids.add(edit.content_id)
@@ -4663,6 +4708,7 @@ class LinkNode:
                         f"board_post_moderator_edit from current origin {current_origin} does "
                         "not verify against its signing keys"
                     )
+                self._check_readable_date(mod_edit.payload, sender_fingerprint, "board_post_moderator_edit")
 
                 self.board_events.extend_edit_chain(root_post_id, mod_edit)
                 self.known_event_ids.add(mod_edit.content_id)
@@ -4736,6 +4782,7 @@ class LinkNode:
                         f"board_post_tombstone from current origin {current_origin} does not "
                         "verify against its signing keys"
                     )
+                self._check_readable_date(tombstone.payload, sender_fingerprint, "board_post_tombstone")
 
                 self.board_events.extend_edit_chain(root_post_id, tombstone)
                 self.known_event_ids.add(tombstone.content_id)
@@ -4935,6 +4982,7 @@ class LinkNode:
                         f"file_descriptor from origin {origin_fingerprint} does not verify "
                         "against its signing keys"
                     )
+                self._check_readable_date(descriptor.payload, sender_fingerprint, "file_descriptor")
 
                 self.known_event_ids.add(descriptor.content_id)
                 self.events[descriptor.content_id] = raw

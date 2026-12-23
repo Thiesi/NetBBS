@@ -225,6 +225,22 @@ def test_a_request_is_answered_from_offered_areas_and_magic_names(node, tmp_path
     assert record.files == 5 and "not found: SECRET.ZIP" in record.outcome
 
 
+def test_a_file_whose_date_cannot_be_read_is_still_offered_and_listed(node):
+    """Issue #1631: a file fetched over Link keeps the date its origin gave
+    it, and one from before that was checked can be any text."""
+    node.offer({"GAME.ZIP": b"game"})
+    node.answer()
+    node.db.connection.execute("UPDATE file_areas SET max_file_age_days = 30")
+    node.db.connection.execute("UPDATE files SET created_at = 'someday, perhaps'")
+    node.db.connection.commit()
+
+    planned = _answer(node, b"FILES\r\nGAME.ZIP\r\n")
+
+    assert [p.name for p in planned] == ["FILES.TXT", "GAME.ZIP"]
+    (row,) = [line for line in planned[0].data.decode("cp437").splitlines() if "GAME.ZIP" in line]
+    assert "unknown date" in row and "someday" not in row
+
+
 def test_traversal_and_bare_wildcards_are_refused_and_a_password_is_never_kept(node, caplog):
     node.offer({"README.ZIP": b"read me"})
     node.answer()

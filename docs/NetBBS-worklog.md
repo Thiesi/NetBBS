@@ -1106,6 +1106,19 @@ it is `astimezone` that runs off the representable range and raises
 `OverflowError`, so the failure does not come from the parse step where one
 would look for it.
 
+**A stored post or file date is not necessarily a UTC date (issue #1631).**
+Carried dates are stored through `carried_utc_iso` now, but rows from before
+that hold whatever their origin signed: an offset, or text that is no date. No
+migration rewrites them, so anything new that reads `posts.created_at` or
+`files.created_at` has to cope. Show it with `content_date_for_display`, which
+says "unknown date", never `format_for_display`, whose `ValueError` takes the
+whole page down. A good UTC date can fail there too: `9999-12-31` runs off the
+calendar in a zone east of UTC. Compare ages with `julianday()` on both sides,
+never as text; it is null for an unreadable date, and such a row does not
+expire, in the sweep and in every count alike (`COALESCE(... >= ..., 1)`).
+Feed order is still text order, so an old row with an offset can be listed up
+to a day out of place.
+
 **The trade-off is deliberate and belongs in the docs, not in a comment.** A
 stale entry stays listed until somebody tries to fetch it. Listing reports what
 the origin last announced; the first fetch attempt reconciles that with what it
@@ -5636,6 +5649,16 @@ This is especially important for:
 - persistence/restart state;
 - protocol ordering and deduplication;
 - security rendering boundaries.
+
+**A refusal test names the reason (issue #1638).** A request usually meets
+several checks, and a bare `pytest.raises(LinkProtocolError)` passes whichever
+of them speaks first. Several tests passed only because their request was
+too old, came from a stranger, was signed with the wrong key or had the wrong
+protocol version, and the check in their name could be deleted unnoticed. Give
+`match=`, or compare the status and `reason_code`. Make everything else about
+the request valid, and show that the same request passes without the one thing
+under test. Only an error whose wording is the same for every cause by design,
+such as "login failed", has no reason to name.
 
 ### Test the path, not merely the final symptom
 

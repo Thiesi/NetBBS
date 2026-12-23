@@ -116,7 +116,7 @@ def forked_edits(author: LinkNode, observer: LinkNode) -> tuple[dict, dict]:
     first = edit(author, post, "edit one", previous=post_id(post))
     second = edit(author, post, "edit two", previous=post_id(post))
     observer.handle_events(author.identity.fingerprint, [*setup, first])
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="does not extend the current head"):
         observer.handle_events(author.identity.fingerprint, [second])
     return first, second
 
@@ -148,7 +148,7 @@ def test_an_edit_that_arrives_before_the_one_it_extends_is_not_a_fork():
     first = edit(author, post, "edit one", previous=post_id(post))
     second = edit(author, post, "edit two", previous=post_id(first))
     observer.handle_events(author.identity.fingerprint, setup)
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="does not extend the current head"):
         observer.handle_events(author.identity.fingerprint, [second])
 
     assert observer.observed_equivocations == []
@@ -177,7 +177,7 @@ def test_a_root_key_that_forks_its_own_chain_is_kept_as_evidence():
         previous_transition_id=signing[0].payload.get("previous_transition_id"),
         created_at="2026-08-14T10:00:00+00:00",
     )
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="forked transition chain"):
         observer.handle_events(author.identity.fingerprint, [fork.to_dict()])
 
     [(subject, evidence)] = observer.observed_equivocations
@@ -200,7 +200,7 @@ def test_a_fork_at_the_head_of_a_long_chain_is_kept_as_evidence():
         head = post_id(extension)
     observer.handle_events(author.identity.fingerprint, [*setup, *chain])
     rival = edit(author, post, "a different last edit", previous=post_id(chain[-2]))
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="does not extend the current head"):
         observer.handle_events(author.identity.fingerprint, [rival])
 
     [(subject, _evidence)] = observer.observed_equivocations

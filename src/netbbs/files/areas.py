@@ -313,7 +313,7 @@ def list_file_areas(db: Database, *, order_by: str = "sysop") -> list[FileArea]:
                 AND (
                       f.exempt_from_expiry = 1
                       OR a.max_file_age_days IS NULL
-                      OR julianday(f.created_at) >= julianday(?) - a.max_file_age_days
+                      OR COALESCE(julianday(f.created_at) >= julianday(?) - a.max_file_age_days, 1)
                 )
             GROUP BY a.id
             ORDER BY a.pinned DESC, file_count DESC, a.name COLLATE NOCASE ASC
@@ -331,7 +331,7 @@ def list_file_areas(db: Database, *, order_by: str = "sysop") -> list[FileArea]:
                 AND (
                       f.exempt_from_expiry = 1
                       OR a.max_file_age_days IS NULL
-                      OR julianday(f.created_at) >= julianday(?) - a.max_file_age_days
+                      OR COALESCE(julianday(f.created_at) >= julianday(?) - a.max_file_age_days, 1)
                 )
             GROUP BY a.id
             ORDER BY a.pinned DESC, last_activity DESC

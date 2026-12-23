@@ -48,7 +48,7 @@ from netbbs.permissions import require_level
 from netbbs.row_identity import still_exists
 from netbbs.search import reindex_file
 from netbbs.storage.database import Database
-from netbbs.timeutil import utc_now_iso
+from netbbs.timeutil import parse_utc_iso, utc_iso, utc_now_iso
 
 
 class FileEntryError(Exception):
@@ -576,7 +576,9 @@ def count_listed_files(db: Database, area: FileArea) -> tuple[int, str | None]:
         row = db.connection.execute(
             """
             SELECT COUNT(*), MAX(created_at) FROM files
-            WHERE area_id = ? AND status = 'approved' AND (exempt_from_expiry = 1 OR created_at >= ?)
+            WHERE area_id = ? AND status = 'approved' AND (
+                  exempt_from_expiry = 1 OR COALESCE(julianday(created_at) >= julianday(?), 1)
+            )
             """,
             (area.id, _cutoff_iso(area.max_file_age_days)),
         ).fetchone()
@@ -926,14 +928,15 @@ def expired_file_purge_at(db: Database, area: FileArea, entry: FileEntry) -> str
     """When `_sweep_expired_files` will delete `entry`'s row, as a UTC
     ISO timestamp -- the deadline the SysOp's recovery screen shows --
     or `None` when no sweep will: the area has no maximum file age any
-    more, or the file was exempted after it expired."""
+    more, the file was exempted after it expired, or its date cannot be
+    read, and the sweep leaves it alone (issue #1631)."""
     if area.max_file_age_days is None or entry.exempt_from_expiry:
         return None
-    created = datetime.datetime.fromisoformat(entry.created_at)
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=datetime.timezone.utc)
-    purge = created + datetime.timedelta(days=area.max_file_age_days + get_expiry_grace_period_days(db))
-    return purge.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    lasts = datetime.timedelta(days=area.max_file_age_days + get_expiry_grace_period_days(db))
+    try:
+        return utc_iso(parse_utc_iso(entry.created_at) + lasts)
+    except (ValueError, OverflowError):
+        return None
 
 
 # At most this many pinned files are listed; see
@@ -981,7 +984,8 @@ def _sweep_expired_files(db: Database, area: FileArea) -> None:
     Lazily bring `area`'s file statuses up to date — mirrors
     `netbbs.boards.posts._sweep_expired_posts` exactly, including the
     "no background scheduler exists" reasoning behind running this at
-    the top of `list_files_page` rather than on a timer.
+    the top of `list_files_page` rather than on a timer. As there, a file
+    whose date cannot be read does not expire (issue #1631).
     """
     if area.max_file_age_days is None:
         return
@@ -1002,7 +1006,7 @@ def _sweep_expired_files(db: Database, area: FileArea) -> None:
             """
             SELECT file_id FROM files
             WHERE area_id = ? AND status = 'approved' AND exempt_from_expiry = 0
-                  AND created_at < ?
+                  AND julianday(created_at) < julianday(?)
             """,
             (area.id, expiry_cutoff),
         ).fetchall()
@@ -1011,7 +1015,7 @@ def _sweep_expired_files(db: Database, area: FileArea) -> None:
         """
         UPDATE files SET status = 'expired'
         WHERE area_id = ? AND status = 'approved' AND exempt_from_expiry = 0
-              AND created_at < ?
+              AND julianday(created_at) < julianday(?)
         """,
         (area.id, expiry_cutoff),
     )
@@ -1024,7 +1028,7 @@ def _sweep_expired_files(db: Database, area: FileArea) -> None:
             """
             SELECT file_id FROM files
             WHERE area_id = ? AND status = 'expired' AND exempt_from_expiry = 0
-                  AND created_at < ?
+                  AND julianday(created_at) < julianday(?)
             """,
             (area.id, deletion_cutoff),
         ).fetchall()
@@ -1033,7 +1037,7 @@ def _sweep_expired_files(db: Database, area: FileArea) -> None:
         """
         DELETE FROM files
         WHERE area_id = ? AND status = 'expired' AND exempt_from_expiry = 0
-              AND created_at < ?
+              AND julianday(created_at) < julianday(?)
         """,
         (area.id, deletion_cutoff),
     )

@@ -108,8 +108,8 @@ def test_handle_inventory_request_refuses_a_stranger(tmp_path, clock):
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
-        bob_node.handle_inventory_request(alice.fingerprint, request)
+    with pytest.raises(LinkProtocolError, match="has no completed hello"):
+        bob_node.handle_inventory_request(alice.fingerprint, request, now_iso=clock.now_iso())
 
     alice.close()
     bob.close()
@@ -129,8 +129,8 @@ def test_handle_inventory_request_rejects_a_mismatched_requester_claim(tmp_path,
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
-        bob_node.handle_inventory_request(alice.fingerprint, request)
+    with pytest.raises(LinkProtocolError, match="claiming a different requester_fingerprint"):
+        bob_node.handle_inventory_request(alice.fingerprint, request, now_iso=clock.now_iso())
 
     alice.close()
     bob.close()
@@ -155,8 +155,8 @@ def test_handle_inventory_request_rejects_a_forged_signature(tmp_path, clock):
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
-        bob_node.handle_inventory_request(alice.fingerprint, request)
+    with pytest.raises(LinkProtocolError, match="does not verify against its current signing key"):
+        bob_node.handle_inventory_request(alice.fingerprint, request, now_iso=clock.now_iso())
 
     alice.close()
     bob.close()
@@ -327,18 +327,23 @@ def test_not_carried_cannot_be_added_after_signing(tmp_path, clock):
     )
     data = request.to_dict()
     data["not_carried"] = {"boards": ["b1"]}
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="does not verify against its current signing key"):
         bob_node.handle_inventory_request(alice.fingerprint, InventoryRequest.from_dict(data), now_iso=clock.now_iso())
     alice.close()
     bob.close()
 
 
 @pytest.mark.parametrize(
-    "not_carried",
-    [["b1"], {"posts": ["b1"]}, {"boards": "b1"}, {"boards": [1]}],
+    ("not_carried", "reason"),
+    [
+        (["b1"], "not_carried must be an object"),
+        ({"posts": ["b1"]}, "names an unknown resource kind 'posts'"),
+        ({"boards": "b1"}, "must be a list of resource IDs"),
+        ({"boards": [1]}, "must be a list of resource IDs"),
+    ],
     ids=["not-an-object", "unknown-kind", "not-a-list", "not-strings"],
 )
-def test_a_malformed_not_carried_is_a_malformed_request(tmp_path, clock, not_carried):
+def test_a_malformed_not_carried_is_a_malformed_request(tmp_path, clock, not_carried, reason):
     alice, bob, _alice_node, _bob_node = _two_nodes_with_completed_hello(tmp_path, clock)
     data = _signed_empty_request(
         signing_identity=alice.identity.signing_key,
@@ -347,7 +352,7 @@ def test_a_malformed_not_carried_is_a_malformed_request(tmp_path, clock, not_car
         created_at=clock.now_iso(),
     ).to_dict()
     data["not_carried"] = not_carried
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=reason):
         InventoryRequest.from_dict(data)
     alice.close()
     bob.close()
@@ -414,7 +419,7 @@ def test_the_page_is_signed(tmp_path, clock):
     alice, bob, _alice_node, bob_node = _two_nodes_with_completed_hello(tmp_path, clock)
     data = _signed_paged_request(alice, bob, clock, (1, 3)).to_dict()
     data["page"] = {"index": 2, "count": 3}
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="does not verify against its current signing key"):
         bob_node.handle_inventory_request(alice.fingerprint, InventoryRequest.from_dict(data), now_iso=clock.now_iso())
     alice.close()
     bob.close()
@@ -436,14 +441,22 @@ def test_a_whole_declaration_omits_the_page(tmp_path, clock):
 
 
 @pytest.mark.parametrize(
-    "page",
-    [[0, 2], {"index": 0}, {"index": 0, "count": 2, "x": 1}, {"index": "0", "count": 2},
-     {"index": True, "count": 2}, {"index": 2, "count": 2}, {"index": -1, "count": 2},
-     {"index": 0, "count": 1}, {"index": 0, "count": 4097}],
+    ("page", "reason"),
+    [
+        ([0, 2], "exactly index and count"),
+        ({"index": 0}, "exactly index and count"),
+        ({"index": 0, "count": 2, "x": 1}, "exactly index and count"),
+        ({"index": "0", "count": 2}, "must be integers"),
+        ({"index": True, "count": 2}, "must be integers"),
+        ({"index": 2, "count": 2}, "out of range"),
+        ({"index": -1, "count": 2}, "out of range"),
+        ({"index": 0, "count": 1}, "out of range"),
+        ({"index": 0, "count": 4097}, "out of range"),
+    ],
     ids=["not-an-object", "no-count", "extra-key", "string", "bool", "index-past-end",
          "negative", "one-page", "too-many-pages"],
 )
-def test_a_malformed_page_is_a_malformed_request(tmp_path, clock, page):
+def test_a_malformed_page_is_a_malformed_request(tmp_path, clock, page, reason):
     alice, bob, _alice_node, _bob_node = _two_nodes_with_completed_hello(tmp_path, clock)
     data = _signed_empty_request(
         signing_identity=alice.identity.signing_key,
@@ -452,7 +465,7 @@ def test_a_malformed_page_is_a_malformed_request(tmp_path, clock, page):
         created_at=clock.now_iso(),
     ).to_dict()
     data["page"] = page
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=reason):
         InventoryRequest.from_dict(data)
     alice.close()
     bob.close()

@@ -196,7 +196,7 @@ def test_excluding_an_offer_keeps_it_out_and_it_can_no_longer_be_accepted(db, re
     [decision] = list_carry_decisions(db, EXCLUDED)
     assert (decision.name, decision.reason, decision.actor_user_id) == ("Remote Discussion", "sysop", alice.id)
     assert uncarried_resource_ids(db) == {"boards": (BOARD_ID,)}
-    with pytest.raises(CarryDecisionError):
+    with pytest.raises(CarryDecisionError, match="that resource is no longer on offer"):
         accept_offer(db, "boards", BOARD_ID, actor=alice)
 
 
@@ -445,7 +445,7 @@ def test_an_acceptance_interrupted_before_reprojection_is_finished_at_startup(db
     # Carried, not listed as offered, and not acceptable twice meanwhile.
     assert get_board_by_name(db, "Remote Discussion").board_id == BOARD_ID
     assert list_carry_decisions(db, OFFERED) == []
-    with pytest.raises(CarryDecisionError):
+    with pytest.raises(CarryDecisionError, match="that resource is no longer on offer"):
         accept_offer(db, "boards", BOARD_ID, actor=alice)
 
     assert finish_pending_acceptances(db) == 1

@@ -118,22 +118,22 @@ def test_realtime_record_codec_reads_one_bounded_ciphertext_message():
     assert asyncio.run(scenario()) == (b"ciphertext", b"next")
 
 
-@pytest.mark.parametrize("wire", [b"\x00\x00", b"\x00\x05abc"])
-def test_realtime_record_codec_rejects_zero_or_truncated_records(wire):
+@pytest.mark.parametrize(("wire", "reason"), [(b"\x00\x00", "zero-length"), (b"\x00\x05abc", "truncated")])
+def test_realtime_record_codec_rejects_zero_or_truncated_records(wire, reason):
     async def scenario():
         reader = asyncio.StreamReader()
         reader.feed_data(wire)
         reader.feed_eof()
         await read_realtime_record(reader)
 
-    with pytest.raises(LinkTransportError):
+    with pytest.raises(LinkTransportError, match=f"{reason} real-time record"):
         asyncio.run(scenario())
 
 
 def test_realtime_record_codec_rejects_empty_and_oversized_ciphertext():
-    with pytest.raises(LinkTransportError):
+    with pytest.raises(LinkTransportError, match="must be between 1 and 65,535 bytes"):
         encode_realtime_record(b"")
-    with pytest.raises(LinkTransportError):
+    with pytest.raises(LinkTransportError, match="must be between 1 and 65,535 bytes"):
         encode_realtime_record(b"x" * 65_536)
 
 
@@ -632,7 +632,7 @@ def test_dial_authenticates_expected_peer_before_surfacing_version_mismatch():
         server = await asyncio.start_server(legacy_unrelated_responder, "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
         try:
-            with pytest.raises(LinkProtocolError) as exc_info:
+            with pytest.raises(LinkProtocolError, match="but authenticated as") as exc_info:
                 await dial_realtime_session(
                     "127.0.0.1", port, alice,
                     on_frame=_default_on_frame, registry=registry,
@@ -669,7 +669,7 @@ def test_dial_realtime_session_refuses_a_fingerprint_mismatch():
         )
         await server.start()
         try:
-            with pytest.raises(LinkProtocolError):
+            with pytest.raises(LinkProtocolError, match="but authenticated as"):
                 await dial_realtime_session(
                     "127.0.0.1", server.port, alice, on_frame=_default_on_frame, registry=registry_a,
                     expected_fingerprint=mallory.fingerprint,  # not who's actually listening (bob)
@@ -740,40 +740,97 @@ def test_realtime_session_registry_converges_on_the_deterministic_winner_for_sim
     asyncio.run(scenario())
 
 
+def _quarantine_node(db, fingerprint: str) -> None:
+    ensure_node_subject(db, fingerprint)
+    set_trust_override(
+        db, TrustSubject.node(fingerprint), TrustDimension.RESOURCE_BEHAVIOR, TrustState.QUARANTINED,
+        reason="pre-blocked for test", now_iso="2026-08-14T12:00:00+00:00",
+    )
+
+
 def test_realtime_admission_rejects_a_quarantined_peer(tmp_path):
+    """The listening side's own check. The dialing node judges nobody here,
+    or its refusal of the listener would end the connection first."""
     alice = bootstrap_node_identity("alice-rt-quarantine")
+    carol = bootstrap_node_identity("carol-rt-quarantine")
     bob = bootstrap_node_identity("bob-rt-quarantine")
     bob_db = _NodeDb(tmp_path, "bob-rt-quarantine")
+    # A node in good standing, so that what follows is not refused for being
+    # unknown.
+    for fingerprint in (alice.fingerprint, carol.fingerprint):
+        ensure_node_subject(bob_db.db, fingerprint)
+        for dimension in (TrustDimension.IDENTITY_INTEGRITY, TrustDimension.RESOURCE_BEHAVIOR):
+            set_trust_override(
+                bob_db.db, TrustSubject.node(fingerprint), dimension, TrustState.ESTABLISHED,
+                reason="vouched for", now_iso="2026-08-14T11:00:00+00:00",
+            )
+    _quarantine_node(bob_db.db, alice.fingerprint)
 
     async def scenario():
-        registry_a = LinkRealtimeSessionRegistry(own_fingerprint=alice.fingerprint)
         registry_b = LinkRealtimeSessionRegistry(own_fingerprint=bob.fingerprint)
         server = LinkRealtimeServer(
             host="127.0.0.1", port=0, identity=bob, registry=registry_b, on_frame=_default_on_frame,
             lane=bob_db.lane, enforce_trust_policy=True,
         )
         await server.start()
-        try:
-            ensure_node_subject(bob_db.db, alice.fingerprint)
-            subject = TrustSubject.node(alice.fingerprint)
-            set_trust_override(
-                bob_db.db, subject, TrustDimension.RESOURCE_BEHAVIOR, TrustState.QUARANTINED,
-                reason="pre-blocked for test", now_iso="2026-08-14T12:00:00+00:00",
+
+        async def dial(identity):
+            """Whether the server took the session; it either does or hangs up."""
+            session = await dial_realtime_session(
+                "127.0.0.1", server.port, identity, on_frame=_default_on_frame,
+                registry=LinkRealtimeSessionRegistry(own_fingerprint=identity.fingerprint),
             )
-            with pytest.raises(LinkTransportError, match="refused by local trust policy"):
-                await dial_realtime_session(
-                    "127.0.0.1", server.port, alice, on_frame=_default_on_frame, registry=registry_a,
-                    lane=bob_db.lane, enforce_trust_policy=True,
+            try:
+                assert await _wait_until(
+                    lambda: registry_b.get(identity.fingerprint) is not None or session.closed.is_set(),
+                    timeout=30,
                 )
-            assert registry_a.get(bob.fingerprint) is None
-            assert registry_b.get(alice.fingerprint) is None
+                return registry_b.get(identity.fingerprint) is not None
+            finally:
+                await session.close(reason="test over")
+
+        try:
+            assert await dial(carol)
+            assert not await dial(alice)
         finally:
+            await registry_b.close_all(reason="test over")
             await server.stop()
 
     try:
         asyncio.run(scenario())
     finally:
         bob_db.close()
+
+
+def test_a_node_does_not_open_a_realtime_session_to_a_peer_it_has_quarantined(tmp_path):
+    """The dialing side's own check. The listener enforces nothing here."""
+    alice = bootstrap_node_identity("alice-rt-dials")
+    bob = bootstrap_node_identity("bob-rt-dialed")
+    alice_db = _NodeDb(tmp_path, "alice-rt-dials")
+    _quarantine_node(alice_db.db, bob.fingerprint)
+
+    async def scenario():
+        registry_a = LinkRealtimeSessionRegistry(own_fingerprint=alice.fingerprint)
+        registry_b = LinkRealtimeSessionRegistry(own_fingerprint=bob.fingerprint)
+        server = LinkRealtimeServer(
+            host="127.0.0.1", port=0, identity=bob, registry=registry_b, on_frame=_default_on_frame,
+        )
+        await server.start()
+        try:
+            with pytest.raises(LinkTransportError, match=f"{bob.fingerprint} refused by local trust policy"):
+                await dial_realtime_session(
+                    "127.0.0.1", server.port, alice, on_frame=_default_on_frame, registry=registry_a,
+                    lane=alice_db.lane, enforce_trust_policy=True,
+                )
+            assert registry_a.get(bob.fingerprint) is None
+        finally:
+            await registry_b.close_all(reason="test over")
+            await server.stop()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        alice_db.close()
 
 
 def test_link_realtime_connector_reconnects_with_bounded_backoff_after_a_session_closes():
@@ -1759,7 +1816,7 @@ def test_dial_hello_raises_link_protocol_error_for_a_forged_returned_hello(tmp_p
             await bob_server.stop()
 
     try:
-        with pytest.raises(LinkProtocolError):
+        with pytest.raises(LinkProtocolError, match="descriptor does not verify against its current signing key"):
             asyncio.run(scenario())
     finally:
         alice.close()
@@ -1804,7 +1861,7 @@ def test_dial_hello_raises_link_transport_error_when_the_server_rejects_it(tmp_p
             await bob_server.stop()
 
     try:
-        with pytest.raises(LinkTransportError):
+        with pytest.raises(LinkTransportError, match="HTTP 400: .* carries a descriptor for a different subject"):
             asyncio.run(scenario())
     finally:
         alice.close()
@@ -1820,7 +1877,7 @@ def test_dial_hello_raises_link_transport_error_when_nothing_is_listening(tmp_pa
             await dial_hello(alice_node, session, "http://127.0.0.1:1", _hello_for(alice_node), alice.lane)
 
     try:
-        with pytest.raises(LinkTransportError):
+        with pytest.raises(LinkTransportError, match="could not reach http://127.0.0.1:1/"):
             asyncio.run(scenario())
     finally:
         alice.close()
@@ -1873,7 +1930,7 @@ def test_dial_hello_raises_link_transport_error_on_a_genuine_timeout(tmp_path):
             await server.wait_closed()
 
     try:
-        with pytest.raises(LinkTransportError):
+        with pytest.raises(LinkTransportError, match="could not reach"):
             asyncio.run(scenario())
     finally:
         alice.close()
@@ -2069,7 +2126,7 @@ def test_push_events_raises_link_transport_error_for_a_stranger(tmp_path):
             await bob_server.stop()
 
     try:
-        with pytest.raises(LinkTransportError):
+        with pytest.raises(LinkTransportError, match="HTTP 400: .* has no completed hello"):
             asyncio.run(scenario())
     finally:
         bob.close()
@@ -2177,7 +2234,7 @@ def test_request_inventory_is_refused_for_a_stranger_attempting_anonymous_enumer
             await bob_server.stop()
 
     try:
-        with pytest.raises(LinkTransportError):
+        with pytest.raises(LinkTransportError, match="HTTP 403: .* has no completed hello"):
             asyncio.run(scenario())
     finally:
         bob.close()
@@ -2603,7 +2660,7 @@ def test_request_relay_consent_raises_link_protocol_error_for_a_forged_response(
             await runner.cleanup()
 
     try:
-        with pytest.raises(LinkProtocolError):
+        with pytest.raises(LinkProtocolError, match="relay_consent_response from .* does not verify"):
             asyncio.run(scenario())
         # The forged response never got applied.
         assert alice_node.relays_serving_me == {}
@@ -2728,7 +2785,7 @@ def test_deposit_is_refused_when_not_relaying_for_the_recipient(tmp_path):
             await bob_server.stop()
 
     try:
-        with pytest.raises(LinkTransportError):
+        with pytest.raises(LinkTransportError, match="HTTP 404: .*not currently relaying for"):
             asyncio.run(scenario())
     finally:
         bob.close()
@@ -2766,7 +2823,7 @@ def test_deposit_is_refused_once_the_recipients_mailbox_is_full(tmp_path):
             await bob_server.stop()
 
     try:
-        with pytest.raises(LinkTransportError):
+        with pytest.raises(LinkTransportError, match="HTTP 507: .*envelopes held at this relay"):
             asyncio.run(scenario())
     finally:
         bob.close()
@@ -2847,7 +2904,7 @@ def test_handle_hello_over_http_rejects_a_new_peer_once_bobs_max_peers_cap_is_re
                     alice_node, session, f"http://127.0.0.1:{bob_server.port}", _hello_for(alice_node), alice.lane
                 )
                 # Carol, a brand new fingerprint, is refused now that bob is at his own cap.
-                with pytest.raises(LinkTransportError):
+                with pytest.raises(LinkTransportError, match="HTTP 400: .*already at this node's own max_peers limit"):
                     await dial_hello(
                         carol_node, session, f"http://127.0.0.1:{bob_server.port}", _hello_for(carol_node), carol.lane
                     )
@@ -2976,7 +3033,7 @@ def test_file_chunk_410_without_a_usable_withdrawal_is_an_ordinary_transport_err
         finally:
             await runner.cleanup()
 
-    with pytest.raises(LinkTransportError) as raised:
+    with pytest.raises(LinkTransportError, match="sent no usable withdrawal") as raised:
         asyncio.run(scenario())
     assert not isinstance(raised.value, RemoteFileWithdrawnError)
 
@@ -3016,7 +3073,7 @@ def test_an_over_nested_410_body_is_an_ordinary_transport_error(tmp_path):
         finally:
             await runner.cleanup()
 
-    with pytest.raises(LinkTransportError) as raised:
+    with pytest.raises(LinkTransportError, match="sent no usable withdrawal") as raised:
         asyncio.run(scenario())
     assert not isinstance(raised.value, RemoteFileWithdrawnError)
 
@@ -3059,7 +3116,7 @@ def test_inventory_response_without_a_wanted_list_is_refused_as_malformed(tmp_pa
             await runner.cleanup()
 
     try:
-        with pytest.raises(LinkTransportError):
+        with pytest.raises(LinkTransportError, match="malformed inventory response"):
             asyncio.run(scenario())
     finally:
         alice.close()
