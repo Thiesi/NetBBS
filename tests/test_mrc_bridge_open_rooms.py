@@ -162,8 +162,10 @@ def test_activity_is_stamped_and_the_sweeper_retires_idle_rooms_on_the_tick(db, 
             follow(db, alice, "channel", followed.id)
             hub.join(busy.name, ParticipantId("alice", 1))
             # A line in `fresh` stamps it (one lane write), so it is not idle.
+            hub.join(fresh.name, ParticipantId("alice", 2))
             recorded = record_message(db, fresh, kind="message", author_label="alice", author_fingerprint=None, body="hi")
             assert await bridge.local_message(fresh, recorded) == (True, False)
+            hub.leave(fresh.name, ParticipantId("alice", 2))  # so that only the stamp keeps it
             await _wait_until(lambda: get_mrc_mapping(db, fresh).last_active_at != long_ago)
 
             await _wait_until(lambda: bridge.status().retired_rooms == 1, timeout=3.0)

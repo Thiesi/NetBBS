@@ -499,6 +499,7 @@ def test_outbound_queue_is_bounded(db, lane, lobby):
         bridge = await _connected_bridge(db, lane, hub, fake, outbound_queue_size=2, per_user_interval_seconds=60.0)
         try:
             for name in ("u1", "u2", "u3", "u4", "u5"):
+                hub.join(lobby.name, ParticipantId(name, 1))
                 await bridge.local_join(lobby, name)
             await _wait_until(lambda: len(fake.packets(body_prefix="NEWROOM::lobby")) == 5, timeout=5.0)
             assert bridge.status().dropped_outbound == 0
@@ -513,6 +514,7 @@ def test_outbound_queue_is_bounded(db, lane, lobby):
             # The cap follows the announced set down: after four callers
             # leave, the next line brings the queue under the smaller cap.
             for name in ("u2", "u3", "u4", "u5"):
+                hub.leave(lobby.name, ParticipantId(name, 1))
                 await bridge.local_leave(lobby, name)
             # The cap keeps this connection's peak: the packets queued for
             # the four callers still drain, and no live caller's line is
