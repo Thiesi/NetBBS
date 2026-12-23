@@ -216,6 +216,22 @@ Migrations are append-only. Never edit an already-shipped migration. The
 database `user_version` is compared with the build's migration set, and a
 database from a newer build must fail startup with a clear error.
 
+A `user_version` read before the write lock is held is only a guess: another
+process may be upgrading the same file (issue #1628). Each migration's script
+therefore checks it again after `BEGIN IMMEDIATE`, through a SQL function that
+raises when it has moved, and the caller carries on from the version it finds.
+The check has to be inside the script, because `executescript()` commits a
+transaction opened before it. Two related SQLite facts:
+- the lock is free for an instant between two migrations, but a waiter polls
+  only every 100 ms or so and can miss every gap, so the 5 s busy timeout can
+  run out during an upgrade made of short migrations;
+- the first switch of a file to WAL fails at once with "database is locked"
+  when two connections try it together, whatever the busy timeout.
+
+To force such an overlap in a test, act from a connection's trace callback:
+SQLite reports `BEGIN IMMEDIATE` before it takes the lock
+(`tests/test_upgrade_race.py`).
+
 A matching `user_version` does not prove the physical schema is intact if
 someone manually changed or rewrote old migrations. There is currently no
 stored schema fingerprint. Treat manual schema changes as unsupported.
@@ -2326,7 +2342,9 @@ against the *whole* terminal height, as though nothing were drawn above it. On
 a screen that leads with a panel, the described form then pushes the panel's
 own top row off the terminal. Measure the described grid against the rows the
 panel left, and fall back to the packed action bar when it does not fit --
-descriptions are a nicety, seeing the screen is the point.
+descriptions are a nicety, seeing the screen is the point. `fit_menu` does the
+same for a menu with sections (the main menu, the console landing); a row added
+to one of those screens has to be added to its `used_rows` too.
 
 Two rendering details that are easy to get wrong again: a table's flexible
 column *wraps* under itself rather than being cut (the terminal-text rule is
