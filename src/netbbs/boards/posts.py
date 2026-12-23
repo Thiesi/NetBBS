@@ -1318,8 +1318,7 @@ def count_listed_posts(db: Database, board: Board) -> tuple[int, str | None]:
     runs wherever a reader or the detail screen opens the board."""
     if board.max_post_age_days is None:
         return count_visible_roots(db, board.id)
-    # The sweep's own rule: a revision expires by the later of its own and its
-    # post's original `created_at` unless exempt, and a post is listed while
+    # The sweep's own rule (`revision_age_sql`) unless exempt, and a post is listed while
     # any revision is not expired.
     return count_visible_roots(
         db, board.id,
@@ -2004,12 +2003,12 @@ def _sweep_expired_posts(db: Database, board: Board) -> None:
     if board.max_post_age_days is None:
         return
 
-    # Issue #793: a revision ages from the later of its own `created_at` and
-    # its post's original revision's. A revision carried over the Link is
+    # Issue #793: a revision ages from the latest `created_at` among its own
+    # and those of the revisions it follows. A revision carried over the Link is
     # stamped by its author's clock, display metadata that may run far behind
     # (design doc §7.2); aged by that alone, an edit expired on arrival and the
     # revision before it came back -- for a withdrawal, the very text
-    # withdrawn. An edit can now never expire before its post, while a genuine
+    # withdrawn. It can now never expire before what it replaced, while a genuine
     # later edit still keeps the post alive.
     expiry_cutoff = _cutoff_iso(board.max_post_age_days)
     # Collected before either bulk statement runs below (issue #56's

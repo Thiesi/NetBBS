@@ -79,14 +79,15 @@ visible. Local maintenance follows:
 with a grace period between expiration and deletion. Local pruning never
 becomes a network-wide deletion instruction.
 
-A revision ages from the later of its own `created_at` and its post's first
-revision's (issue #793). This applies to every revision: edits, withdrawals and
+A revision ages from the latest `created_at` among its own and those of the
+revisions it follows (issues #793, #1631). If the first one can't be read, none
+of the post's revisions expires. This applies to every revision: edits, withdrawals and
 moderator edits.
 - **Why not its own alone:** a revision carried over the Link is stamped by its
   author's clock, display metadata that may run far behind (§7.2). Aged by its
   own stamp, an edit from a node with a badly wrong clock expired on arrival,
   and the post fell back to the revision before it. For a withdrawal, that
-  re-showed the withdrawn text. Now an edit can never expire before its post.
+  re-showed the withdrawn text. Now a revision can never expire before one it follows.
 - **A genuine later edit still keeps a post alive,** as before: its own stamp
   is the later one.
 - **If the first revision was also stamped by the bad clock,** the post and its
