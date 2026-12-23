@@ -1388,8 +1388,8 @@ def test_a_whole_number_is_accepted_where_a_fraction_is_allowed(tmp_path):
 
 
 def _documented_configurations():
-    """Every TOML block in the documentation, and the two files
-    `scripts/link_quickstart_smoke_test.py` starts nodes with. Published
+    """Every TOML block in the documentation, and the file
+    `scripts/link_quickstart_smoke_test.py` starts its nodes with. Published
     release notes are history, and may show single lines without their
     section."""
     root = Path(__file__).resolve().parents[1]
@@ -1406,7 +1406,8 @@ def _documented_configurations():
     for node in ast.parse(script.read_text(encoding="utf-8")).body:
         name = getattr(node.targets[0], "id", "") if isinstance(node, ast.Assign) else ""
         if name.endswith("_TOML"):
-            yield pytest.param(node.value.value, id=name)
+            values = dict(label="A", telnet=2323, link=7862, realtime=7863, peer_link=7864)
+            yield pytest.param(node.value.value.format(**values), id=name)
 
 
 _DOCUMENTED = list(_documented_configurations())
@@ -1414,7 +1415,7 @@ _DOCUMENTED = list(_documented_configurations())
 
 def test_the_documented_configurations_are_found():
     names = " ".join(param.id for param in _DOCUMENTED)
-    for source in ("SysOp-Handbook", "Developer-Handbook", "README.md", "NODE_A_TOML", "NODE_B_TOML"):
+    for source in ("SysOp-Handbook", "Developer-Handbook", "README.md", "NODE_TOML"):
         assert source in names
 
 
