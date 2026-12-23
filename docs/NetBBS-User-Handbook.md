@@ -35,7 +35,8 @@ Usernames use:
 - the letters A-Z without accents, digits, `_`, `-` and `.`;
 - up to 32 characters.
 
-The name is checked before you choose a password.
+The name is checked before you choose a password, which needs at least eight
+characters.
 
 Some nodes require approval before you can log in. Until the SysOp approves
 your account, logging in tells you it is still waiting, and you cannot look

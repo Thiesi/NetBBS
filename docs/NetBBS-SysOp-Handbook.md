@@ -256,7 +256,7 @@ sudo -u netbbs /var/lib/netbbs/.venv/bin/python -m netbbs.admin --db /var/lib/ne
 ```
 
 The interactive admin console asks for the first account and its password
-and/or public key. Use this supported bootstrap tool; `create_test_user.py`
+(at least eight characters) and/or public key. Use this supported bootstrap tool; `create_test_user.py`
 is a development helper. SysOp accounts have level **255**.
 
 > [!IMPORTANT]
@@ -1036,6 +1036,10 @@ login as its only way in.
 access. Deleting one, under **Users ▸ Delete user**, is permanent and
 requires the account's exact name. Existing
 content retains its recorded author label.
+
+If the caller is online, they read that you disabled, blocked or deleted the
+account, and are disconnected. Logging in to a disabled or deleted account
+later only says "Login failed".
 
 Mail and a disabled or pending account:
 

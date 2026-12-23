@@ -880,7 +880,7 @@ def test_the_monitor_has_help_and_repaints(lane, sysop, editor, key):
 def test_the_first_sysop_credential_question_has_help(lane):
     from netbbs.admin.__main__ import _bootstrap_first_sysop
 
-    session = FakeSession(["sysop", HELP_KEY, _DISMISS, "p", "hunter2", "hunter2", "n", "n"])
+    session = FakeSession(["sysop", HELP_KEY, _DISMISS, "p", "hunter2pw", "hunter2pw", "n", "n"])
     user = asyncio.run(_bootstrap_first_sysop(session, lane))
     assert user.username == "sysop"
     text = session.squeezed()
