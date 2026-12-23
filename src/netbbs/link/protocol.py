@@ -4154,7 +4154,7 @@ class LinkNode:
 
     def _check_board_poll_vote_shape(self, payload: dict, sender_fingerprint: str) -> None:
         """A `board_poll_vote` names a poll and one to ten distinct answer
-        positions, and is dated (issue #1299). Whether those answers exist,
+        positions (issue #1299). Whether those answers exist,
         and how many the poll allows, is judged where the vote is counted."""
         choices = payload.get("choices")
         if (
@@ -4166,7 +4166,6 @@ class LinkNode:
             or not isinstance(payload.get("nonce"), str)
         ):
             raise LinkProtocolError(f"{sender_fingerprint} sent a malformed board_poll_vote -- refusing")
-        self._check_readable_date(payload, sender_fingerprint, "board_poll_vote")
 
     def _check_readable_date(self, payload: dict, sender_fingerprint: str, kind: str) -> None:
         """Every screen that lists a post or file shows its `created_at`, and
@@ -5428,6 +5427,7 @@ class LinkNode:
                         f"board_poll_vote from home node {home_node_fingerprint} does not verify "
                         "against its signing keys"
                     )
+                self._check_readable_date(vote.payload, sender_fingerprint, "board_poll_vote")
 
                 self.known_event_ids.add(vote.content_id)
                 self.events[vote.content_id] = raw
