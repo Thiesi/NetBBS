@@ -44,6 +44,7 @@ from netbbs.auth.users import (
     User,
     UserManagementError,
     UsernameRetiredError,
+    acting_person_label,
     approve_pending_user,
     decline_pending_user,
     count_sysops,
@@ -84,7 +85,7 @@ from netbbs.doors import list_doors
 from netbbs.files.areas import list_file_areas
 from netbbs.identity.keys import IdentityError, parse_verify_key
 from netbbs.link.boards import LinkContext
-from netbbs.moderation.blocklist import BlocklistError, block_user, is_blocked, unblock_user
+from netbbs.moderation.blocklist import BlocklistError, block_user, get_block, unblock_user
 from netbbs.moderation.log import list_actions_for_target_user, record_action
 from netbbs.moderation.roles import describe_grant, list_grants_for_user
 from netbbs.net.char_input import (
@@ -1513,7 +1514,11 @@ async def _draw_user_detail(
     # mechanism is designed to extend to remote nodes/traffic later
     # (module docstring) -- a real, separate capability, not just a
     # second button for the same thing.
-    blocked = await lane.run(is_blocked, target)
+    block = await lane.run(get_block, target)
+    blocked = block is not None
+    block_text = "no" if block is None else "yes (local blocklist), placed by " + sanitize_text(
+        await lane.run(acting_person_label, block.blocked_by_user_id, block.blocked_by_label)
+    )
     entries = await lane.run(list_actions_for_target_user, target.id)
     age_verified = await lane.run(get_attestation, target, "age") is not None
     name_verified = await lane.run(get_attestation, target, "name") is not None
@@ -1531,7 +1536,7 @@ async def _draw_user_detail(
             _editable("l", "Level", level_label(target.user_level, await lane.run(get_level_names))),
             _editable("t", "Status", status, color=SUCCESS_COLOR if status == "active" else WARNING_COLOR),
             _editable(
-                "r", "Blocked", "yes (local blocklist)" if blocked else "no",
+                "r", "Blocked", block_text,
                 color=ERROR_COLOR if blocked else VALUE_COLOR,
             ),
             # Issue #1110: the caller's own name and birthdate, which a SysOp
@@ -2667,8 +2672,10 @@ async def _delete_user_confirm(
             "previous-callers history also "
             "survive, keeping whatever name-visibility choice was in effect at the "
             "time (a prior opt-out stays hidden -- SysOps still see the real name "
-            "regardless); moderator grants, chat channel membership/invitations, "
-            "preferences, and blocklist entries tied to this account are removed. "
+            "regardless). Moderator grants, chat channel memberships and preferences "
+            "this account holds, and invitations it sent or received, are removed. "
+            "Blocks, channel bans and mutes, memberships and moderator grants it placed "
+            "on others stay in force. "
             "This cannot be undone.",
             fg_color=MUTED_COLOR,
         )

@@ -140,7 +140,9 @@ _NETWORK_CHANGES = {
 
 def test_a_network_save_audits_every_value_it_changed(db, lane, sysop, network, monkeypatch):
     area = create_file_area(db, "netmail files", creator=sysop)
-    _typing(monkeypatch, ftn_console, {**_NETWORK_CHANGES, "attach_area_id": area.id})
+    _typing(monkeypatch, ftn_console, {
+        **_NETWORK_CHANGES, "attach_area_id": area.id, "attach_area_key": area.area_id,
+    })
     asyncio.run(ftn_console.edit_network(FakeSession([]), lane, sysop, network))
     stored = get_network(db, network.id)
     assert stored.poll_minutes == 30 and stored.session_password == "NEWSESS"

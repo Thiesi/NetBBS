@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from netbbs.auth.users import User, get_user_by_id, is_usable_sysop, list_users
@@ -673,7 +674,27 @@ def make_room(db: Database, recipient: User) -> bool:
     Each eviction is counted for the owner (issue #818), who is told at
     their next main menu how many old messages went
     (`pending_eviction_notice`); nothing about which ones, since the
-    notice line is all that is left of them."""
+    notice line is all that is left of them.
+
+    Takes the write lock before it counts, unless the caller has it, and
+    leaves the transaction open for the message (issue #1627): counted
+    first, two deliveries at once could both take the last place, or remove
+    a letter kept in between."""
+    opened = not db.connection.in_transaction
+    if opened:
+        db.connection.execute("BEGIN IMMEDIATE")
+    try:
+        has_room = _evict_if_full(db, recipient)
+    except BaseException:
+        if opened:
+            db.connection.rollback()
+        raise
+    if opened and not has_room:
+        db.connection.rollback()
+    return has_room
+
+
+def _evict_if_full(db: Database, recipient: User) -> bool:
     if inbox_count(db, recipient) < MAX_MAIL_PER_RECIPIENT:
         return True
 
@@ -791,6 +812,16 @@ def get_mail(db: Database, user: User, mail_id: int) -> MailMessage:
     if user.id not in (message.sender_user_id, message.recipient_user_id):
         raise MailError(f"{user.username!r} is not a party to this message")
     return message
+
+
+def _current_letter(db: Database, user: User, message: MailMessage) -> MailMessage:
+    """`message` as it stands now. Raises `MailError` once it is gone, also
+    when a newer letter has its number: the pair `MailKey` names tells them
+    apart (issue #1626)."""
+    current = get_mail(db, user, message.id)
+    if current.created_at != message.created_at:
+        raise MailError("that message no longer exists")
+    return current
 
 
 def list_inbox(db: Database, user: User) -> list[MailMessage]:
@@ -1083,17 +1114,20 @@ def send_to_all_callers(
     caller with a full mailbox is: a letter to everyone is not held back by
     a few, and nobody is sent a file they cannot open."""
     subject = validate_mail_fields(subject, body)
-    if letter_already_sent(db, sender, group_id):
-        raise MailError(ALREADY_SENT_TEXT)
     files = list(files)
-    if files and sender is not None:
-        problem = sender_ref_problem(db, sender, files)
-        if problem is not None:
-            raise MailError(problem)
-    recipients, left_out = all_callers_recipients(db, sender)
     group = LetterGroup(id=group_id, to=encode_group_to(None))
     sent, full, no_access = [], [], []
+    # The lock before the first check: sent from two places at once, only one
+    # of them finds the letter not sent yet (issue #1627).
+    db.connection.execute("BEGIN IMMEDIATE")
     try:
+        if letter_already_sent(db, sender, group_id):
+            raise MailError(ALREADY_SENT_TEXT)
+        if files and sender is not None:
+            problem = sender_ref_problem(db, sender, files)
+            if problem is not None:
+                raise MailError(problem)
+        recipients, left_out = all_callers_recipients(db, sender)
         for recipient in recipients:
             if not mail_has_room(db, recipient):
                 full.append(recipient.username)
@@ -1319,9 +1353,10 @@ def mark_read(db: Database, user: User, message: MailMessage) -> MailMessage:
     recipient, or it's already read -- mirrors
     `netbbs.auth.users.approve_pending_user`'s own no-op-if-unchanged
     shape rather than raising for an ordinary, expected case (re-opening
-    a message already read)."""
+    a message already read). A letter deleted since raises `MailError`."""
     if user.id != message.recipient_user_id or message.is_read:
         return message
+    _current_letter(db, user, message)
     read_at = utc_now_iso()
     # The first opening is the read receipt's time (issue #829), and it
     # stays through Mark unread and a later reading. Whether both sides
@@ -1357,9 +1392,11 @@ def mark_unread(db: Database, user: User, message: MailMessage) -> MailMessage:
     same protection a message nobody has opened yet gets.
 
     A read receipt (issue #829) is not taken back: `first_read_at` stays,
-    so the sender still sees when it was first read."""
+    so the sender still sees when it was first read. A letter deleted since
+    raises `MailError`."""
     if user.id != message.recipient_user_id or not message.is_read:
         return message
+    _current_letter(db, user, message)
     db.connection.execute(
         "UPDATE mail_messages SET read_at = NULL WHERE id = ? AND recipient_user_id = ?", (message.id, user.id)
     )
@@ -1477,7 +1514,7 @@ def delete_for_recipient(db: Database, user: User, message: MailMessage) -> None
     """
     if user.id != message.recipient_user_id:
         raise MailError(f"{user.username!r} is not the recipient of this message")
-    current = get_mail(db, user, message.id)
+    current = _current_letter(db, user, message)
     if current.recipient_deleted_at is not None:
         return
     _hard_delete_or_mark(db, message.id, sender_deleted_at=current.sender_deleted_at, recipient_deleted_at=utc_now_iso())
@@ -1489,7 +1526,7 @@ def delete_for_sender(db: Database, user: User, message: MailMessage) -> None:
     of trusting `message.recipient_deleted_at`."""
     if user.id != message.sender_user_id:
         raise MailError(f"{user.username!r} is not the sender of this message")
-    current = get_mail(db, user, message.id)
+    current = _current_letter(db, user, message)
     if current.sender_deleted_at is not None:
         return
     _hard_delete_or_mark(db, message.id, sender_deleted_at=utc_now_iso(), recipient_deleted_at=current.recipient_deleted_at)
@@ -1499,9 +1536,11 @@ def delete_for_sender(db: Database, user: User, message: MailMessage) -> None:
 #
 # The mailbox list marks letters and deletes or keeps them together, and
 # empties the Inbox of what has been read. Each function acts only on the
-# letters among `mail_ids` still on the caller's own side -- anything else,
+# letters it is given that are still on the caller's own side -- anything else,
 # someone else's letter included, is skipped, not refused: a list can be a
-# moment stale -- and returns how many it acted on.
+# moment stale -- and returns how many it acted on. A screen names letters by
+# `MailKey`, so a number given to a newer letter since the list was drawn is
+# skipped too; a bare id names whichever letter has it now.
 
 # Ids per statement: well under SQLite's bound variable limit, and a Sent
 # folder, unlike the Inbox, has no cap.
@@ -1512,8 +1551,24 @@ def _chunks(ids: list[int]) -> list[list[int]]:
     return [ids[start:start + _ID_CHUNK] for start in range(0, len(ids), _ID_CHUNK)]
 
 
-def delete_letters(db: Database, user: User, mail_ids: list[int], *, sent: bool) -> int:
-    """Delete `user`'s own view of each letter in `mail_ids`: their Sent
+def _letter_ids(db: Database, letters: Sequence[int | MailKey]) -> list[int]:
+    """The ids of `letters`, without those now another letter's."""
+    ids = {letter for letter in letters if isinstance(letter, int)}
+    wanted = {letter for letter in letters if not isinstance(letter, int)}
+    for chunk in _chunks(sorted({mail_id for mail_id, _created_at in wanted})):
+        marks = ",".join("?" * len(chunk))
+        ids.update(
+            row["id"]
+            for row in db.connection.execute(
+                f"SELECT id, created_at FROM mail_messages WHERE id IN ({marks})", tuple(chunk)
+            )
+            if (row["id"], row["created_at"]) in wanted
+        )
+    return sorted(ids)
+
+
+def delete_letters(db: Database, user: User, letters: Sequence[int | MailKey], *, sent: bool) -> int:
+    """Delete `user`'s own view of each letter in `letters`: their Sent
     copy (`sent`) or their Inbox copy, kept letters included. The one-letter
     rule (`delete_for_recipient`, `delete_for_sender`), applied to many in
     one transaction: a letter whose other side is already gone is removed,
@@ -1525,7 +1580,7 @@ def delete_letters(db: Database, user: User, mail_ids: list[int], *, sent: bool)
     )
     now = utc_now_iso()
     count = 0
-    for chunk in _chunks(sorted(set(mail_ids))):
+    for chunk in _chunks(_letter_ids(db, letters)):
         marks = ",".join("?" * len(chunk))
         ids = [
             row["id"] for row in db.connection.execute(
@@ -1545,8 +1600,8 @@ def delete_letters(db: Database, user: User, mail_ids: list[int], *, sent: bool)
     return count
 
 
-def set_kept(db: Database, user: User, mail_ids: list[int], *, kept: bool) -> int:
-    """Move the letters among `mail_ids` in `user`'s Inbox to their Kept
+def set_kept(db: Database, user: User, letters: Sequence[int | MailKey], *, kept: bool) -> int:
+    """Move those of `letters` in `user`'s Inbox to their Kept
     folder (`kept`), or back to the Inbox (issue #828). A kept letter is
     one the mailbox cap neither evicts nor counts (`make_room`).
 
@@ -1556,14 +1611,28 @@ def set_kept(db: Database, user: User, mail_ids: list[int], *, kept: bool) -> in
     Moving letters back is never refused, and can take the Inbox past
     `MAX_MAIL_PER_RECIPIENT` by what was kept; the account still holds no
     more than the two bounds together, since new mail then arrives only by
-    evicting a read letter (`make_room`)."""
+    evicting a read letter (`make_room`).
+
+    Counted and moved in one write transaction (issue #1627)."""
+    db.connection.execute("BEGIN IMMEDIATE")
+    try:
+        count = _set_kept_without_commit(db, user, letters, kept=kept)
+    except BaseException:
+        db.connection.rollback()
+        raise
+    db.connection.commit()
+    return count
+
+
+def _set_kept_without_commit(db: Database, user: User, letters: Sequence[int | MailKey], *, kept: bool) -> int:
     count = 0
     now = utc_now_iso()
+    mail_ids = _letter_ids(db, letters)
     if kept:
         # Only the letters still in the Inbox are counted: a list can be a
         # moment stale, and one already kept or gone is skipped.
         to_keep = 0
-        for chunk in _chunks(sorted(set(mail_ids))):
+        for chunk in _chunks(mail_ids):
             marks = ",".join("?" * len(chunk))
             to_keep += db.connection.execute(
                 f"""
@@ -1576,7 +1645,7 @@ def set_kept(db: Database, user: User, mail_ids: list[int], *, kept: bool) -> in
         room = max(MAX_KEPT_PER_RECIPIENT - kept_count(db, user), 0)
         if to_keep > room:
             raise KeptFullError(room)
-    for chunk in _chunks(sorted(set(mail_ids))):
+    for chunk in _chunks(mail_ids):
         marks = ",".join("?" * len(chunk))
         if kept:
             cursor = db.connection.execute(
@@ -1597,7 +1666,6 @@ def set_kept(db: Database, user: User, mail_ids: list[int], *, kept: bool) -> in
                 (user.id, *chunk),
             )
         count += cursor.rowcount
-    db.connection.commit()
     return count
 
 
@@ -1729,10 +1797,20 @@ def _remove_letters_without_commit(db: Database, mail_ids: list[int]) -> None:
     (issue #824) and its file references (issue #830) together. Nothing else
     may `DELETE FROM mail_messages`: `mail_messages` has no AUTOINCREMENT, so
     an id freed here can be the next letter's, which must not inherit the
-    old one's words or files."""
+    old one's words or files, nor the files the old one still waits for
+    (issue #1626). Such a wait stays, for no letter: its file is stored for
+    the SysOp all the same."""
     db.connection.executemany("DELETE FROM mail_messages WHERE id = ?", [(mail_id,) for mail_id in mail_ids])
     unindex_mail_without_commit(db, mail_ids)
     forget_mail_refs_without_commit(db, mail_ids)
+    db.connection.executemany(
+        "UPDATE ftn_attach_waits SET mail_id = 0 WHERE mail_id = ?", [(mail_id,) for mail_id in mail_ids]
+    )
+    # Listed as sent in an offline packet, the number would keep the next
+    # letter out of one.
+    db.connection.executemany(
+        "DELETE FROM qwk_sent WHERE kind = 'mail' AND ref_id = ?", [(mail_id,) for mail_id in mail_ids]
+    )
 
 
 def _row_to_message(row: sqlite3.Row) -> MailMessage:

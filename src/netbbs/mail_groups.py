@@ -149,17 +149,6 @@ def send_letter(
     recipients = list(unique.values())
     if len(recipients) > MAX_MAIL_RECIPIENTS:
         raise MailError(too_many_recipients_text(len(recipients)))
-    if letter_already_sent(db, sender, group_id):
-        raise MailError(ALREADY_SENT_TEXT)
-    problems = [
-        (recipient, problem)
-        for recipient in recipients
-        if (problem := recipient_problem(db, sender, recipient, node_identity=node_identity, files=files))
-        is not None
-    ]
-    if problems:
-        raise LetterRefused(problems)
-
     members = [
         GroupMember(user_id=recipient.user.id, name=recipient.user.username) if recipient.user is not None
         else GroupMember(address=recipient.address)
@@ -170,7 +159,20 @@ def send_letter(
         group_addresses(members, own_fingerprint=node_identity.fingerprint) if node_identity is not None else []
     )
     link_body = body_with_link_text(db, body, files)
+    # The lock before the checks: sent from two places at once, only one of
+    # them finds the letter not sent yet (issue #1627).
+    db.connection.execute("BEGIN IMMEDIATE")
     try:
+        if letter_already_sent(db, sender, group_id):
+            raise MailError(ALREADY_SENT_TEXT)
+        problems = [
+            (recipient, problem)
+            for recipient in recipients
+            if (problem := recipient_problem(db, sender, recipient, node_identity=node_identity, files=files))
+            is not None
+        ]
+        if problems:
+            raise LetterRefused(problems)
         for recipient in recipients:
             if recipient.user is not None:
                 send_mail_without_commit(db, sender, recipient.user, subject, body, group=group, files=files)

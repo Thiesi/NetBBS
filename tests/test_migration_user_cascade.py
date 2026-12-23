@@ -161,12 +161,15 @@ def test_delete_user_cascades_and_nulls_correctly_across_every_table(tmp_path):
     )
     assert conn.execute("SELECT COUNT(*) FROM user_preferences WHERE user_id = ?", (alice.id,)).fetchone()[0] == 0
 
-    # blocklist: both a row *about* alice (local_user_id) and a row
-    # alice herself created (blocked_by_user_id) are removed entirely
+    # blocklist: the row *about* alice (local_user_id) is removed entirely
     # -- local_user_id is CASCADE, not SET NULL, since this table's own
     # CHECK requires exactly one of fingerprint/local_user_id to be
     # set, and a locally-blocked row has no fingerprint to fall back on.
-    assert conn.execute("SELECT COUNT(*) FROM blocklist").fetchone()[0] == 0
+    # The row alice herself placed stays in force, without her account and
+    # with her name (issue #1642; the other tables an acting person can
+    # leave rows in are covered by tests/test_acting_person_deleted.py).
+    remaining = conn.execute("SELECT fingerprint, blocked_by_user_id, blocked_by_label FROM blocklist").fetchall()
+    assert [tuple(row) for row in remaining] == [("somefp", None, "alice")]
 
     # moderation_log: the audit trail survives, both actor and target go NULL.
     log_row = conn.execute("SELECT actor_user_id, target_user_id, detail FROM moderation_log WHERE action = 'test'").fetchone()

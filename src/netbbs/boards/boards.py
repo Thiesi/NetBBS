@@ -18,7 +18,8 @@ from netbbs.auth.users import User
 from netbbs.boards.content_id import compute_content_id
 from netbbs.boards.polls import forget_orphaned_polls_without_commit
 from netbbs.file_refs import forget_orphaned_post_refs_without_commit
-from netbbs.moderation.log import record_action
+from netbbs.moderation.log import record_action, record_action_without_commit
+from netbbs.row_identity import still_exists
 from netbbs.storage.database import Database
 from netbbs.age_requirement import UNCHANGED, check_age_requirement, row_age_requirement, store_age_requirement
 from netbbs.timeutil import utc_now_iso
@@ -444,7 +445,7 @@ def update_board(
         check_age_requirement(age_requirement, BoardError)
     _check_max_post_age(max_post_age_days)
     try:
-        db.connection.execute(
+        updated_rows = db.connection.execute(
             """
             UPDATE boards
             SET name = ?, description = ?, min_read_level = ?, min_write_level = ?,
@@ -454,14 +455,19 @@ def update_board(
                 -- a Link Community's membership list never moves it again.
                 community_placed_locally = CASE WHEN community_id IS ? THEN community_placed_locally ELSE 1 END,
                 community_id = ?, allow_color = ?
-            WHERE id = ?
+            -- By `board_id` too: a number may since belong to a newer board.
+            WHERE id = ? AND board_id = ?
             """,
             (
                 name, description, min_read_level, min_write_level,
                 category_id, int(pinned), int(moderated), max_post_age_days,
                 min_age, name_requirement, community_id, community_id, int(allow_color), board.id,
+                board.board_id,
             ),
-        )
+        ).rowcount
+        if not updated_rows:
+            db.connection.rollback()
+            raise BoardError(f"message board {board.name!r} no longer exists")
         if age_requirement is not UNCHANGED:
             store_age_requirement(db, "boards", board.id, age_requirement)
         db.connection.commit()
@@ -499,8 +505,8 @@ def move_board(db: Database, board: Board, offset: int, *, moved_by: User) -> bo
     last down."""
     siblings = board_siblings(db, board)
     ids = [b.id for b in siblings]
-    if board.id not in ids:
-        raise BoardError(f"no such board: {board.name!r}")
+    if board.id not in ids or not still_exists(db, "board", board):
+        raise BoardError(f"message board {board.name!r} no longer exists")
     index = ids.index(board.id)
     target = index + offset
     if offset not in (-1, 1) or not 0 <= target < len(ids):
@@ -531,27 +537,29 @@ def delete_board(db: Database, board: Board, *, deleted_by: User) -> None:
     the referencing column's actual declared behavior). Handled here at
     the application level instead, the same way `moderator_grants`
     cleanup already has to be (it has no FK at all, being polymorphic)
-    -- explicit deletes, in the correct order, inside one transaction.
-    Logged before deleting, not after, matching `delete_user`'s own
-    "log first" reasoning.
+    -- explicit deletes, in the correct order, inside one transaction
+    with the audit entry. Raises `BoardError` if `board` is already gone,
+    whether or not a newer board has taken its number.
     """
-    record_action(
-        db, actor=deleted_by, action="delete_board", object_type="board", object_id=board.id,
-        detail=f"deleted board {board.name!r} (id {board.id})",
-    )
-    db.connection.execute("DELETE FROM posts WHERE board_id = ?", (board.id,))
-    forget_orphaned_post_refs_without_commit(db)
-    forget_orphaned_polls_without_commit(db)
-    db.connection.execute(
-        "DELETE FROM moderator_grants WHERE object_type = 'board' AND object_id = ?", (board.id,)
-    )
-    db.connection.execute(
-        "DELETE FROM user_read_cursors WHERE object_type = 'board' AND object_id = ?", (board.id,)
-    )
-    db.connection.execute(
-        "DELETE FROM user_follows WHERE object_type = 'board' AND object_id = ?", (board.id,)
-    )
-    db.connection.execute("DELETE FROM boards WHERE id = ?", (board.id,))
+    db.connection.execute("BEGIN IMMEDIATE")
+    try:
+        if not still_exists(db, "board", board):
+            raise BoardError(f"message board {board.name!r} no longer exists")
+        record_action_without_commit(
+            db, actor=deleted_by, action="delete_board", object_type="board", object_id=board.id,
+            detail=f"deleted board {board.name!r} (id {board.id})",
+        )
+        db.connection.execute("DELETE FROM posts WHERE board_id = ?", (board.id,))
+        forget_orphaned_post_refs_without_commit(db)
+        forget_orphaned_polls_without_commit(db)
+        for scoped in ("moderator_grants", "user_read_cursors", "user_follows"):
+            db.connection.execute(
+                f"DELETE FROM {scoped} WHERE object_type = 'board' AND object_id = ?", (board.id,)
+            )
+        db.connection.execute("DELETE FROM boards WHERE id = ?", (board.id,))
+    except BaseException:
+        db.connection.rollback()
+        raise
     db.connection.commit()
 
 

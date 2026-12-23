@@ -13,7 +13,8 @@ from typing import Sequence
 
 from netbbs.age_requirement import VERIFIED as VERIFIED_AGE
 from netbbs.auth.users import User, get_user_by_id
-from netbbs.chat.channels import Channel
+from netbbs.boards.boards import BoardError
+from netbbs.chat.channels import Channel, ChannelError
 from netbbs.communities import (
     Community,
     get_effective_age_requirement,
@@ -22,7 +23,7 @@ from netbbs.communities import (
     get_effective_min_write_level,
     get_effective_name_requirement,
 )
-from netbbs.files.areas import FileArea
+from netbbs.files.areas import FileArea, FileAreaError
 from netbbs.link.boards import LinkContext
 from netbbs.link.enforcement import node_transport_state
 from netbbs.link.node_profiles import identity_for_peer, latest_identity_observation, presentations_confusable
@@ -451,7 +452,7 @@ async def _remove_resource(
 
     try:
         outcome = await lane.run(_job)
-    except CarryDecisionError as exc:
+    except (CarryDecisionError, BoardError, FileAreaError, ChannelError) as exc:
         _announce_line(session, colored(f"Could not delete {name!r}: {exc}", fg_color=ERROR_COLOR))
         return False
     if outcome == "hidden":

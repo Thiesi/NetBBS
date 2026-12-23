@@ -232,7 +232,7 @@ def test_a_guest_may_describe_what_it_uploaded_in_this_call(db, lane, guest):
     area = create_file_area(db, "uploads", creator=guest)
     entry = upload_file(db, area, guest, "a.txt", b"hello", description="first")
     session = _as_guest(AreaSession(editor_keys=[_key("e")], lines=["second", ""]))
-    note_created_this_call(session, "file", entry.id)
+    note_created_this_call(session, "file", entry.file_id)
 
     asyncio.run(file_flow._show_area(session, lane, area, guest))
 

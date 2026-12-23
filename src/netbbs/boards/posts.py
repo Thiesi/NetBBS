@@ -49,6 +49,7 @@ from netbbs.file_refs import (
 from netbbs.link.enforcement import envelope_content_visible, link_content_visible
 from netbbs.moderation import BoardPermission, has_permission, record_action
 from netbbs.permissions import require_level
+from netbbs.row_identity import still_exists
 from netbbs.search import reindex_post
 from netbbs.storage.database import Database
 from netbbs.timeutil import utc_now_iso
@@ -56,6 +57,16 @@ from netbbs.timeutil import utc_now_iso
 
 class PostError(Exception):
     """Raised for post creation/lookup/moderation failures."""
+
+
+class BoardGoneError(PostError):
+    """The board a caller holds was deleted while they were on it. Its row
+    number may already belong to a newer board (`netbbs.row_identity`)."""
+
+
+def _require_board_exists(db: Database, board: Board) -> None:
+    if not still_exists(db, "board", board):
+        raise BoardGoneError("this message board no longer exists")
 
 
 # Re-exported from netbbs.boards.limits (issue #79) so existing callers/
@@ -228,7 +239,7 @@ def _stored_board(db: Database, board: Board) -> Board:
     load to go by."""
     current = current_board(db, board)
     if current is None:
-        raise PostError(f"board {board.name!r} is no longer available on this node")
+        raise BoardGoneError(f"board {board.name!r} no longer exists")
     return current
 
 
@@ -277,9 +288,10 @@ def _refuse_unsendable_author(
 
 def _refuse_new_post(db: Database, board: Board, subject: str, body: str, *, layout: str) -> None:
     """The checks a new post meets on `board` besides its author's write
-    gate, raising `PostError`: the length limits, a closed or hidden board,
-    and a layout this module knows."""
+    gate, raising `PostError`: the length limits, a deleted, closed or hidden
+    board, and a layout this module knows."""
     _check_content_length(subject, body)
+    _require_board_exists(db, board)
     closed_row = db.connection.execute(
         "SELECT * FROM boards WHERE id = ?", (board.id,)
     ).fetchone()
@@ -307,9 +319,14 @@ def _insert_new_post_without_commit(
     crosspost_group: str | None = None,
     poll: PollSpec | None = None,
 ) -> str:
-    """Write one new post of `author` on `board`, with its file rows, in the
-    caller's open transaction, and return its `post_id`. Checked by the
-    caller first (`_refuse_new_post`)."""
+    """Write one new post of `author` on `board`, with its file rows, and
+    return its `post_id`. The transaction is the caller's to end; it is begun
+    here if none is open. Checked by the caller first (`_refuse_new_post`)."""
+    if not db.connection.in_transaction:
+        db.connection.execute("BEGIN IMMEDIATE")
+    # Asked again under the write lock: another connection may have deleted
+    # the board since the caller's checks.
+    _require_board_exists(db, board)
     status = "pending" if board.moderated else "approved"
     author_identifier = author.fingerprint or author.username
     post_id = compute_content_id(
@@ -636,6 +653,7 @@ def create_labelled_post(
     neither.
     """
     _check_content_length(subject, body)
+    _require_board_exists(db, board)
     if parent_post_id is not None and db.connection.execute(
         "SELECT 1 FROM posts WHERE post_id = ? AND board_id = ?", (parent_post_id, board.id)
     ).fetchone() is None:
@@ -1120,7 +1138,9 @@ def _require_board_readable(db: Database, board: Board, user: User) -> None:
     read level -- the board's own, raised by its Community's (the cascade)
     -- and its effective minimum age, the two gates on reading a board.
     (The name requirement gates posting, not reading.) Checked by every
-    listing of a board's posts, not only by the screens that lead to one."""
+    listing of a board's posts, not only by the screens that lead to one.
+    A board deleted since the caller opened it raises `BoardGoneError`."""
+    _require_board_exists(db, board)
     require_read_gate(db, user, board)
     gate = resource_age_gate(db, user, board)
     if gate == "unverified":
@@ -1496,12 +1516,15 @@ def approve_post(db: Database, post: Post, *, approved_by: User) -> Post:
     Refuses a post that is no longer pending -- approved by another
     moderator, rejected, or expired since the queue was drawn. Without the
     status condition an expired post would be quietly brought back.
+
+    Matched on `post_id`, never on the row number: that may already belong
+    to a newer post the moderator has not seen (issue #1626).
     """
     _refuse_if_board_hidden(db, post.board_id)
     _require_board_permission(db, post, approved_by, BoardPermission.APPROVE)
 
     cursor = db.connection.execute(
-        "UPDATE posts SET status = 'approved' WHERE id = ? AND status = 'pending'", (post.id,)
+        "UPDATE posts SET status = 'approved' WHERE post_id = ? AND status = 'pending'", (post.post_id,)
     )
     db.connection.commit()
     if cursor.rowcount == 0:
@@ -1572,7 +1595,8 @@ def delete_post(db: Database, post: Post, *, deleted_by: User, reason: str | Non
         raise PostError("cannot delete this post: it " + ", and ".join(reasons))
 
     action = "reject" if post.status == "pending" else "delete"
-    current = db.connection.execute("SELECT status FROM posts WHERE id = ?", (post.id,)).fetchone()
+    # By `post_id`, as `approve_post` matches.
+    current = db.connection.execute("SELECT status FROM posts WHERE post_id = ?", (post.post_id,)).fetchone()
     if current is None or current["status"] != post.status:
         # Another moderator decided first -- approved it, or rejected it
         # already. A decision made on a stale copy must not delete an
@@ -1583,7 +1607,7 @@ def delete_post(db: Database, post: Post, *, deleted_by: User, reason: str | Non
     # only of the check above (Codex review on #796): a rejection authorized
     # by APPROVE must never remove a post approved in between.
     deleted = db.connection.execute(
-        "DELETE FROM posts WHERE id = ? AND status = ?", (post.id, post.status)
+        "DELETE FROM posts WHERE post_id = ? AND status = ?", (post.post_id, post.status)
     ).rowcount
     if not deleted:
         db.connection.rollback()
@@ -2077,6 +2101,10 @@ def _sweep_expired_posts(db: Database, board: Board) -> None:
     reachable via `get_post`), not a new one this introduces.
     """
     if board.max_post_age_days is None:
+        return
+    if not still_exists(db, "board", board):
+        # This board's age limit must not expire the posts of a newer board
+        # that took its number.
         return
 
     # Issue #793: a revision ages from the later of its own `created_at` and

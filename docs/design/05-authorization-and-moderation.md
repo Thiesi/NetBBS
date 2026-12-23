@@ -89,6 +89,20 @@ linked resource, but:
 - initiation grants no power to appoint further blanket moderators or alter
   unrelated resources.
 
+A moderation or management action applies only to the item the person had on
+screen (issue #1626). When that post, file, board, file area, channel or
+letter was deleted meanwhile, the action is refused, also when a newer item
+has taken its row number: items are matched on their permanent identifier.
+A grant is stored only on something that exists at that moment.
+
+What someone placed on others outlives their account (issue #1642). When a
+SysOp's or moderator's account is deleted, the login blocks, channel bans and
+mutes, channel memberships and moderator grants they placed stay in force, and
+the console names them as "kim (deleted)", by the name held at the deletion.
+Only the invitations they sent go, since an invitation is a personal offer
+nobody has taken up yet. Deleting the account they were placed *on* removes
+them.
+
 Every moderation action is audited. Moderator changes to immutable Link content
 must be represented as new authorized events, never silent mutation.
 

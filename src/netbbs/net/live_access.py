@@ -178,7 +178,9 @@ def area_refusal(db: Database, area: FileArea, user: User) -> str | None:
 
 def _read_refusal(db: Database, resource: Board | FileArea | None, user: User, what: str) -> str | None:
     table = "file_areas" if isinstance(resource, FileArea) else "boards"
-    if resource is None or db.connection.execute(
+    if resource is None:
+        return f"{what} no longer exists."
+    if db.connection.execute(
         f"SELECT 1 FROM {table} WHERE id = ? AND link_hidden_at IS NOT NULL", (resource.id,)
     ).fetchone():
         return f"{what} was closed by the SysOp."

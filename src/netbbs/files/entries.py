@@ -45,6 +45,7 @@ from netbbs.files.storage import move_temp_file_into_storage, read_bytes, storag
 from netbbs.communities import require_read_gate, require_write_gate, resource_age_gate
 from netbbs.moderation import BoardPermission, has_permission, record_action
 from netbbs.permissions import require_level
+from netbbs.row_identity import still_exists
 from netbbs.search import reindex_file
 from netbbs.storage.database import Database
 from netbbs.timeutil import utc_now_iso
@@ -52,6 +53,11 @@ from netbbs.timeutil import utc_now_iso
 
 class FileEntryError(Exception):
     """Raised for file upload/lookup/moderation failures."""
+
+
+class FileAreaGoneError(FileEntryError):
+    """The file area a caller holds was deleted while they were in it. Its
+    row number may already belong to a newer area (`netbbs.row_identity`)."""
 
 
 @dataclass(frozen=True)
@@ -125,7 +131,7 @@ def _stored_area(db: Database, area: FileArea) -> FileArea:
     a transfer of a large file, holds one opened long before (issue #1625)."""
     current = current_file_area(db, area)
     if current is None:
-        raise FileEntryError(f"file area {area.name!r} is no longer available on this node")
+        raise FileAreaGoneError(f"file area {area.name!r} no longer exists")
     return current
 
 
@@ -145,9 +151,16 @@ def _require_may_upload(db: Database, area: FileArea, uploader: User) -> None:
     _refuse_hidden_area(db, area)
 
 
+def _require_area_exists(db: Database, area: FileArea) -> None:
+    if not still_exists(db, "file_area", area):
+        raise FileAreaGoneError("this file area no longer exists")
+
+
 def _refuse_hidden_area(db: Database, area: FileArea) -> None:
     """Issue #683: a caller who opened the area before the SysOp excluded it
-    still holds the `FileArea`; an upload into it is refused here."""
+    still holds the `FileArea`; an upload into it is refused here. So is one
+    into an area deleted since."""
+    _require_area_exists(db, area)
     # `SELECT *` and a key check, so a database migrated only partway (the
     # legacy-schema tests) still takes uploads.
     row = db.connection.execute("SELECT * FROM file_areas WHERE id = ?", (area.id,)).fetchone()
@@ -582,8 +595,10 @@ def approve_file(db: Database, entry: FileEntry, *, approved_by: User) -> FileEn
     longer pending, the same rule as `netbbs.boards.posts.approve_post`."""
     _require_area_permission(db, entry, approved_by, BoardPermission.APPROVE)
 
+    # By `file_id`: the row number may already belong to a newer upload the
+    # moderator has not seen (issue #1626).
     cursor = db.connection.execute(
-        "UPDATE files SET status = 'approved' WHERE id = ? AND status = 'pending'", (entry.id,)
+        "UPDATE files SET status = 'approved' WHERE file_id = ? AND status = 'pending'", (entry.file_id,)
     )
     db.connection.commit()
     if cursor.rowcount == 0:
@@ -639,9 +654,10 @@ def delete_file(db: Database, entry: FileEntry, *, deleted_by: User) -> None:
     action = "reject" if entry.status == "pending" else "delete"
     # Only the file as it was decided on (Codex review on #796): a rejection
     # authorized by APPROVE must never remove an upload approved in between,
-    # and a decision on a stale copy must not be logged as made.
+    # and a decision on a stale copy must not be logged as made. By `file_id`,
+    # as `approve_file` matches.
     deleted = db.connection.execute(
-        "DELETE FROM files WHERE id = ? AND status = ?", (entry.id, entry.status)
+        "DELETE FROM files WHERE file_id = ? AND status = ?", (entry.file_id, entry.status)
     ).rowcount
     if not deleted:
         db.connection.rollback()
@@ -932,6 +948,7 @@ def list_pinned_files(
     Requires only `area.min_read_level` -- see
     `netbbs.boards.posts.list_pinned_posts` for the identical
     reasoning."""
+    _require_area_exists(db, area)
     require_read_gate(db, requesting_user, area)
     rows = db.connection.execute(
         """
@@ -967,6 +984,9 @@ def _sweep_expired_files(db: Database, area: FileArea) -> None:
     the top of `list_files_page` rather than on a timer.
     """
     if area.max_file_age_days is None:
+        return
+    if not still_exists(db, "file_area", area):
+        # As `_sweep_expired_posts`: never by a deleted area's age limit.
         return
 
     expiry_cutoff = _cutoff_iso(area.max_file_age_days)

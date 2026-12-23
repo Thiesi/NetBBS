@@ -92,7 +92,7 @@ from netbbs.files.categories import (
     list_top_level_categories,
 )
 from netbbs.files.diz import MAX_DESCRIPTION_BYTES, MAX_DESCRIPTION_LINES, read_archive_description
-from netbbs.files.entries import count_listed_files, count_pending_files, count_visible_files
+from netbbs.files.entries import FileAreaGoneError, count_listed_files, count_pending_files, count_visible_files
 from netbbs.files.storage import new_incoming_temp_path
 from netbbs.file_refs import file_size_text
 from netbbs.permissions import InsufficientLevelError
@@ -180,6 +180,7 @@ from netbbs.rendering import (
     visible_width,
 )
 from netbbs.sort_preferences import get_effective_sort_mode, set_sort_preference
+from netbbs.row_identity import still_exists
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
 from netbbs.timeutil import format_for_display, resolve_display_preferences
@@ -1126,6 +1127,12 @@ def _area_rights(db: Database, area: FileArea, user: User) -> _AreaRights:
     )
 
 
+def _follow_area(db: Database, user: User, area: FileArea) -> None:
+    if not still_exists(db, "file_area", area):
+        raise FileAreaGoneError("this file area no longer exists")
+    follow(db, user, "file_area", area.id)
+
+
 @records_activity(lambda args: args["area"].name)
 async def _show_area(
     session: Session,
@@ -1148,6 +1155,9 @@ async def _show_area(
                     session, lane, area, user, visit,
                     initial_cursor=initial_cursor, link_context=link_context, transfers=transfers,
                 )
+            except FileAreaGoneError:
+                # As `netbbs.net.board_flow._show_board`.
+                announce(session, f"The file area {area.name!r} no longer exists.", tone="error")
             except InsufficientLevelError:
                 # Refused between two looks at the area: an ordinary refusal,
                 # never a lost connection.
@@ -1616,7 +1626,7 @@ async def _area_screen(
                     await lane.run(unfollow, user, "file_area", area.id)
                     announce(session, "No longer following this file area.", tone="muted")
                 else:
-                    await lane.run(follow, user, "file_area", area.id)
+                    await lane.run(_follow_area, user, area)
                     announce(session, "Following this file area: New scan lists it first.")
                 follows["on"] = not follows["on"]
                 await _render_and_advance_cursor(page, highlighted=highlighted)
@@ -1871,7 +1881,7 @@ async def _area_screen(
                 await lane.run(unfollow, user, "file_area", area.id)
                 announce(session, "No longer following this file area.", tone="muted")
             else:
-                await lane.run(follow, user, "file_area", area.id)
+                await lane.run(_follow_area, user, area)
                 announce(session, "Following this file area: New scan lists it first.")
             follows["on"] = not follows["on"]
             # The bar again, so its label says what [F] now does.
@@ -2611,7 +2621,7 @@ async def _handle_describe(
             )
         )
         return page
-    if entry.uploader_user_id == user.id and authored_earlier_by_shared_account(session, "file", entry.id):
+    if entry.uploader_user_id == user.id and authored_earlier_by_shared_account(session, "file", entry.file_id):
         # Issue #1075: every guest uploads as the one shared account, so a
         # guest describes only what it uploaded during this call.
         announce_styled(session, colored("\r\n" + earlier_guest_refusal("this file"), fg_color=ERROR_COLOR))
@@ -2843,7 +2853,7 @@ def _tell_of_upload(session: Session, area: FileArea, *, accent: int) -> Callabl
         if live is None:
             return
         # A guest may describe what it uploaded in this call (issue #1075).
-        note_created_this_call(live, "file", entry.id)
+        note_created_this_call(live, "file", entry.file_id)
         _announce_upload(live, area, entry, accent=accent)
 
     return tell
@@ -3259,7 +3269,7 @@ async def _handle_upload(
 
         entry = await lane.run(_store_and_announce)
         # A guest may describe what it uploaded in this call (issue #1075).
-        note_created_this_call(session, "file", entry.id)
+        note_created_this_call(session, "file", entry.file_id)
     except (FileEntryError, InsufficientLevelError) as exc:
         # The area was closed, or closed to this caller, while the bytes came
         # in (issue #1625). An ordinary refusal; the listing says the rest.

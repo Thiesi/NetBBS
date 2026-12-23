@@ -58,7 +58,7 @@ from netbbs.boards import (
 from netbbs.boards.boards import current_board
 from netbbs.boards.categories import Category, list_subcategories, list_top_level_categories
 from netbbs.boards.categories import get_category_by_id as get_board_category_by_id
-from netbbs.boards.posts import count_pending_posts, sweep_expired_posts, visible_crosspost_copies
+from netbbs.boards.posts import BoardGoneError, count_pending_posts, sweep_expired_posts, visible_crosspost_copies
 from netbbs.config import get_crosspost_board_limit
 from netbbs.boards.polls import (
     PollError,
@@ -222,6 +222,7 @@ from netbbs.rendering.reflow import wrap_terminal_text
 from netbbs.rendering.rot13 import rot13
 from netbbs.rendering.width import cut_to_width, display_width, wrap_to_width
 from netbbs.quoting import quote_body, reply_subject
+from netbbs.row_identity import still_exists
 from netbbs.signature import append_signature, get_signature
 from netbbs.sort_preferences import get_effective_sort_mode, set_sort_preference
 from netbbs.storage.database import Database
@@ -1144,6 +1145,10 @@ async def _show_board(
                     session, db, board, user, visit,
                     link_context=link_context, initial_cursor=initial_cursor, transfers=transfers,
                 )
+            except BoardGoneError:
+                # Deleted while the caller was on it. Its number may be a newer
+                # board's by now, which this caller did not open (issue #1626).
+                announce(session, f"The message board {board.name!r} no longer exists.", tone="error")
             except InsufficientLevelError:
                 # Refused between two looks at the board: an ordinary refusal,
                 # never a lost connection.
@@ -1268,6 +1273,8 @@ async def _board_screen(
     def _toggle_follow() -> None:
         """[F]ollow (issue #675): a followed board is listed first in
         [N]ew scan. Offered on the post list and on an empty board alike."""
+        if not still_exists(db, "board", board):
+            raise BoardGoneError("this message board no longer exists")
         if follows["on"]:
             unfollow(db, user, "board", board.id)
             announce(session, "No longer following this board.", tone="muted")

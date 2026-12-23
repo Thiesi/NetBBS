@@ -33,7 +33,8 @@ from dataclasses import dataclass
 from enum import IntFlag, auto
 
 from netbbs.auth.users import SYSOP_LEVEL, StaffPermission, User
-from netbbs.moderation.log import record_action
+from netbbs.moderation.log import record_action, record_action_without_commit
+from netbbs.row_identity import row_exists
 from netbbs.storage.database import Database
 from netbbs.timeutil import utc_now_iso
 
@@ -98,7 +99,9 @@ class ModeratorGrant:
     object_type: str
     object_id: int | None  # None == blanket (local- or Community-), see module docstring
     permissions: int
-    granted_by_user_id: int
+    # None once that account was deleted (issue #1642), with its name in
+    # `granted_by_label`.
+    granted_by_user_id: int | None
     created_at: str
     # None == local-blanket (or a per-object grant); set == Community-
     # blanket, scoped to one Community's membership (design doc §16).
@@ -107,6 +110,7 @@ class ModeratorGrant:
     # by grant_permissions, since a specific object's own community_id
     # already answers that question without needing it duplicated here.
     community_id: int | None
+    granted_by_label: str | None = None
 
     def has(self, permission: IntFlag) -> bool:
         return bool(self.permissions & int(permission))
@@ -144,6 +148,14 @@ def _refuse_guest_moderator(db: Database, target: User) -> None:
         raise ModeratorGrantError(guest_grant_refusal(target, "a moderator grant"))
 
 
+_OBJECT_NOUNS = {"board": "message board", "file_area": "file area", "channel": "chat channel"}
+
+
+def _require_community(db: Database, community_id: int | None, key: str | None) -> None:
+    if community_id is not None and not row_exists(db, "community", community_id, key):
+        raise ModeratorGrantError("that Community no longer exists")
+
+
 def grant_permissions(
     db: Database,
     target: User,
@@ -153,6 +165,8 @@ def grant_permissions(
     permissions: IntFlag,
     granted_by: User,
     community_id: int | None = None,
+    object_key: str | None = None,
+    community_key: str | None = None,
 ) -> ModeratorGrant:
     """
     Grant `permissions` to `target` on one object, on every local
@@ -169,39 +183,50 @@ def grant_permissions(
     specific bits. `community_id` is ignored (must be left `None`) when
     `object_id` is set -- a per-object grant's scope is already fully
     determined by the object itself.
+
+    Raises `ModeratorGrantError` when the object or Community is gone:
+    `moderator_grants.object_id` has no foreign key, so a grant stored
+    after its board was deleted would fall to the next board with that
+    number (issue #1626). `object_key` and `community_key`, the
+    `netbbs.row_identity.permanent_id` of what the SysOp picked, also
+    refuse one that already has a successor.
     """
     enum_type = _validate_permission_type(object_type, permissions)
     if _is_moderator_grant(object_type, int(permissions)):
         _refuse_guest_moderator(db, target)
-    row = _get_grant_row(db, target.id, object_type, object_id, community_id)
-
-    if row is None:
-        new_mask = int(permissions)
-        db.connection.execute(
-            """
-            INSERT INTO moderator_grants
-                (user_id, object_type, object_id, permissions, granted_by_user_id, created_at, community_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (target.id, object_type, object_id, new_mask, granted_by.id, utc_now_iso(), community_id),
+    db.connection.execute("BEGIN IMMEDIATE")
+    try:
+        if object_id is not None and not row_exists(db, object_type, object_id, object_key):
+            raise ModeratorGrantError(f"that {_OBJECT_NOUNS[object_type]} no longer exists")
+        _require_community(db, community_id, community_key)
+        row = _get_grant_row(db, target.id, object_type, object_id, community_id)
+        if row is None:
+            db.connection.execute(
+                """
+                INSERT INTO moderator_grants
+                    (user_id, object_type, object_id, permissions, granted_by_user_id, created_at, community_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (target.id, object_type, object_id, int(permissions), granted_by.id, utc_now_iso(), community_id),
+            )
+        else:
+            db.connection.execute(
+                "UPDATE moderator_grants SET permissions = ? WHERE id = ?",
+                (row["permissions"] | int(permissions), row["id"]),
+            )
+        record_action_without_commit(
+            db,
+            actor=granted_by,
+            action="grant",
+            object_type=object_type,
+            object_id=object_id,
+            target_user_id=target.id,
+            detail=_describe(enum_type, int(permissions)),
         )
-    else:
-        new_mask = row["permissions"] | int(permissions)
-        db.connection.execute(
-            "UPDATE moderator_grants SET permissions = ? WHERE id = ?",
-            (new_mask, row["id"]),
-        )
+    except BaseException:
+        db.connection.rollback()
+        raise
     db.connection.commit()
-
-    record_action(
-        db,
-        actor=granted_by,
-        action="grant",
-        object_type=object_type,
-        object_id=object_id,
-        target_user_id=target.id,
-        detail=_describe(enum_type, int(permissions)),
-    )
     return _get_grant(db, target.id, object_type, object_id, community_id)
 
 
@@ -213,6 +238,7 @@ def grant_everywhere(
     channel_permissions: ChannelPermission,
     granted_by: User,
     community_id: int | None = None,
+    community_key: str | None = None,
 ) -> list[ModeratorGrant]:
     """
     Moderation of every board, file area and channel as one action (design
@@ -221,8 +247,6 @@ def grant_everywhere(
     transaction, so a SysOp never ends up with two of the three. Additive,
     like `grant_permissions`.
     """
-    from netbbs.moderation.log import record_action_without_commit
-
     wanted = (
         ("board", board_permissions),
         ("file_area", board_permissions),
@@ -234,6 +258,7 @@ def grant_everywhere(
         _refuse_guest_moderator(db, target)
     db.connection.execute("BEGIN IMMEDIATE")
     try:
+        _require_community(db, community_id, community_key)
         for object_type, permissions in wanted:
             row = _get_grant_row(db, target.id, object_type, None, community_id)
             if row is None:
@@ -280,29 +305,34 @@ def revoke_permissions(
     logged) if target had no grant to begin with — same "idempotent
     removal" shape as `netbbs.moderation.blocklist.unblock_user`.
     """
+    from netbbs.moderation.log import record_action_without_commit
+
     enum_type = _validate_permission_type(object_type, permissions)
-    row = _get_grant_row(db, target.id, object_type, object_id, community_id)
-
-    if row is not None:
-        new_mask = row["permissions"] & ~int(permissions)
-        if new_mask == 0:
-            db.connection.execute("DELETE FROM moderator_grants WHERE id = ?", (row["id"],))
-        else:
-            db.connection.execute(
-                "UPDATE moderator_grants SET permissions = ? WHERE id = ?",
-                (new_mask, row["id"]),
-            )
-        db.connection.commit()
-
-    record_action(
-        db,
-        actor=revoked_by,
-        action="revoke",
-        object_type=object_type,
-        object_id=object_id,
-        target_user_id=target.id,
-        detail=_describe(enum_type, int(permissions)),
-    )
+    db.connection.execute("BEGIN IMMEDIATE")
+    try:
+        row = _get_grant_row(db, target.id, object_type, object_id, community_id)
+        if row is not None:
+            new_mask = row["permissions"] & ~int(permissions)
+            if new_mask == 0:
+                db.connection.execute("DELETE FROM moderator_grants WHERE id = ?", (row["id"],))
+            else:
+                db.connection.execute(
+                    "UPDATE moderator_grants SET permissions = ? WHERE id = ?",
+                    (new_mask, row["id"]),
+                )
+        record_action_without_commit(
+            db,
+            actor=revoked_by,
+            action="revoke",
+            object_type=object_type,
+            object_id=object_id,
+            target_user_id=target.id,
+            detail=_describe(enum_type, int(permissions)),
+        )
+    except BaseException:
+        db.connection.rollback()
+        raise
+    db.connection.commit()
     return _get_grant(db, target.id, object_type, object_id, community_id)
 
 
@@ -499,4 +529,5 @@ def _row_to_grant(row: sqlite3.Row) -> ModeratorGrant:
         granted_by_user_id=row["granted_by_user_id"],
         created_at=row["created_at"],
         community_id=row["community_id"],
+        granted_by_label=row["granted_by_label"],
     )
