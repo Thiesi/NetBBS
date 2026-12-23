@@ -1404,8 +1404,9 @@ def _documented_configurations():
                 yield pytest.param(textwrap.dedent(match[2]), id=f"{path.name}:{line}")
     script = root / "scripts" / "link_quickstart_smoke_test.py"
     for node in ast.parse(script.read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.Assign) and node.targets[0].id.endswith("_TOML"):
-            yield pytest.param(node.value.value, id=node.targets[0].id)
+        name = getattr(node.targets[0], "id", "") if isinstance(node, ast.Assign) else ""
+        if name.endswith("_TOML"):
+            yield pytest.param(node.value.value, id=name)
 
 
 _DOCUMENTED = list(_documented_configurations())
