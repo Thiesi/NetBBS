@@ -108,7 +108,7 @@ def test_lists_and_reading_open_for_the_sysop(db, sysop, almost):
     assert not resource_needs_verification(db, sysop, board)
     assert resource_age_gate(db, sysop, board) == "pass"
     list_posts_page(db, board, sysop)
-    with pytest.raises(PostError):
+    with pytest.raises(PostError, match="this message board needs a verified age"):
         list_posts_page(db, board, almost)
 
 
@@ -131,7 +131,7 @@ def test_a_transfer_link_works_for_the_sysop(db, sysop, almost):
     grants = TransferGrants()
     assert resolve(db, grants.issue(direction=DOWNLOAD, user=sysop, area=area, file_id=entry.file_id)).entry
     assert meets_resource_age(db, sysop, area)
-    with pytest.raises(TransferError):
+    with pytest.raises(TransferError, match="this file area needs a verified age"):
         resolve(db, grants.issue(direction=DOWNLOAD, user=almost, area=area, file_id=entry.file_id))
 
 

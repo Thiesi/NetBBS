@@ -180,7 +180,7 @@ from netbbs.sort_preferences import get_effective_sort_mode, set_sort_preference
 from netbbs.row_identity import still_exists
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
-from netbbs.timeutil import format_for_display, resolve_display_preferences
+from netbbs.timeutil import content_date_for_display, resolve_display_preferences
 
 
 _logger = logging.getLogger(__name__)
@@ -2242,7 +2242,9 @@ async def _render_file_page(
         size_str = _format_size(entry.size_bytes)
         size_padded = f"{size_str:>{size_w}}"
 
-        when = format_for_display(entry.created_at, override_format=display_format, override_timezone=display_timezone)
+        when = content_date_for_display(
+            entry.created_at, override_format=display_format, override_timezone=display_timezone,
+        )
         date_cut = cut_to_width(when, date_w)
         if visible_width(date_cut) < date_w:
             date_padded = date_cut + " " * (date_w - visible_width(date_cut))

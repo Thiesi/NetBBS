@@ -145,7 +145,7 @@ def test_a_peer_refuses_content_the_old_key_signed_after_a_compromise_response()
     rotated = rotate_operational_key(alice, purpose="signing", compromised=True)
     _learn_rotation(bob_node, rotated)
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="board_genesis from origin .* does not verify"):
         bob_node.handle_events(alice.fingerprint, [signed_before.to_dict()])
     # Signed again under the new key, it is the same object, and accepted.
     resigned = dict(signed_before.to_dict())

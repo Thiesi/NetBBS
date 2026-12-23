@@ -82,7 +82,7 @@ def test_an_introduced_identity_verifies_what_it_signed_and_is_not_a_peer(cast):
     b.handle_events(r.identity.fingerprint, [genesis_by(r).to_dict()])
     signed = post_by(a)  # built once: every post carries a fresh nonce
     post = signed.to_dict()
-    with pytest.raises(MissingDependency) as refused:
+    with pytest.raises(MissingDependency, match="a board_post vouched for by .* no completed hello") as refused:
         b.handle_events(r.identity.fingerprint, [post])
     assert refused.value.missing_identity == a.identity.fingerprint
 
@@ -108,9 +108,9 @@ def test_a_bundle_that_does_not_verify_against_itself_is_refused(cast):
         subject_fingerprint=a.identity.fingerprint, addresses=None, outgoing_only=True, created_at=WHEN,
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="has no currently-authorized signing key"):
         b.handle_introduction(dataclasses.replace(genuine, root_public_key=other_root))
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="descriptor does not verify against its current signing key"):
         b.handle_introduction(dataclasses.replace(genuine, descriptor=forged_descriptor))
     assert b.introduced == {}
 

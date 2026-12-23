@@ -153,7 +153,7 @@ def search_posts(db: Database, user: User, query: str, *, limit: int = 20) -> li
     author trust suppresses is hidden from search as it is from the feed
     (design doc §12.8, issue #677), and so is one past its board's age
     limit, swept yet or not (issue #1623)."""
-    from netbbs.boards.boards import list_boards  # deferred -- see module's TYPE_CHECKING note
+    from netbbs.boards.boards import aged_revisions_sql, list_boards  # deferred -- see module's TYPE_CHECKING note
     from netbbs.link.enforcement import link_content_visible  # deferred, same cycle
 
     expr = _match_expression(query)
@@ -161,15 +161,16 @@ def search_posts(db: Database, user: User, query: str, *, limit: int = 20) -> li
         return []
 
     rows = db.connection.execute(
-        """
+        f"""
         SELECT board_id, root_post_id, subject, body FROM post_search
         WHERE post_search MATCH ? AND EXISTS (
-            SELECT 1 FROM posts fresh JOIN boards b ON b.id = fresh.board_id
-            WHERE fresh.root_post_id = post_search.root_post_id AND fresh.board_id = post_search.board_id
-              AND fresh.status = 'approved'
+            SELECT 1
+            FROM {aged_revisions_sql(
+                "root_post_id = post_search.root_post_id AND +board_id = post_search.board_id")} fresh
+            JOIN boards b ON b.id = fresh.board_id
+            WHERE fresh.status = 'approved'
               AND (b.max_post_age_days IS NULL OR fresh.exempt_from_expiry = 1
-                   OR MAX(fresh.created_at, COALESCE((SELECT origin.created_at FROM posts origin WHERE origin.post_id = fresh.root_post_id), fresh.created_at))
-                      >= strftime('%Y-%m-%dT%H:%M:%fZ', ?, '-' || b.max_post_age_days || ' days'))
+                   OR COALESCE(fresh.age >= julianday(?) - b.max_post_age_days, 1))
         )
         ORDER BY bm25(post_search) LIMIT ?
         """,
@@ -225,7 +226,7 @@ def search_files(db: Database, user: User, query: str, *, limit: int = 20) -> li
             SELECT 1 FROM files f JOIN file_areas a ON a.id = f.area_id
             WHERE f.file_id = file_search.file_id AND f.status = 'approved'
               AND (a.max_file_age_days IS NULL OR f.exempt_from_expiry = 1
-                   OR f.created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', ?, '-' || a.max_file_age_days || ' days'))
+                   OR COALESCE(julianday(f.created_at) >= julianday(?) - a.max_file_age_days, 1))
         )
         ORDER BY bm25(file_search) LIMIT ?
         """,

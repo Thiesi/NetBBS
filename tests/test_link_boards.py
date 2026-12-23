@@ -113,7 +113,7 @@ def test_link_board_refuses_to_relink_an_already_linked_board(db, alice, node_id
     board = create_board(db, "general", creator=alice)
     link_board(db, board, node_identity=node_identity)
 
-    with pytest.raises(LinkBoardsError):
+    with pytest.raises(LinkBoardsError, match="is already Linked"):
         link_board(db, board, node_identity=node_identity)
 
 
@@ -539,7 +539,7 @@ def test_board_origin_fingerprint_uses_override_once_a_transfer_completes(db, al
 def test_board_origin_fingerprint_raises_for_an_unlinked_board(db, alice):
     board = create_board(db, "general", creator=alice)
 
-    with pytest.raises(LinkBoardsError):
+    with pytest.raises(LinkBoardsError, match="board 'general' is not Linked"):
         board_origin_fingerprint(db, board)
 
 
@@ -567,7 +567,7 @@ def test_offer_board_origin_transfer_refuses_when_not_the_current_origin(db, ali
     link_board(db, board, node_identity=node_identity)
     record_board_origin_change(db, board.board_id, remote_node_identity.fingerprint)
 
-    with pytest.raises(LinkBoardsError):
+    with pytest.raises(LinkBoardsError, match="this node is not board 'general''s current origin"):
         offer_board_origin_transfer(
             db, board, node_identity=node_identity, new_origin_fingerprint=remote_node_identity.fingerprint
         )
@@ -581,7 +581,7 @@ def test_offer_board_origin_transfer_refuses_a_second_outstanding_offer(db, alic
     )
 
     third_party = bootstrap_node_identity("third-party")
-    with pytest.raises(LinkBoardsError):
+    with pytest.raises(LinkBoardsError, match="already has an outstanding, unaccepted transfer offer"):
         offer_board_origin_transfer(
             db, board, node_identity=node_identity, new_origin_fingerprint=third_party.fingerprint
         )
@@ -617,7 +617,7 @@ def test_accept_board_origin_transfer_refuses_an_offer_not_naming_this_node(
         db, board, node_identity=node_identity, new_origin_fingerprint=third_party.fingerprint
     )
 
-    with pytest.raises(LinkBoardsError):
+    with pytest.raises(LinkBoardsError, match="this offer does not name this node as the proposed new origin"):
         accept_board_origin_transfer(db, board, node_identity=remote_node_identity, offer=offer)
 
 
@@ -1036,7 +1036,7 @@ def test_close_board_if_linked_refuses_when_not_the_current_origin(db, alice, no
     link_board(db, board, node_identity=node_identity)
     record_board_origin_change(db, board.board_id, remote_node_identity.fingerprint)
 
-    with pytest.raises(LinkBoardsError):
+    with pytest.raises(LinkBoardsError, match="this node is not board 'general''s current origin"):
         close_board_if_linked(db, board, node_identity=node_identity)
 
 
@@ -1045,7 +1045,7 @@ def test_close_board_if_linked_refuses_an_already_closed_board(db, alice, node_i
     link_board(db, board, node_identity=node_identity)
     close_board_if_linked(db, board, node_identity=node_identity)
 
-    with pytest.raises(LinkBoardsError):
+    with pytest.raises(LinkBoardsError, match="is already closed"):
         close_board_if_linked(db, board, node_identity=node_identity)
 
 

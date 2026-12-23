@@ -1127,9 +1127,10 @@ async def _sync_one_seed(
                 if skipped:
                     # Issue #624: copies from before their signer re-signed
                     # them after a compromise. The signer serves fresh ones.
+                    # Issue #1631: an event whose date cannot be read.
                     _logger.info(
                         "Link sync: skipped %d event(s) from seed %s signed by a key its signer "
-                        "has marked compromised",
+                        "has marked compromised, or with an unreadable date",
                         len(skipped), seed_url,
                     )
                 if refusal is not None:

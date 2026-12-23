@@ -381,7 +381,7 @@ def test_older_nodes_get_no_live_or_snapshot_key_they_would_refuse():
     assert marked.payload["announcement"] is True
     assert "announcement" not in build_channel_message_frame("c", "u", "u", "b", "2026-10-18T17:00:00Z").payload
     bad = RealtimeFrame(type="channel_message", message_id="m1", payload={**marked.payload, "announcement": False})
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="channel_message payload.announcement must be true when present"):
         validate_realtime_frame_payload(bad)
     entry = {
         "kind": "message", "author_label": "inkwell@n", "author_node_fingerprint": "n", "author_user_id": "inkwell",
@@ -389,7 +389,7 @@ def test_older_nodes_get_no_live_or_snapshot_key_they_would_refuse():
         "created_at": "2026-10-18T17:00:00Z",
     }
     build_scrollback_snapshot_frame("c", "r", [{**entry, "announcement": True}])
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="announcement must be true, on a message entry"):
         build_scrollback_snapshot_frame("c", "r", [{**entry, "kind": "daybreak", "announcement": True,
                                                     "author_node_fingerprint": None, "author_user_id": None}])
 

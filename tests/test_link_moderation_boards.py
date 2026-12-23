@@ -249,7 +249,7 @@ def test_a_moderator_naming_the_origin_or_an_unknown_node_is_refused(tmp_path, c
     ]).to_dict()])
     with pytest.raises(LinkProtocolError, match="of the origin itself"):
         carol.handle_events(origin.fingerprint, [_tombstone(origin, post, _who(origin.fingerprint)).to_dict()])
-    with pytest.raises(MissingDependency):
+    with pytest.raises(MissingDependency, match="by a moderator of .* no completed hello"):
         carol.handle_events(origin.fingerprint, [_tombstone(stranger, post, _who(stranger.fingerprint)).to_dict()])
 
 

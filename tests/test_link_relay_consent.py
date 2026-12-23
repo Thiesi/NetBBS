@@ -75,7 +75,7 @@ def test_handle_relay_consent_request_refuses_a_stranger(tmp_path, clock):
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="received a relay_consent_request from .* no completed hello"):
         bob_node.handle_relay_consent_request(alice.fingerprint, request)
 
     alice.close()
@@ -93,7 +93,7 @@ def test_handle_relay_consent_request_rejects_a_mismatched_requester_claim(tmp_p
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="claiming a different requester_fingerprint"):
         bob_node.handle_relay_consent_request(alice.fingerprint, request)
 
     alice.close()
@@ -112,7 +112,7 @@ def test_handle_relay_consent_request_rejects_a_request_addressed_to_someone_els
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="names a different relay"):
         bob_node.handle_relay_consent_request(alice.fingerprint, request)
 
     alice.close()
@@ -132,7 +132,7 @@ def test_handle_relay_consent_request_rejects_a_forged_signature(tmp_path, clock
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="relay_consent_request from .* does not verify"):
         bob_node.handle_relay_consent_request(alice.fingerprint, request)
 
     alice.close()
@@ -195,7 +195,7 @@ def test_handle_relay_consent_response_rejects_an_answer_to_a_different_request(
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="not the outstanding request"):
         alice_node.handle_relay_consent_response(bob.fingerprint, response, original_request=real_request)
 
     alice.close()
@@ -233,7 +233,7 @@ def test_handle_relay_consent_response_rejects_a_relay_impersonating_another(tmp
         created_at=clock.now_iso(),
     )
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="that was addressed to a different relay"):
         alice_node.handle_relay_consent_response(mallory.fingerprint, forged_response, original_request=request)
 
     alice.close()

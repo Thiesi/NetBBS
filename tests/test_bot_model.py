@@ -296,7 +296,7 @@ def test_editor_masked_secret_consent_denial_and_atomic_save(db, lane, sysop, mo
 @pytest.mark.parametrize("access", [{"level": True, "authenticated": True}, {"level": 256, "authenticated": True},
                                       {"level": 1, "authenticated": 1}, {"level": 1}])
 def test_link_access_fields_are_bounded(access):
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="payload.access needs level 0-255"):
         build_bot_frame("bot_request", {"channel_id": "c", "bot": "Baud.bot", "caller": "alice", "text": "hello", "access": access})
 
 

@@ -120,7 +120,7 @@ def test_the_grant_screen_offers_read_and_post_as_access_presets():
     assert _moderator_preset_permissions("board", "post") == BoardPermission.READ | BoardPermission.WRITE
     assert _moderator_preset_permissions("file_area", "read") == BoardPermission.READ
     assert "past the level gates" in _moderator_preset_label("board", "post")
-    with pytest.raises(ModeratorGrantError):
+    with pytest.raises(ModeratorGrantError, match="read and post grants are for boards and file areas"):
         _moderator_preset_permissions("channel", "post")
 
 

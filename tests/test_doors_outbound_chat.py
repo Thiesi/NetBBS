@@ -384,7 +384,7 @@ def test_a_timed_mute_ends_on_its_own(db, door, sysop, mod, channel, tmp_path):
 
 def test_only_a_moderator_can_mute_a_door(db, door, sysop, bob, channel):
     _enable(db, door, sysop, channel)
-    with pytest.raises(ChatModerationError):
+    with pytest.raises(ChatModerationError, match="does not hold moderate permission on this channel"):
         suspend_channel(db, door, channel, duration=None, reason=None, suspended_by=bob)
 
 

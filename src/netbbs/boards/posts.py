@@ -24,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from netbbs.auth.users import SYSOP_LEVEL, StaffPermission, User
-from netbbs.boards.boards import Board
+from netbbs.boards.boards import Board, aged_revisions_sql
 from netbbs.boards.content_id import compute_content_id
 from netbbs.boards.limits import MAX_BODY_BYTES, MAX_SUBJECT_BYTES
 from netbbs.boards.moderation_notices import record_moderation_outcome
@@ -1341,17 +1341,16 @@ def count_listed_posts(db: Database, board: Board) -> tuple[int, str | None]:
     runs wherever a reader or the detail screen opens the board."""
     if board.max_post_age_days is None:
         return count_visible_roots(db, board.id)
-    # The sweep's own rule: a revision expires by the later of its own and its
-    # post's original `created_at` unless exempt, and a post is listed while
-    # any revision is not expired.
+    # The sweep's own rule (`aged_revisions_sql`) unless exempt, and a post is
+    # listed while any revision is not expired.
     return count_visible_roots(
         db, board.id,
-        extra_sql="""
+        extra_sql=f"""
           AND EXISTS (
-              SELECT 1 FROM posts fresh
-              WHERE fresh.root_post_id = root.root_post_id AND fresh.board_id = root.board_id
-                AND fresh.status = 'approved'
-                AND (fresh.exempt_from_expiry = 1 OR MAX(fresh.created_at, COALESCE((SELECT origin.created_at FROM posts origin WHERE origin.post_id = fresh.root_post_id), fresh.created_at)) >= ?)
+              SELECT 1
+              FROM {aged_revisions_sql("root_post_id = root.root_post_id AND +board_id = root.board_id")} fresh
+              WHERE fresh.status = 'approved'
+                AND (fresh.exempt_from_expiry = 1 OR COALESCE(fresh.age >= julianday(?), 1))
           )""",
         extra_params=(_cutoff_iso(board.max_post_age_days),),
     )
@@ -1978,8 +1977,7 @@ def _require_board_permission(db: Database, post: Post, user: User, permission: 
 
 def _cutoff_iso(days: int) -> str:
     """The ISO timestamp `days` ago from now, in the same fixed format
-    `netbbs.timeutil.utc_now_iso` produces — comparable directly against
-    stored `created_at` strings, same as `list_posts_page`'s cursors."""
+    `netbbs.timeutil.utc_now_iso` produces."""
     cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
     return cutoff.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -2036,14 +2034,15 @@ def _sweep_expired_posts(db: Database, board: Board) -> None:
         # that took its number.
         return
 
-    # Issue #793: a revision ages from the later of its own `created_at` and
-    # its post's original revision's. A revision carried over the Link is
+    # Issue #793: a revision ages from the latest `created_at` among its own
+    # and those of the revisions it follows. A revision carried over the Link is
     # stamped by its author's clock, display metadata that may run far behind
     # (design doc §7.2); aged by that alone, an edit expired on arrival and the
     # revision before it came back -- for a withdrawal, the very text
-    # withdrawn. An edit can now never expire before its post, while a genuine
+    # withdrawn. It can now never expire before what it replaced, while a genuine
     # later edit still keeps the post alive.
     expiry_cutoff = _cutoff_iso(board.max_post_age_days)
+    aged = aged_revisions_sql(f"board_id = {int(board.id)}")
     # Collected before either bulk statement runs below (issue #56's
     # search index): both are set-based SQL, not a per-row Python loop,
     # so the roots each one touches have to be captured with the exact
@@ -2054,28 +2053,31 @@ def _sweep_expired_posts(db: Database, board: Board) -> None:
     expiring_roots = {
         row["root_post_id"]
         for row in db.connection.execute(
-            """
-            SELECT DISTINCT root_post_id FROM posts
-            WHERE board_id = ? AND status = 'approved' AND exempt_from_expiry = 0
-                  AND MAX(posts.created_at, COALESCE((SELECT origin.created_at FROM posts origin WHERE origin.post_id = posts.root_post_id), posts.created_at)) < ?
+            f"""
+            SELECT DISTINCT root_post_id FROM {aged}
+            WHERE status = 'approved' AND exempt_from_expiry = 0 AND age < julianday(?)
             """,
-            (board.id, expiry_cutoff),
+            (expiry_cutoff,),
         ).fetchall()
     }
     db.connection.execute(
-        """
+        f"""
         UPDATE posts SET status = 'expired'
-        WHERE board_id = ? AND status = 'approved' AND exempt_from_expiry = 0
-              AND MAX(posts.created_at, COALESCE((SELECT origin.created_at FROM posts origin WHERE origin.post_id = posts.root_post_id), posts.created_at)) < ?
+        WHERE id IN (
+            SELECT id FROM {aged}
+            WHERE status = 'approved' AND exempt_from_expiry = 0 AND age < julianday(?)
+        )
         """,
-        (board.id, expiry_cutoff),
+        (expiry_cutoff,),
     )
 
     grace_days = get_expiry_grace_period_days(db)
     deletion_cutoff = _cutoff_iso(board.max_post_age_days + grace_days)
-    _deletable_where = """
-        board_id = ? AND status = 'expired' AND exempt_from_expiry = 0
-              AND MAX(posts.created_at, COALESCE((SELECT origin.created_at FROM posts origin WHERE origin.post_id = posts.root_post_id), posts.created_at)) < ?
+    _deletable_where = f"""
+        id IN (
+                  SELECT id FROM {aged}
+                  WHERE status = 'expired' AND exempt_from_expiry = 0 AND age < julianday(?)
+              )
               AND NOT EXISTS (
                   SELECT 1 FROM posts child
                   WHERE child.post_id != posts.post_id
@@ -2088,12 +2090,12 @@ def _sweep_expired_posts(db: Database, board: Board) -> None:
         row["root_post_id"]
         for row in db.connection.execute(
             f"SELECT DISTINCT root_post_id FROM posts WHERE {_deletable_where}",
-            (board.id, deletion_cutoff),
+            (deletion_cutoff,),
         ).fetchall()
     }
     db.connection.execute(
         f"DELETE FROM posts WHERE {_deletable_where}",
-        (board.id, deletion_cutoff),
+        (deletion_cutoff,),
     )
     forget_orphaned_post_refs_without_commit(db)
     forget_orphaned_polls_without_commit(db)

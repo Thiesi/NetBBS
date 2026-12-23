@@ -35,7 +35,7 @@ from netbbs.files.storage import move_temp_file_into_storage, new_incoming_temp_
 from netbbs.link.events import FileDescriptor
 from netbbs.link.files import RemoteFile
 from netbbs.storage.database import Database
-from netbbs.timeutil import utc_now_iso
+from netbbs.timeutil import carried_utc_iso, utc_now_iso
 
 
 class FileTransferError(Exception):
@@ -353,7 +353,8 @@ def _finalize_transfer(db: Database, transfer_id: str, *, temp_path: str, remote
             remote_file.file_id, remote_file.area_id, remote_file.filename, remote_file.description,
             remote_file.size_bytes, reassembled_sha256, str(storage_path),
             f"remote@{remote_file.origin_fingerprint}", remote_file.origin_fingerprint,
-            remote_file.created_at,
+            # Again here, for an entry catalogued before issue #1631.
+            carried_utc_iso(remote_file.created_at),
         ),
     )
     db.connection.execute(

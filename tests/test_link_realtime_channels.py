@@ -1721,7 +1721,7 @@ def test_a_presence_frame_names_a_node_only_as_an_optional_field():
     named = build_presence_delta_frame("c1", "join", "fred", "fred", node_fingerprint="ab12")
     assert named.payload["node_fingerprint"] == "ab12"
     build_presence_snapshot_frame("c1", [{"user_id": "fred", "display_label": "fred", "node_fingerprint": "ab12"}])
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="entries.* must contain exactly user_id and display_label"):
         build_presence_snapshot_frame("c1", [{"user_id": "fred", "display_label": "fred", "home": "ab12"}])
 
 

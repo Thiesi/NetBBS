@@ -94,7 +94,7 @@ def test_a_remote_caller_cannot_tell_a_retired_name_from_a_taken_one(db, sysop):
     create_user(db, "bob", password="password")
     _delete(db, sysop)
 
-    with pytest.raises(AuthError) as taken:
+    with pytest.raises(AuthError, match="is already taken") as taken:
         create_user(db, "bob", password="password")
     with pytest.raises(UsernameRetiredError) as retired:
         create_user(db, "alice", password="password")
@@ -121,7 +121,7 @@ def test_a_refused_deletion_retires_nothing(db, sysop):
     that still exists."""
     mark_link_has_run(db)
 
-    with pytest.raises(UserManagementError):
+    with pytest.raises(UserManagementError, match="is the only active SysOp-level account on this node"):
         delete_user(db, sysop, deleted_by=sysop)  # the last active SysOp
 
     assert list_retired_usernames(db) == []

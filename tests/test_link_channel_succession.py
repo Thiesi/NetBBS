@@ -117,7 +117,7 @@ def test_one_offer_at_a_time_and_an_acceptance_needs_one(clock, old, new):  # no
     genesis = _genesis(old)
     carol.handle_events(old.fingerprint, [genesis.to_dict()])
     offer = _offer(old, genesis.content_id, old.fingerprint, new.fingerprint)
-    with pytest.raises(MissingDependency):
+    with pytest.raises(MissingDependency, match="no outstanding offer on file"):
         carol.handle_events(new.fingerprint, [_accepted(new, offer).to_dict()])
     carol.handle_events(old.fingerprint, [offer.to_dict()])
     second = build_channel_origin_transfer_offer(

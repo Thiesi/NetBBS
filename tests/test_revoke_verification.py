@@ -111,7 +111,7 @@ def test_only_a_verifier_may_revoke(db, sysop, carol):
     attest_age(db, carol, BORN, verifier=sysop)
     helper = create_user(db, "helper", password="hunter2", user_level=10)
     helper = set_staff_permissions(db, helper, StaffPermission.MANAGE_ACCOUNTS, changed_by=sysop)
-    with pytest.raises(AttestationError):
+    with pytest.raises(AttestationError, match="can revoke a verification"):
         revoke_attestation(db, carol, "age", actor=helper)
     assert get_attestation(db, carol, "age") is not None
 

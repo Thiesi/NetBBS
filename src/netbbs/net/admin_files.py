@@ -87,7 +87,7 @@ from netbbs.rendering import (
 from netbbs.rendering.detail import Field, Note, Section
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
-from netbbs.timeutil import format_for_display, resolve_display_preferences
+from netbbs.timeutil import content_date_for_display, format_for_display, resolve_display_preferences
 from netbbs.net.admin_ui import (
     _BACK_ACTION,
     _announce_line,
@@ -545,7 +545,7 @@ async def _area_screen(
                 activity = "no files yet"
             else:
                 display_format, display_timezone = await lane.run(resolve_display_preferences)
-                activity = "last upload " + format_for_display(
+                activity = "last upload " + content_date_for_display(
                     last_file_at, override_format=display_format, override_timezone=display_timezone,
                 )
             linked = await lane.run(is_area_linked, area) if link_context is not None else False
@@ -909,7 +909,9 @@ async def _expired_file_screen(
     redraw_in_place = await lane.run(redraw_in_place_enabled, actor)
     header_color = await lane.run(effective_header_color_256)
     display_format, display_timezone = await lane.run(resolve_display_preferences)
-    when = format_for_display(entry.created_at, override_format=display_format, override_timezone=display_timezone)
+    when = content_date_for_display(
+        entry.created_at, override_format=display_format, override_timezone=display_timezone,
+    )
     purge_at = await lane.run(expired_file_purge_at, area, entry)
     purged = (
         format_for_display(purge_at, override_format=display_format, override_timezone=display_timezone)

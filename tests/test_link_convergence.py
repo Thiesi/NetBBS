@@ -247,7 +247,7 @@ def test_reordered_delivery_is_rejected_then_converges_on_a_full_resend(tmp_path
     authorize_message = transport.deliver(1)
     revoke_message = transport.deliver(0)
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="broken or disconnected transition chain"):
         bob_node.handle_events(alice.fingerprint, json.loads(authorize_message.payload))
 
     # The out-of-order rejection didn't corrupt anything -- revoke alone
@@ -386,7 +386,7 @@ def test_a_restarted_node_continues_converging_after_reordered_and_duplicate_del
     revoke_msg_a = transport.deliver(0)
     revoke_msg_b = transport.deliver(0)
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="broken or disconnected transition chain"):
         restarted_bob_node.handle_events(alice.fingerprint, json.loads(authorize_msg.payload))
 
     accepted_a = restarted_bob_node.handle_events(alice.fingerprint, json.loads(revoke_msg_a.payload))
@@ -658,7 +658,7 @@ def test_reordered_board_post_edit_chain_is_rejected_then_converges_on_a_full_re
     second_message = transport.deliver(1)
     first_message = transport.deliver(0)
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="does not extend the current head"):
         bob_node.handle_events(alice.fingerprint, json.loads(second_message.payload))
 
     # The out-of-order rejection didn't corrupt anything -- first (correctly
@@ -755,7 +755,7 @@ def test_a_restarted_node_continues_converging_on_linked_board_state_after_reord
     first_msg_a = transport.deliver(0)
     first_msg_b = transport.deliver(0)
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="does not extend the current head"):
         restarted_bob_node.handle_events(alice.fingerprint, json.loads(second_msg.payload))
 
     accepted_a = restarted_bob_node.handle_events(alice.fingerprint, json.loads(first_msg_a.payload))
@@ -971,17 +971,18 @@ def test_a_node_with_nothing_carried_yet_discovers_a_new_board_via_multi_hop_inv
 
 
 @pytest.mark.parametrize(
-    "created_at",
+    ("created_at", "reason"),
     [
-        "invalid",
-        "",
-        "2026-13-45T99:99:99Z",
-        "2026-01-01 12:00:00",          # no timezone
-        "0001-01-01T00:00:00+23:59",    # parses, then overflows converting to UTC
+        ("invalid", "is not a valid ISO 8601 timestamp"),
+        ("", "is not a valid ISO 8601 timestamp"),
+        ("2026-13-45T99:99:99Z", "is not a valid ISO 8601 timestamp"),
+        ("2026-01-01 12:00:00", "must include a timezone"),
+        # Parses, then overflows converting to UTC.
+        ("0001-01-01T00:00:00+23:59", "is outside the range of representable timestamps"),
     ],
 )
 def test_a_channel_message_with_an_unusable_timestamp_is_refused_before_it_is_remembered(
-    tmp_path, clock, created_at
+    tmp_path, clock, created_at, reason
 ):
     """`created_at` is remote input that every channel entry now formats,
     because chat timestamps default on -- so one unparseable value would
@@ -1019,7 +1020,7 @@ def test_a_channel_message_with_an_unusable_timestamp_is_refused_before_it_is_re
     # about the timestamp and not about an unknown channel.
     assert b_node.handle_events(a.fingerprint, [genesis.to_dict()]) == [genesis.content_id]
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match=reason):
         b_node.handle_events(a.fingerprint, [message.to_dict()])
 
     assert message.content_id not in b_node.known_event_ids
@@ -1062,7 +1063,7 @@ def test_a_channel_message_missing_created_at_entirely_is_a_protocol_error(tmp_p
     raw = message.to_dict()
     del raw["envelope"]["payload"]["created_at"]
 
-    with pytest.raises(LinkProtocolError):
+    with pytest.raises(LinkProtocolError, match="created_at is not a valid ISO 8601 timestamp"):
         b_node.handle_events(a.fingerprint, [raw])
 
 

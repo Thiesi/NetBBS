@@ -123,7 +123,7 @@ def test_list_pending_files_empty_for_uninvolved_user(db, alice, bob):
 def test_approve_file_requires_approve_permission(db, alice, bob):
     area = create_file_area(db, "reviewed", moderated=True, creator=alice)
     entry = upload_file(db, area, bob, "hello.txt", b"data")
-    with pytest.raises(FileEntryError):
+    with pytest.raises(FileEntryError, match="does not hold APPROVE permission on this area"):
         approve_file(db, entry, approved_by=bob)
 
 
@@ -155,7 +155,7 @@ def test_approve_file_is_logged(db, sysop, alice, bob):
 def test_delete_file_requires_delete_permission(db, alice, bob):
     area = create_file_area(db, "docs", creator=alice)
     entry = upload_file(db, area, bob, "hello.txt", b"data")
-    with pytest.raises(FileEntryError):
+    with pytest.raises(FileEntryError, match="does not hold DELETE permission on this area"):
         delete_file(db, entry, deleted_by=bob)
 
 
@@ -197,7 +197,7 @@ def test_delete_approved_file_logs_delete(db, sysop, alice, bob):
 def test_set_file_pinned_requires_edit_permission(db, alice, bob):
     area = create_file_area(db, "docs", creator=alice)
     entry = upload_file(db, area, bob, "hello.txt", b"data")
-    with pytest.raises(FileEntryError):
+    with pytest.raises(FileEntryError, match="does not hold EDIT permission on this area"):
         set_file_pinned(db, entry, True, changed_by=bob)
 
 
@@ -213,7 +213,7 @@ def test_set_file_pinned_marks_file_pinned(db, sysop, alice, bob):
 def test_set_file_exempt_requires_edit_permission(db, alice, bob):
     area = create_file_area(db, "docs", creator=alice)
     entry = upload_file(db, area, bob, "hello.txt", b"data")
-    with pytest.raises(FileEntryError):
+    with pytest.raises(FileEntryError, match="does not hold EDIT permission on this area"):
         set_file_exempt(db, entry, True, changed_by=bob)
 
 
@@ -385,7 +385,7 @@ def test_list_expired_files_refuses_the_uploader(db, alice, bob):
     entry = upload_file(db, area, bob, "hello.txt", b"data")
     _age_file(db, entry, days_old=31)
 
-    with pytest.raises(FileEntryError):
+    with pytest.raises(FileEntryError, match="does not hold APPROVE permission on this area"):
         list_expired_files(db, area, requesting_user=bob)
 
 

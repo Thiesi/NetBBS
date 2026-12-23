@@ -53,7 +53,7 @@ from netbbs.link.protocol import (
 )
 from netbbs.row_identity import still_exists
 from netbbs.storage.database import Database
-from netbbs.timeutil import utc_now_iso
+from netbbs.timeutil import carried_utc_iso, utc_now_iso
 
 _logger = logging.getLogger(__name__)
 
@@ -541,7 +541,7 @@ def materialize_carried_file_descriptor(
             # cut down -- a wordy peer is not a protocol violation.
             file_id, area_local_id, origin_fingerprint, payload["filename"],
             fit_description(payload["description"]) if payload.get("description") else None,
-            payload["size_bytes"], payload["sha256"], payload["created_at"],
+            payload["size_bytes"], payload["sha256"], carried_utc_iso(payload["created_at"]),
             json.dumps(descriptor.to_dict()),
         ),
     )

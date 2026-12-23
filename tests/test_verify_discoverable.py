@@ -46,7 +46,7 @@ def test_staff_need_the_flag_granted_separately(db):
     helper = set_staff_permissions(db, _user(db, "Copperplate", 20), CO_SYSOP_PRESET, changed_by=sysop)
     caller = _user(db, "OldNib", 20)
     assert not main_menu.offers_verify(helper)
-    with pytest.raises(AttestationError):
+    with pytest.raises(AttestationError, match="is not authorized to verify identity"):
         attest_age(db, caller, date(1960, 5, 1), verifier=helper)
     helper = set_can_verify_identity(db, helper, True, changed_by=sysop)
     assert main_menu.offers_verify(helper)
