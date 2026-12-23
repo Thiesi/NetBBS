@@ -1031,6 +1031,7 @@ def test_a_fast_upload_leaves_others_their_turns(tmp_path):
             assert longest <= 4 * zmodem_module._BYTES_PER_TURN
         finally:
             drain.cancel()
+            await asyncio.gather(drain, return_exceptions=True)
             writer.close()
             await server.stop()
 
