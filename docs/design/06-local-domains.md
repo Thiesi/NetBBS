@@ -1981,9 +1981,14 @@ capability from the item picker's simple, per-call substring name match
   silently, consistent with this project's "fail clearly" convention;
 - **authorization**: a search result set passes through the exact same
   visibility rules (level/age/Community gates for boards and file areas,
-  `netbbs.net.chat_flow.list_visible_channels_for` for channels) normal
+  `netbbs.net.chat_flow.list_readable_channels_for` for channels) normal
   browsing already enforces — search can never be a side-channel that
-  reveals a restricted resource's existence or content;
+  reveals a restricted resource's existence or content. A channel being
+  listed is not enough: its lines are found only by a caller who could enter
+  it now (membership, verified age and name, no ban), and a pending
+  invitation does not count, since searching accepts nothing. Posts and files
+  past their age limit are left out by the query itself, whether or not a
+  visit has marked them expired yet (issue #1623);
 - **privacy, explicit**: a user's search query text is never transmitted to
   any peer or broadcast over Link, by default and without exception in this
   design. Searching a Linked board only ever searches this node's own
@@ -3275,8 +3280,9 @@ for a shared or FTN board, `L` otherwise) and a short `HELLO`. Text is CP437;
 a character it lacks is written `?`. A To, From or Subject longer than QWK's
 25 characters gets a QWKE `To:`/`From:`/`Subject:` line at the top of the text,
 followed by a blank line. Posts are carried as a reader with colour off sees
-them, with their file references as text lines; a reply's To is the author
-of the post it answers.
+them. Files a post or letter points at follow its text as lines, each as the
+caller could open it now: one in an area closed to them is not named. A
+reply's To is the author of the post it answers.
 
 **Read state** (Decision 22). Building a packet marks nothing read; it
 records what the packet carried (`qwk_sent`). The next reply packet that can
