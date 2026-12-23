@@ -363,7 +363,7 @@ def test_unfollowing_a_deleted_file_area_keeps_following_its_successor(db, lane,
 
     assert made[0].id == area.id
     assert is_following(db, alice, "file_area", area.id)
-    assert "This file area no longer exists." in "".join(pending_notices(session))
+    assert "The file area 'Uploads' no longer exists." in "".join(pending_notices(session))
 
 
 def test_lifting_a_ban_on_a_channel_deleted_meanwhile_says_so(db, lane, sysop, alice, monkeypatch):
