@@ -742,9 +742,13 @@ def show_logs(nodes: list[Node]) -> None:
     for node in nodes:
         if node.log.exists():
             lines = [line for line in node.log.read_text("utf-8", "replace").splitlines() if "aiohttp.access" not in line]
-            print(f"\n--- last lines of {node.label}'s log ---", *(line[:200] for line in lines[-20:]), sep="\n", file=sys.stderr)
+            print_wrapped(f"\n--- last lines of {node.label}'s log ---", file=sys.stderr)
+            for line in lines[-20:]:
+                print_wrapped(line[:200], file=sys.stderr)
         if node.guard_log.exists():
-            print(f"--- {node.label}'s network guard ---", node.guard_log.read_text("utf-8"), sep="\n", file=sys.stderr)
+            print_wrapped(f"--- {node.label}'s network guard ---", file=sys.stderr)
+            for line in node.guard_log.read_text("utf-8").splitlines():
+                print_wrapped(line, file=sys.stderr)
 
 
 def _interrupt(*_: object) -> None:
@@ -788,10 +792,10 @@ def main() -> int:
             walk(*nodes, passed)
             status = 0
         except SmokeFailure as failure:
-            print(f"\nFAILED after {steps} step(s): {failure}", file=sys.stderr)
+            print_wrapped(f"\nFAILED after {steps} step(s): {failure}", file=sys.stderr)
             show_logs(nodes)
         except KeyboardInterrupt:
-            print("\nInterrupted; stopping the nodes.", file=sys.stderr)
+            print_wrapped("\nInterrupted; stopping the nodes.", file=sys.stderr)
             status = 130
         finally:
             # A second Ctrl-C must not leave a node behind.
@@ -804,10 +808,10 @@ def main() -> int:
             for node in nodes:
                 node.check()  # what a node tried while it shut down counts too
         except SmokeFailure as failure:
-            print(f"\nFAILED: {failure}", file=sys.stderr)
+            print_wrapped(f"\nFAILED: {failure}", file=sys.stderr)
             status = status or 1
     if tmp.exists():
-        print(f"\nFAILED: could not remove {tmp}", file=sys.stderr)
+        print_wrapped(f"\nFAILED: could not remove {tmp}", file=sys.stderr)
         status = status or 1
     if status == 0:
         print_wrapped(f"OK: {steps} steps passed in {time.monotonic() - started:.0f} s.")
