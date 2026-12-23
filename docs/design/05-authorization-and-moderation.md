@@ -74,7 +74,7 @@ level is 255, such as an announcements board, without making the helper a
 SysOp. A grant never lets anyone past a gate on a resource it does not cover.
 
 Anyone holding an approve grant is told so: the main menu shows a
-`Moderation (n)` entry with the number of posts and uploads waiting in their
+`Approvals (n)` entry with the number of posts and uploads waiting in their
 scope, and it leads to one queue across every resource the grant covers, not
 a visit to each board. A SysOp can grant moderation of every local board,
 file area and channel as one action, written as the three local-blanket grants

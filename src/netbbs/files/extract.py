@@ -49,6 +49,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from netbbs.digits import MAX_ROW_ID, bounded_number
+
 _logger = logging.getLogger(__name__)
 
 EXTRACT_CPU_SECONDS = 10
@@ -381,7 +383,7 @@ def _parse_7z(text: str) -> list[Member]:
         if len(attributes) > 1 and attributes[1][:1] not in ("-", ""):
             raise ArchiveError(f"{fields['Path']!r} is not a plain file (a link or a device)")
         size = fields.get("Size", "")
-        entries.append((fields["Path"], int(size) if size.isdigit() else None))
+        entries.append((fields["Path"], bounded_number(size, MAX_ROW_ID)))
     return _collect(entries)
 
 
@@ -395,7 +397,7 @@ def _parse_unrar(text: str) -> list[Member]:
             kind = current.get("Type", "File")
             if kind == "File":
                 size = current.get("Size", "")
-                entries.append((current["Name"], int(size) if size.isdigit() else None))
+                entries.append((current["Name"], bounded_number(size, MAX_ROW_ID)))
             elif kind != "Directory":
                 raise ArchiveError(f"{current['Name']!r} is not a plain file ({kind})")
         current.clear()

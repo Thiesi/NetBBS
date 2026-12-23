@@ -18,6 +18,7 @@ basic familiarity with your server's command line, but no Python programming.
 - [Content and Communities](#content-and-communities)
 - [Door games](#door-games)
 - [NetBBS Link](#netbbs-link)
+- [Chat bot policy](#chat-bot-policy)
 - [MRC chat bridge](#mrc-chat-bridge)
 - [FTN networks (FidoNet, fsxNet)](#ftn-networks-fidonet-fsxnet)
 - [QWKnet networks (DOVE-Net)](#qwknet-networks-dove-net)
@@ -255,7 +256,7 @@ sudo -u netbbs /var/lib/netbbs/.venv/bin/python -m netbbs.admin --db /var/lib/ne
 ```
 
 The interactive admin console asks for the first account and its password
-and/or public key. Use this supported bootstrap tool; `create_test_user.py`
+(at least eight characters) and/or public key. Use this supported bootstrap tool; `create_test_user.py`
 is a development helper. SysOp accounts have level **255**.
 
 > [!IMPORTANT]
@@ -321,6 +322,34 @@ using the installed interpreter for all supported switches.
 > [!IMPORTANT]
 > A TOML file is read only when supplied with `--config`; placing
 > `netbbs.toml` in the working directory is not enough.
+
+#### Mistakes in the TOML file
+
+NetBBS does not guess what a mistake was meant to be. It refuses to start, and
+its log lists every wrong setting at once with its section, the value it found
+and what belongs there:
+
+```
+configuration error: [database] paht = "/var/lib/netbbs/netbbs.db" is an unknown setting; did you mean path?; [telnet] enabled must be true or false, without quotes, got "false"
+```
+
+This holds for every section:
+
+- **Unknown names are refused,** both sections and settings.
+- **Numbers, `true` and `false` stand without quotes.** Texts, such as paths,
+  addresses and names, stand in quotes.
+- **Whole numbers stay whole:** a port or a count takes `8080`, not `8080.0`.
+- **Secrets are not repeated:** the message says `(value not shown)` for
+  `admin_token` and anything that looks like a password.
+
+To check a file without starting the node, use the installed interpreter:
+
+```sh
+sudo -u netbbs /var/lib/netbbs/.venv/bin/python -c "from netbbs.net.nodeconfig import load_config; load_config(['--config', '/etc/netbbs/netbbs.toml'])"
+```
+
+It prints nothing when the file is fine. Otherwise the last line says what to
+correct.
 
 #### Operating limits from the console
 
@@ -1008,6 +1037,10 @@ access. Deleting one, under **Users ▸ Delete user**, is permanent and
 requires the account's exact name. Existing
 content retains its recorded author label.
 
+If the caller is online, they read that you disabled, blocked or deleted the
+account, and are disconnected. Logging in to a disabled or deleted account
+later only says "Login failed".
+
 Mail and a disabled or pending account:
 
 - A disabled account, and a signup still awaiting approval, receive no mail.
@@ -1175,7 +1208,7 @@ account or another staff member's, but only to look.
 - Whoever can approve accounts, you included, is told on the main menu when
   signups are waiting ("2 accounts awaiting approval").
 - A moderator who may approve posts or uploads anywhere sees
-  **Moderation (n)** on the main menu, with how many wait. It opens one queue
+  **Approvals (n)** (<kbd>A</kbd>) on the main menu, with how many wait. It opens one queue
   across every board and file area their grants cover.
 
 > [!TIP]
@@ -1717,9 +1750,9 @@ it does not make that sender trustworthy.
 > presence, and live relay are implemented. Federation remains private and
 > experimental pending [public-readiness validation](NetBBS-phase4-readiness.md)
 > and independently operated dogfood. Independent implementation
-> compatibility is not yet established. Link Communities are available;
-> cross-node `/dm` invitation chats are not. Cross-node `/msg` and
-> `/private` do work when a live path exists.
+> compatibility is not yet established. Link Communities are available.
+> `/msg`, `/private` and `/dm` reach someone on a linked BBS while a live
+> path to it exists.
 
 In this chapter: [Join and share](#join-and-share) ·
 [Link mail](#link-mail) · [Behind an HTTP proxy](#behind-an-http-proxy) ·
@@ -3474,6 +3507,8 @@ Some packets and files are held instead of tossed:
 - everything from a caller that didn't prove a password, unopened;
 - a packet addressed to another address;
 - a message that couldn't be stored, for example because a mailbox was full;
+- a file or message NetBBS couldn't read, with the reason. The rest of that
+  call's mail is tossed as usual;
 - a file echo's file and TIC that failed a check, together;
 - a file waiting for its TIC, or a TIC waiting for its file. An archive with
   no packets in it is held whole, and any other file inside a mail bundle is
@@ -3964,7 +3999,7 @@ Check the dashboard's:
 - free disk space;
 - recent errors.
 
-Staff and moderators see what waits for them under **Moderation (n)** and on
+Staff and moderators see what waits for them under **Approvals (n)** on the main menu and on
 the Staff console, so a queue can empty while you are away.
 
 Choose welcome/masthead/banner presets through **Settings**; preview before
@@ -4446,7 +4481,7 @@ main menu.
 - Descriptions stay on the normal list.
 - A page holds as many entries as the region has rows, and the keys work as on
   the normal list: type the number, move with the arrow keys, page with
-  <kbd>N</kbd> and <kbd>P</kbd>, and search with <kbd>S</kbd>.
+  <kbd>&lt;</kbd> and <kbd>&gt;</kbd>, and search with <kbd>/</kbd>.
 
 A caller gets the normal list:
 
@@ -4836,6 +4871,11 @@ The steps run in order, and a failure stops the rest and says why:
    - a system Python (not a virtual environment);
    - a development checkout;
    - an environment the service account cannot write.
+
+   The new version then checks this node's TOML file and command-line options.
+   If it does not accept them, the node is not restarted and keeps running the
+   old version, and the screen says what to correct. Correct it on the host,
+   then restart the service.
 4. Restart, or not, as <kbd>R</kbd> **Restart after install** says:
 
    | Setting | Effect |
@@ -4871,7 +4911,9 @@ This route is **manual, on the host**, and always available:
 3. Stop NetBBS through its service manager.
 4. Install the selected GitHub-release wheel into the same virtual environment,
    using the same extras as before.
-5. Start the service and verify a real login, content, file transfer, and
+5. [Check your TOML file](#mistakes-in-the-toml-file) with the new version,
+   which may refuse a mistake the old one let pass.
+6. Start the service and verify a real login, content, file transfer, and
    games.
 
 Startup applies required database migrations. An older build refuses a

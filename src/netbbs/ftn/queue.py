@@ -472,16 +472,19 @@ def bad_echo_ids(db: Database, network_id: int, tag: str) -> list[int]:
     return [row["id"] for row in rows]
 
 
-def take_bad_echo(db: Database, message_id: int) -> tuple[str, bytes] | None:
-    """Remove one held message and return `(remote address, packet)`."""
+def read_bad_echo(db: Database, message_id: int) -> tuple[str, bytes] | None:
+    """One held message: `(remote address, packet)`."""
     row = db.connection.execute(
         "SELECT remote_address, packet FROM ftn_bad_echoes WHERE id = ?", (message_id,)
     ).fetchone()
     if row is None:
         return None
+    return row["remote_address"], bytes(row["packet"])
+
+
+def delete_bad_echo_message(db: Database, message_id: int) -> None:
     db.connection.execute("DELETE FROM ftn_bad_echoes WHERE id = ?", (message_id,))
     db.connection.commit()
-    return row["remote_address"], bytes(row["packet"])
 
 
 def delete_bad_echo(db: Database, network_id: int, tag: str, *, commit: bool = True) -> int:

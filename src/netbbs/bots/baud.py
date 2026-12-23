@@ -339,7 +339,7 @@ class Baud(botkit.Bot):
                 or "No tells of yours wait here.") if result.ok else None)
         elif command == "cancel" and topic.split(" ")[0] == "tell":
             ident = topic[4:].strip().lstrip("#")
-            if not ident.isdigit():
+            if not (ident.isascii() and ident.isdigit() and len(ident) < 19):
                 msg.reply("Use cancel tell <id>; tells lists yours.")
             else:
                 msg.cancel_tell(int(ident), then=lambda result: msg.reply(

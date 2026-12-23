@@ -32,9 +32,10 @@ from __future__ import annotations
 import datetime
 import io
 import zipfile
-import zlib
 from dataclasses import dataclass, field
 
+from netbbs.archives import UNREADABLE_ARCHIVE
+from netbbs.digits import bounded_number
 from netbbs.qwk.format import (
     BLOCK,
     QwkFormatError,
@@ -114,9 +115,11 @@ def _todoor(text: str) -> tuple[list[int], list[int]]:
     added: list[int] = []
     for line in text.splitlines()[:1000]:
         parts = line.split()
-        if len(parts) != 3 or parts[0].upper() != "AREA" or not parts[1].isdigit() or len(parts[1]) > 5:
+        if len(parts) != 3 or parts[0].upper() != "AREA":
             continue
-        number = int(parts[1])
+        number = bounded_number(parts[1], 0xFFFF)
+        if number is None:
+            continue
         if "D" in parts[2]:
             dropped.append(number)
         elif any(flag in parts[2] for flag in "apg"):
@@ -151,7 +154,9 @@ def _msg_bytes(data: bytes, bbs_id: str, limits: RepLimits) -> tuple[bytes, byte
         headers = read_member(archive, "HEADERS.DAT", limits.msg_bytes)
     except QwkFormatError as exc:
         raise RepError(str(exc)) from exc
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, RuntimeError, EOFError, OSError, zlib.error) as exc:
+    except RepError:
+        raise
+    except UNREADABLE_ARCHIVE as exc:
         # A damaged or encrypted member, or a compression method this
         # Python lacks.
         raise RepError(f"the reply packet could not be unpacked: {exc}") from exc

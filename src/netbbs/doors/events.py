@@ -31,6 +31,7 @@ import re
 from dataclasses import dataclass
 
 from netbbs.auth.users import User, get_user_by_id
+from netbbs.digits import MAX_ROW_ID
 from netbbs.moderation.log import record_action
 from netbbs.rendering import sanitize_text
 from netbbs.storage.database import Database
@@ -76,11 +77,17 @@ def set_game_results_announced(db: Database, user: User, announced: bool) -> Non
     set_user_preference(db, user, GAME_RESULTS_KEY, "1" if announced else "0")
 
 
+def _account_number(value: object) -> bool:
+    """Whether a door's `value` can be an account id at all; SQLite takes no
+    number past 63 bits (issue #1622)."""
+    return type(value) is int and 0 < value <= MAX_ROW_ID
+
+
 def announceable(db: Database, user_id: object) -> User | None:
     """The account `user_id` names, if a bot may name it now: it exists, is
     neither disabled nor pending, is not the shared guest account, and its
     owner has not switched game results off."""
-    if type(user_id) is not int or user_id <= 0:
+    if not _account_number(user_id):
         return None
     user = get_user_by_id(db, user_id)
     if user is None or user.disabled_at or user.pending_approval:
@@ -201,7 +208,7 @@ def handle_event(db: Database, door, config, request: object, size: int, answer,
     if kind == "medal":
         named = request.get("user_ids")
         if (not isinstance(named, list) or not 1 <= len(named) <= len(MEDALS)
-                or any(type(i) is not int or i <= 0 for i in named) or len(set(named)) != len(named)):
+                or not all(map(_account_number, named)) or len(set(named)) != len(named)):
             answer({"status": "rejected",
                     "reason": "a medal event needs 'user_ids': 1-3 different account ids, gold first"})
             return "malformed request"
@@ -212,7 +219,7 @@ def handle_event(db: Database, door, config, request: object, size: int, answer,
         named = []
     else:
         one = request.get("user_id")
-        if type(one) is not int or one <= 0:
+        if not _account_number(one):
             answer({"status": "rejected", "reason": f"a {kind} event needs 'user_id', an account id"})
             return "malformed request"
         named = [one]
@@ -285,7 +292,7 @@ def handle_standings(db: Database, door, config, request: object, size: int, ans
         return "malformed request"
     rows = []
     for row in raw_rows:
-        if not isinstance(row, dict) or type(row.get("user_id")) is not int or row["user_id"] <= 0:
+        if not isinstance(row, dict) or not _account_number(row.get("user_id")):
             answer({"status": "rejected", "reason": "each standings row needs 'user_id', an account id"})
             return "malformed request"
         value, problem = _text(row.get("value"), STANDINGS_VALUE_MAX, "value")

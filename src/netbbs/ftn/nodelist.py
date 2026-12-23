@@ -44,6 +44,7 @@ import binascii
 import re
 from dataclasses import dataclass
 
+from netbbs.digits import bounded_number, is_ascii_number
 from netbbs.ftn.address import FtnAddress
 from netbbs.ftn.binkp import DEFAULT_PORT
 from netbbs.ftn.transport import parse_host_port
@@ -86,11 +87,10 @@ def parse_nodelist(text: str, *, zone: int | None = None) -> list[NodelistEntry]
         if not line or line.startswith(";"):
             continue
         fields = line.split(",")
-        if len(fields) < 3 or not fields[1].strip().isdigit():
+        number = bounded_number(fields[1].strip(), 0xFFFF) if len(fields) >= 3 else None
+        if number is None:
             continue
-        keyword, number = fields[0].strip().lower(), int(fields[1].strip())
-        if number > 0xFFFF:
-            continue
+        keyword = fields[0].strip().lower()
         if keyword == "zone":
             zone = net = number
             node = 0
@@ -125,7 +125,7 @@ def _binkp_target(flags: list[str]) -> tuple[str | None, int | None]:
         return None, None
     host, port = None, DEFAULT_PORT
     try:
-        if ibn.isdigit():
+        if is_ascii_number(ibn):
             port = int(ibn)
         elif ibn:
             # IPv6 in brackets, with or without a port (issue #1467).
@@ -172,8 +172,7 @@ def parse_header(line: bytes) -> ListHeader:
     before, colon, after = line.rpartition(b":")
     if not colon:
         return ListHeader(None, None)
-    crc_text = after.strip()
-    crc = int(crc_text) if crc_text.isdigit() and len(crc_text) <= 5 and int(crc_text) <= 0xFFFF else None
+    crc = bounded_number(after.strip().decode("ascii", "replace"), 0xFFFF)
     day = _TRAILING_DAY.search(before)
     return ListHeader(int(day.group(1)) if day else None, crc)
 

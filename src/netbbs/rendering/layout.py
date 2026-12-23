@@ -14,7 +14,7 @@ from typing import Callable
 
 from netbbs.rendering.ansi import clear_screen, colored
 from netbbs.rendering.gradient import gradient_text
-from netbbs.rendering.reflow import colored_truncate
+from netbbs.rendering.reflow import colored_truncate, wrap_terminal_text
 from netbbs.rendering.theme import (
     ACCENT_COLOR,
     ERROR_COLOR,
@@ -291,19 +291,30 @@ def _aligned_action_rows(options: Sequence[str], width: int) -> list[str] | None
     """`options` in the most columns that fit `width`, row by row, each
     column padded to its widest entry; `None` when even one column is too
     narrow for an entry (the packed rows cut nothing either)."""
-    count = len(options)
-    widths = [visible_width(option) for option in options]
-    for columns in range(count, 0, -1):
-        column_widths = [max(widths[index] for index in range(column, count, columns)) for column in range(columns)]
+    return _aligned_groups([("", options)], width)
+
+
+def _aligned_groups(groups: Sequence[tuple[str, Sequence[str]]], width: int) -> list[str] | None:
+    """`_aligned_action_rows` for several groups that share their columns, a
+    titled group under its heading."""
+    for columns in range(max(len(options) for _title, options in groups), 0, -1):
+        column_widths = [
+            max((visible_width(option) for _title, options in groups for option in options[column::columns]), default=0)
+            for column in range(columns)
+        ]
         if sum(column_widths) + 2 * (columns - 1) > width:
             continue
         rows = []
-        for start in range(0, count, columns):
-            cells = []
-            for column, option in enumerate(options[start : start + columns]):
-                last = column == columns - 1 or start + column == count - 1
-                cells.append(option if last else option + " " * (column_widths[column] - widths[start + column]))
-            rows.append("  ".join(cells))
+        for title, options in groups:
+            if title:
+                rows.append(colored(title.upper(), fg_color=METADATA_COLOR, bold=True))
+            for start in range(0, len(options), columns):
+                row = options[start : start + columns]
+                cells = [
+                    option + " " * (column_width - visible_width(option))
+                    for option, column_width in zip(row[:-1], column_widths)
+                ]
+                rows.append("  ".join([*cells, row[-1]]))
         return rows
     return None
 
@@ -684,6 +695,82 @@ def _flat_entry_columns(
     return lines
 
 
+_FEWER_COLUMNS_NOTE = "Showing fewer columns than usual -- widen your terminal to see more at once."
+_DESCRIPTIONS_HIDDEN_NOTE = "Descriptions hidden -- terminal too short to show them."
+
+
+def _menu_notes(notes: Sequence[str], width: int) -> str:
+    """The muted lines under a menu saying why it shows less than usual."""
+    # Wrapped, not just cut, to `width` -- this text is informational
+    # prose, not a fixed-format label, and a hard cut on top of an
+    # already-narrow terminal (the exact situation this notice fires
+    # in) could chop it mid-sentence into something unreadable.
+    return "\r\n".join(
+        colored(wrapped, fg_color=MUTED_COLOR) for note in notes for wrapped in wrap_to_width(note, width)
+    )
+
+
+def _menu_blocks(
+    populated: Sequence[tuple[str, Sequence[MenuEntry]]], *, width: int, description_level: str,
+    min_entries_per_column: int = _MIN_ENTRIES_PER_COLUMN,
+) -> tuple[list[str], bool]:
+    """The non-empty sections laid out in columns, as the blocks a blank row
+    goes between, and whether several sections were squeezed into one column."""
+    columns = _column_count(width, len(populated))
+    # Only the single-column fallback counts as "collapsed" -- going
+    # from 3 columns to 2 (or having only 2 sections to begin with) is
+    # routine width adaptation most real terminals hit every day (the
+    # classic 80-column default never reaches the 3-column breakpoint),
+    # not a degraded state worth flagging. Squeezing multiple sections
+    # down to one column, on the other hand, is a genuinely narrower
+    # experience than this menu would otherwise give.
+    columns_collapsed = columns == 1 and len(populated) > 1
+
+    # A lone flat (unheaded) section -- most converted screens' actual
+    # shape -- always got 1 column above, since `_column_count` counts
+    # *sections*, not entries (dogfood-reported gap). Column-split its
+    # own entries instead, using the same width breakpoints, once
+    # there are meaningfully more entries than columns.
+    if columns == 1 and len(populated) == 1 and populated[0][0] == "":
+        flat_entries = populated[0][1]
+        flat_columns = _column_count(width, len(flat_entries))
+        if flat_columns > 1 and len(flat_entries) >= flat_columns * min_entries_per_column:
+            lines = _flat_entry_columns(
+                flat_entries, description_level=description_level, width=width, columns=flat_columns
+            )
+        else:
+            lines = _section_lines("", flat_entries, description_level=description_level, available_width=width)
+        blocks = ["\r\n".join(lines)]
+    elif columns == 1:
+        blocks = [
+            "\r\n".join(_section_lines(title, entries, description_level=description_level, available_width=width))
+            for title, entries in populated
+        ]
+    else:
+        column_width = max(1, (width - _COLUMN_GUTTER * (columns - 1)) // columns)
+        blocks = []
+        for offset in range(0, len(populated), columns):
+            group = populated[offset : offset + columns]
+            column_lines = [
+                _section_lines(title, entries, description_level=description_level, available_width=column_width)
+                for title, entries in group
+            ]
+            row_count = max(len(lines) for lines in column_lines)
+            rows = []
+            for row in range(row_count):
+                cells = [lines[row] if row < len(lines) else "" for lines in column_lines]
+                parts = []
+                for i, cell in enumerate(cells):
+                    if i < len(cells) - 1:
+                        padding = " " * _column_padding(cell, column_width)
+                        parts.append(cell + padding + " " * _COLUMN_GUTTER)
+                    else:
+                        parts.append(cell)
+                rows.append("".join(parts).rstrip())
+            blocks.append("\r\n".join(rows))
+    return blocks, columns_collapsed
+
+
 def menu_grid(
     sections: Sequence[tuple[str, Sequence[_MenuOption]]],
     *,
@@ -740,81 +827,115 @@ def menu_grid(
         effective_level = "off"
         descriptions_collapsed = True
 
-    columns = _column_count(width, len(populated))
-    # Only the single-column fallback counts as "collapsed" -- going
-    # from 3 columns to 2 (or having only 2 sections to begin with) is
-    # routine width adaptation most real terminals hit every day (the
-    # classic 80-column default never reaches the 3-column breakpoint),
-    # not a degraded state worth flagging. Squeezing multiple sections
-    # down to one column, on the other hand, is a genuinely narrower
-    # experience than this menu would otherwise give.
-    columns_collapsed = columns == 1 and len(populated) > 1
-
-    # A lone flat (unheaded) section -- most converted screens' actual
-    # shape -- always got 1 column above, since `_column_count` counts
-    # *sections*, not entries (dogfood-reported gap). Column-split its
-    # own entries instead, using the same width breakpoints, once
-    # there are meaningfully more entries than columns.
-    if columns == 1 and len(populated) == 1 and populated[0][0] == "":
-        flat_entries = populated[0][1]
-        flat_columns = _column_count(width, len(flat_entries))
-        if flat_columns > 1 and len(flat_entries) >= flat_columns * min_entries_per_column:
-            result = "\r\n".join(
-                _flat_entry_columns(
-                    flat_entries, description_level=effective_level, width=width, columns=flat_columns
-                )
-            )
-        else:
-            result = "\r\n".join(
-                _section_lines("", flat_entries, description_level=effective_level, available_width=width)
-            )
-    elif columns == 1:
-        blocks = [
-            "\r\n".join(_section_lines(title, entries, description_level=effective_level, available_width=width))
-            for title, entries in populated
-        ]
-        result = "\r\n\r\n".join(blocks)
-    else:
-        column_width = max(1, (width - _COLUMN_GUTTER * (columns - 1)) // columns)
-        blocks = []
-        for offset in range(0, len(populated), columns):
-            group = populated[offset : offset + columns]
-            column_lines = [
-                _section_lines(title, entries, description_level=effective_level, available_width=column_width)
-                for title, entries in group
-            ]
-            row_count = max(len(lines) for lines in column_lines)
-            rows = []
-            for row in range(row_count):
-                cells = [lines[row] if row < len(lines) else "" for lines in column_lines]
-                parts = []
-                for i, cell in enumerate(cells):
-                    if i < len(cells) - 1:
-                        padding = " " * _column_padding(cell, column_width)
-                        parts.append(cell + padding + " " * _COLUMN_GUTTER)
-                    else:
-                        parts.append(cell)
-                rows.append("".join(parts).rstrip())
-            blocks.append("\r\n".join(rows))
-        result = "\r\n\r\n".join(blocks)
-
-    notices = []
+    blocks, columns_collapsed = _menu_blocks(
+        populated, width=width, description_level=effective_level, min_entries_per_column=min_entries_per_column
+    )
+    notes = []
     if columns_collapsed:
-        notices.append("Showing fewer columns than usual -- widen your terminal to see more at once.")
+        notes.append(_FEWER_COLUMNS_NOTE)
     if descriptions_collapsed:
-        notices.append("Descriptions hidden -- terminal too short to show them.")
-    if notices:
-        # Wrapped, not just cut, to `width` -- this text is informational
-        # prose, not a fixed-format label, and a hard cut on top of an
-        # already-narrow terminal (the exact situation this notice fires
-        # in) could chop it mid-sentence into something unreadable.
-        notice_lines = [
-            colored(wrapped, fg_color=MUTED_COLOR)
-            for notice in notices
-            for wrapped in wrap_to_width(notice, width)
-        ]
-        result = f"{result}\r\n\r\n" + "\r\n".join(notice_lines)
-    return result
+        notes.append(_DESCRIPTIONS_HIDDEN_NOTE)
+    result = "\r\n\r\n".join(blocks)
+    return f"{result}\r\n\r\n{_menu_notes(notes, width)}" if notes else result
+
+
+@dataclass(frozen=True)
+class FittedMenu:
+    """The form of a menu `fit_menu` chose for a screen."""
+
+    text: str
+    #: Whether there is room for the blank row the screen puts beside the menu.
+    spaced: bool = True
+    #: Whether this is less than the menu as it was asked for.
+    reduced: bool = False
+    #: False when even the smallest form is taller than the rows left.
+    fits: bool = True
+
+
+def fit_menu(
+    sections: Sequence[tuple[str, Sequence[_MenuOption]]],
+    *,
+    width: int,
+    height: int | None,
+    used_rows: int,
+    description_level: str = "off",
+) -> FittedMenu:
+    """`menu_grid`'s menu, as roomy as the rows left on this screen allow
+    (issue #1639).
+
+    `used_rows` is every other row of the finished screen -- its heading, art,
+    panel, notices and prompt, wrapped to the terminal -- but not the one blank
+    row the screen puts beside the menu, which `FittedMenu.spaced` decides.
+
+    `menu_grid` can only compare the terminal's height with a fixed floor, and
+    a menu of twenty entries under a heading is taller than 24 rows long before
+    that floor. Here each form is measured, and the first that fits is drawn:
+
+    1. as asked for, `description_level` being the most it ever shows;
+    2. each description on its entry's own line;
+    3. no descriptions;
+    4. no blank rows either;
+    5. the entries side by side in aligned columns, under their headings;
+    6. the same without the headings;
+    7. the entries packed, which is the fewest rows they can take.
+
+    No form leaves an entry out, and each keeps two spaces between entries on
+    one row, which is how the browser terminal tells what was clicked. When
+    not even the last fits, it is drawn anyway. A `height` of `None` is a
+    terminal of unknown height, and gets the first form.
+
+    A menu whose descriptions were hidden says so, in the first of forms 3 to 5
+    that has a row for the note; only when none has does the note go too. The
+    note that a menu has fewer columns than usual is added only where it fits.
+    """
+    if width < 1:
+        raise ValueError("width must be >= 1")
+    if description_level not in _DESCRIPTION_LEVELS:
+        raise ValueError(f"description_level must be one of {_DESCRIPTION_LEVELS}, got {description_level!r}")
+    if height is None or not any(options for _title, options in sections):
+        return FittedMenu(menu_grid(sections, width=width, description_level=description_level))
+    populated = [(title, [_as_entry(o) for o in options]) for title, options in sections if options]
+
+    def fits(text: str, spaced: bool) -> bool:
+        return used_rows + wrap_terminal_text(text, width).count("\r\n") + 1 + spaced <= height
+
+    def with_notes(text: str, notes: Sequence[str], spaced: bool) -> str | None:
+        for gap in ("\r\n\r\n", "\r\n"):
+            candidate = f"{text}{gap}{_menu_notes(notes, width)}"
+            if fits(candidate, spaced):
+                return candidate
+        return None
+
+    for level in dict.fromkeys((description_level, "inline")) if description_level != "off" else ():
+        blocks, columns_collapsed = _menu_blocks(populated, width=width, description_level=level)
+        text = "\r\n\r\n".join(blocks)
+        if fits(text, True):
+            noted = with_notes(text, [_FEWER_COLUMNS_NOTE], True) if columns_collapsed else None
+            return FittedMenu(noted or text, reduced=level != description_level)
+
+    blocks, columns_collapsed = _menu_blocks(populated, width=width, description_level="off")
+    groups = [(title, [entry.label for entry in entries]) for title, entries in populated]
+    everything = [label for _title, labels in groups for label in labels]
+    packed = "\r\n".join(_packed_action_rows(everything, width))
+    forms = [("\r\n\r\n".join(blocks), True), ("\r\n".join(blocks), False)]
+    under_headings = _aligned_groups(groups, width)
+    if under_headings is not None:
+        forms.append(("\r\n".join(under_headings), False))
+    if description_level != "off":
+        for text, spaced in forms:
+            noted = with_notes(text, [_DESCRIPTIONS_HIDDEN_NOTE], spaced)
+            if noted is not None:
+                return FittedMenu(noted, spaced=spaced, reduced=True)
+    elif fits(forms[0][0], True):
+        noted = with_notes(forms[0][0], [_FEWER_COLUMNS_NOTE], True) if columns_collapsed else None
+        return FittedMenu(noted or forms[0][0])
+    aligned = _aligned_action_rows(everything, width)
+    if aligned is not None:
+        forms.append(("\r\n".join(aligned), False))
+    for text, spaced in (*forms, (packed, False)):
+        if fits(text, spaced):
+            return FittedMenu(text, spaced=spaced, reduced=True)
+    return FittedMenu(packed, spaced=False, reduced=True, fits=False)
 
 
 def menu_row(entries: list[MenuEntry], *, width: int, height: int, description_level: str) -> str:

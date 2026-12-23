@@ -37,9 +37,9 @@ import io
 import logging
 import re
 import zipfile
-import zlib
 from pathlib import Path
 
+from netbbs.archives import UNREADABLE_ARCHIVE
 from netbbs.files.extract import KIND_LABELS, ArchiveError, Member, run_blocking, unpack_with_tools
 from netbbs.ftn.bundle import MAX_MEMBERS, TOOL_BUDGET_SECONDS, TOOL_KINDS, archive_kind
 from netbbs.ftn.networks import FtnNetwork
@@ -95,7 +95,7 @@ def unpack(data: bytes, base_name: str | None) -> tuple[str | None, bytes]:
         return None, data
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as exc:
+    except UNREADABLE_ARCHIVE as exc:
         raise NodelistError(f"damaged ZIP: {exc}") from None
     with archive:
         members = [info for info in archive.infolist() if not info.is_dir()]
@@ -121,8 +121,9 @@ def unpack(data: bytes, base_name: str | None) -> tuple[str | None, bytes]:
                     content += chunk
                     if len(content) > MAX_NODELIST_BYTES:
                         raise NodelistError(f"{name} unpacks to more than {_MIB} MiB")
-        # RuntimeError: an encrypted member; zlib.error: a broken deflate stream.
-        except (zipfile.BadZipFile, RuntimeError, zlib.error, OSError, EOFError) as exc:
+        except NodelistError:
+            raise
+        except UNREADABLE_ARCHIVE as exc:
             raise NodelistError(f"cannot unpack {name}: {exc}") from None
         return name, bytes(content)
 

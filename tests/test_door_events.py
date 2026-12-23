@@ -298,6 +298,23 @@ def test_standings_replace_the_last_snapshot_and_are_validated(db, door, sysop, 
     assert public_standings(db, door)[0] == "Season 5"
 
 
+@pytest.mark.parametrize("number", [2 ** 63, 10 ** 30])
+def test_an_account_number_no_database_holds_is_refused_and_answered(db, door, sysop, alice, tmp_path, number):
+    """SQLite takes 63 bits; past that the lookup raised, and the door's later
+    requests went unanswered (issue #1622)."""
+    _events_on(db, door, sysop)
+    assert "an account id" in _event(db, door, tmp_path, type="capture", title="T", user_id=number)["reason"]
+    assert "account ids" in _event(db, door, tmp_path, type="medal", title="T", user_ids=[alice.id, number])["reason"]
+    name = _drop(tmp_path, {"standings": {"title": "T", "rows": [{"user_id": number, "value": "1"}]}})
+    drain(db, door, tmp_path)
+    assert _receipt(db, door, name)["status"] == "rejected"
+    # A row stored before this check is skipped, not raised on.
+    db.connection.execute(
+        "INSERT INTO door_standings (door_id, title, rows_json, updated_at) VALUES (?, 'T', ?, '2026-10-07')",
+        (door.id, json.dumps([{"user_id": number, "value": "1"}, {"user_id": alice.id, "value": "2"}])))
+    assert [row.name for row in public_standings(db, door)[1]] == ["alice"]
+
+
 def test_switching_the_hook_off_releases_events_and_standings(db, door, sysop, alice, tmp_path):
     _events_on(db, door, sysop)
     _event(db, door, tmp_path, type="rank", user_id=alice.id, title="Rookie")

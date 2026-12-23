@@ -875,8 +875,8 @@ not a way to show a fact.
 
 No console screen is taller than an 80x24 terminal, the landing page included:
 it draws its full health panel over a described menu where that fits, and
-otherwise the same facts one group to a row over an undescribed menu, saying
-that descriptions were hidden. `scripts/sysop_gallery.py` renders every console
+otherwise the same facts one group to a row over the roomiest form of the menu
+that fits under them (below). `scripts/sysop_gallery.py` renders every console
 screen and flags any that is too tall, and `tests/
 test_sysop_console_presentation.py` holds the same list of screens to the
 terminal's size. A panel that does not fit is
@@ -914,21 +914,38 @@ packed bar.
 
 **Known limit below 72 columns (issue #662, decided).** Below 72 columns
 `menu_grid` gives each entry two rows and paired fields go one to a row, and
-the packed-bar fallback is not paging. Five screens are still taller than 24
-rows there, measured with the gallery: the landing dashboard (34 rows at 71
-columns, 35 at 64, 40 at 40), a board's detail (28, 28, 34), and a user's, a
-file area's and a channel's detail (25 at 64-71, 27-28 at 40). With redraw in
-place on, their tops scroll away. This is accepted: a SysOp running the
-console below 72 columns is rare, and fitting these screens would mean paging
-the detail screens (losing their described menus and moving the user detail's
-field cursor across pages) and a third, narrower dashboard layout. Paged
-screens are not affected. Revisit if a SysOp actually works that narrow.
+the packed-bar fallback is not paging. Some detail screens are still taller
+than 24 rows there, nearly all of them only at 40 columns: a user's, a board's,
+a file area's, a door's and a Community's, the self-update screen and two
+editors. With redraw in place on, their tops scroll away. This is accepted: a
+SysOp running the console below 72 columns is rare, and fitting these screens
+would mean paging them (losing their described menus and moving the user
+detail's field cursor across pages). The landing dashboard fits there since
+issue #1639, except at 40 columns when its panel also has notices or Link
+attention counts to show. Paged screens are not affected. Revisit if a SysOp
+actually works that narrow.
 
 A menu too short for a description under each entry puts each one on its
 entry's own line, cut to fit, before it hides them (issue #840): at 80x24 the
 first field test's SysOp read "Descriptions hidden" on the console landing,
 exactly where one-word entries such as Content and Operations needed them.
 Only when even one line per entry does not fit are they hidden, with the note.
+
+The main menu and the console landing choose their menu from the finished
+screen, not from the terminal's height (issue #1639): heading, art, panel,
+notices and prompt are measured as wrapped at the caller's width, and the menu
+takes the first form that fits in the rows left (`netbbs.rendering.layout.
+fit_menu`). The forms are the menu as asked for, one-line descriptions, no
+descriptions, no blank rows, the entries side by side in aligned columns, those
+without their section headings, and the packed rows. The caller's description
+setting is the most a menu shows, no form leaves an entry out, and entries on
+one row keep two spaces between them, so a browser click still finds its entry.
+The note that descriptions are hidden may cost the menu its blank rows or its
+one entry per row, but never its section headings: where it does not fit with
+those, it is left out. Under a masthead too tall for any form, the
+menu is fitted as if the masthead were not there: the art's top scrolls away,
+the heading and the entries stay. A terminal whose height is unknown gets the
+menu as asked for.
 
 Every new account starts with redraw-in-place on, however it was made:
 signed up, created in the console, or the first SysOp created at install

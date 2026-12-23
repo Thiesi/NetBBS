@@ -395,6 +395,9 @@ def test_operations_are_a_coherent_top_level_console_area(db, lane, sysop):
 def test_operations_console_wraps_actions_on_a_narrow_terminal(db, lane, sysop):
     session = FakeSession(["b"])
     session.terminal_width = 40
+    # At 24 rows the section headings give way to the screen's own (issue
+    # #1639); this is about the width.
+    session.terminal_height = 30
 
     _run(session, lane, sysop)
 
@@ -1849,6 +1852,40 @@ def test_delete_disconnects_the_targets_live_session(db, lane, sysop):
 
         assert alice_task.cancelled() or alice_task.done()
         assert "Disconnected 1" in _written_text(admin_session)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("filter_key, keys, said", [
+    ("e", ["t", "y"], "the SysOp has disabled it."),
+    ("e", ["r", "y"], "the SysOp has blocked it from logging in."),
+    ("d", ["d", "alice"], "the SysOp has deleted it."),
+])
+@pytest.mark.parametrize("reading", [True, False])
+def test_a_disconnected_caller_is_told_why(db, lane, sysop, monkeypatch, filter_key, keys, said, reading):
+    """Issue #1641. One who has stopped reading is disconnected all the same."""
+    monkeypatch.setattr("netbbs.net.session_registry.NOTICE_TIMEOUT_SECONDS", 5.0 if reading else 0.05)
+
+    class Caller(FakeSession):
+        async def write_line(self, text: str = "") -> None:
+            if not reading:
+                await asyncio.Event().wait()
+            await super().write_line(text)
+
+    async def scenario():
+        create_user(db, "alice", password="hunter2", user_level=10)
+        node_controls = _node_controls()
+        registry = node_controls.session_registry
+        alice_session = Caller()
+        alice_task = asyncio.create_task(_hold_registered(registry, alice_session))
+        await asyncio.sleep(0)
+        registry.mark_authenticated(alice_session, "alice")
+
+        admin_session = FakeSession(["u", filter_key, "0", "1", *keys, "b", "b", "b", "b"])
+        await asyncio.wait_for(admin_menu(admin_session, lane, sysop, node_controls=node_controls), timeout=10)
+
+        assert alice_task.done() and "Disconnected 1" in _written_text(admin_session)
+        assert (said in _written_text(alice_session)) is reading
 
     asyncio.run(scenario())
 
@@ -9447,11 +9484,16 @@ def test_menu_shows_notice_when_a_telemetry_panel_forces_descriptions_off(db, la
     from netbbs.net.menu_description_preference import set_menu_description_level
     set_menu_description_level(db, sysop, "detailed")
 
+    # At 24 rows Operations has room for one-line descriptions (issue #840), and
+    # only the landing page's own note was ever found here: 18 rows is where its
+    # panel does force them off, so look at its screen alone.
     session = FakeSession(["o", "b", "b"])
     session.terminal_width = 40
-    session.terminal_height = 24
+    session.terminal_height = 18
     _run(session, lane, sysop)
     text = _visible(_written_text(session))
+    text = text[text.index("Observe the running node"):]
+    text = text[:text.index("Choice: ")]
     # Word-wrapped at this width, same as menu_grid's own equivalent
     # notice would be -- check both halves landed rather than the full
     # sentence as one unbroken substring.

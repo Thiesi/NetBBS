@@ -48,6 +48,13 @@ replacement exists. Prefer `ALTER TABLE ADD COLUMN`, indexes, and explicit
 cleanup over rebuilds. When a rebuild is unavoidable, test it against realistic
 related rows and the actual dependency graph.
 
+Two processes may open one database that still needs upgrading, such as the
+service restarting while someone opens `netbbs.admin` (issue #1628). Both end
+up with a working, current database: each migration runs once, the version
+never goes back, and the later process waits and then opens normally. It gives
+up with a clear error once another process has held the write lock for five
+minutes without finishing a migration.
+
 A database from a newer build must fail startup clearly. A matching
 `user_version` cannot prove an operator has not manually changed old schema;
 manual schema mutation is unsupported unless a future schema fingerprint is
@@ -976,7 +983,7 @@ transfer limits, request rate, diagnostic retention, live-relay bounds), the
 login throttle and the shutdown delays are operating policy, not bootstrap
 plumbing. A SysOp tunes them over time and must not need a shell for it. Each
 resolves per key: an explicit config-file or command-line value, then a value
-saved from **Settings → Network & login limits**, then the built-in default.
+saved from **Settings ▸ Operating limits**, then the built-in default.
 This is the precedence `[link] enabled` already has over the participation
 answer. A config file that sets nothing behaves exactly as before, and one that
 sets a key keeps it: the console shows that key as set in config and does not
