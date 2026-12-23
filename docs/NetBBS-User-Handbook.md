@@ -35,7 +35,8 @@ Usernames use:
 - the letters A-Z without accents, digits, `_`, `-` and `.`;
 - up to 32 characters.
 
-The name is checked before you choose a password.
+The name is checked before you choose a password, which needs at least eight
+characters.
 
 Some nodes require approval before you can log in. Until the SysOp approves
 your account, logging in tells you it is still waiting, and you cannot look
@@ -383,7 +384,8 @@ on purpose). The screen shows what is waiting and the packet's name.
 - **What a packet holds:** your unread letters as conference 0, then the
   unread posts on each board you follow, oldest first. Each board keeps the
   conference number it got in your first packet, so your reader files it in
-  the same place every time.
+  the same place every time. The files a post or letter points at are named
+  under its text, with the file area they are in.
 - **Choosing boards:** <kbd>C</kbd> **Conferences** lists every board you can
   read. Tick a board to take it into your packets, or untick one you follow
   but would rather read online, then press <kbd>S</kbd> **Save**. What you

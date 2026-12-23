@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import sys
 from pathlib import Path
 from dataclasses import dataclass
 
@@ -95,6 +96,7 @@ from netbbs.update_apply import (
     RESTART_MODES,
     ApplyError,
     InstallEnvironment,
+    config_check_command,
     detect_supervisor,
     download_wheel,
     fetch_release_wheel,
@@ -512,7 +514,8 @@ async def _install_release_screen(
        release publishes (`netbbs.update_apply.download_wheel`);
     2. back up the node, exactly as Backup's Create does;
     3. `pip install` the wheel with this installation's extras, and ask a
-       fresh interpreter which version is now installed;
+       fresh interpreter which version is now installed, and that version
+       whether it accepts this node's configuration;
     4. record the install, then either shut down gracefully for the service
        manager to restart into it, or say that the SysOp restarts it.
 
@@ -562,7 +565,7 @@ async def _install_release_screen(
     plan = [
         Field("1. Download", f"netbbs-{release.tag_name.lstrip('vV')} wheel from GitHub, checked against its SHA-256"),
         Field("2. Back up", f"this node, to {backup_root}"),
-        Field("3. Install", f"into {environment.python} with extras: {extras}"),
+        Field("3. Install", f"into {environment.python} with extras: {extras}; then check this node's configuration"),
         Field(
             "4. Restart",
             f"callers warned, node goes down in {delay}s, the service manager starts {release.tag_name}"
@@ -640,7 +643,8 @@ async def _run_install(
             help_title="Install help",
             help_about=(
                 "Why the install stopped, and at which step. The node keeps running its current version. "
-                "If the reason says pip changed the environment, restart the service or roll back by hand."
+                "If the reason says pip changed the environment, restart the service or roll back by hand. "
+                "If it is about the configuration, correct that on the host first, then restart the service."
             ),
         )
 
@@ -674,7 +678,8 @@ async def _run_install(
         record after it, would leave the environment changed with nothing
         saying so. Returns `(result, detail, pip log)`, where `result` is
         "refused" (nothing changed), "dirty" (pip changed the environment
-        but it does not report the target) or "installed"."""
+        but it does not report the target), "config" (installed, but it does
+        not accept this node's configuration) or "installed"."""
         try:
             status, log = await run_bounded(pip_command(environment, wheel_path), timeout_seconds=PIP_TIMEOUT_SECONDS)
         except (ApplyError, OSError) as exc:
@@ -701,6 +706,39 @@ async def _run_install(
             )
             return "dirty", note, log
 
+        # Issue #1630: a release may refuse a file this version accepts, and a
+        # node restarted into that would stay down. The old process keeps
+        # running instead, whoever restarts the service.
+        try:
+            check_status, answer = await run_bounded(
+                config_check_command(environment.python, sys.argv[1:]), timeout_seconds=60
+            )
+        except (ApplyError, OSError) as exc:
+            check_status, answer = None, str(exc)
+        if check_status != 0:
+            if check_status is None:
+                # Nobody asked it, so the file may well be fine.
+                note = (
+                    f"{release.tag_name} is installed, but whether it accepts this node's configuration could "
+                    "not be checked -- restart the service yourself and see that it comes up"
+                )
+                reason = f"The check did not run: {answer}"
+            else:
+                answer = answer.strip().splitlines()[-1] if answer.strip() else (
+                    f"(no reason given, status {check_status})"
+                )
+                note = (
+                    f"{release.tag_name} is installed, but it does not accept this node's configuration -- "
+                    "correct the configuration before you restart the service"
+                )
+                reason = f"{release.tag_name} says: {answer}"
+            await lane.run(
+                lambda db: record_install(
+                    db, from_version=current_version, to_version=release.tag_name, restarting=False, note=note,
+                )
+            )
+            return "config", f"{note}. {reason}", ""
+
         def _record(db: Database) -> None:
             record_install(db, from_version=current_version, to_version=release.tag_name, restarting=False)
             record_check_outcome(db, f"installed {release.tag_name}; restart the service to run it")
@@ -715,7 +753,7 @@ async def _run_install(
 
     result, detail, log = await _run_to_completion(_install_and_record())
     if result != "installed":
-        await _fail("install", detail, log)
+        await _fail("configuration check" if result == "config" else "install", detail, log)
         return
 
     # Armed only now, and only if nothing else has claimed the node's shutdown

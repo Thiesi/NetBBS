@@ -47,6 +47,7 @@ from netbbs.net.chat_flow import (
     NAME_GATE_NOTE,
     browse_channels,
     channel_name_gate_unmet,
+    list_readable_channels_for,
     list_visible_channels_for,
 )
 from netbbs.net.file_flow import enter_file_area
@@ -648,7 +649,7 @@ async def _find_screen(
     (message body) -- `netbbs.search`'s three FTS5-backed queries, each
     already filtered to exactly what `user` can currently access (level/
     age/Community gates for boards and file areas, `netbbs.net.
-    chat_flow.list_visible_channels_for` for channels -- the identical
+    chat_flow.list_readable_channels_for` for channels -- the identical
     gates `_new_scan_screen` applies). Never touches Link: search only
     ever queries this node's own locally carried content, and the query
     text itself is never transmitted anywhere (see `netbbs.search`'s own
@@ -744,9 +745,8 @@ async def _find_screen(
             )
             next_index += 1
 
-        visible_channels = list_visible_channels_for(db, user)
         message_hits = search_channel_messages(
-            db, user, query, visible_channels=visible_channels, limit=_SEARCH_RESULT_LIMIT + 1
+            db, user, query, visible_channels=list_readable_channels_for(db, user), limit=_SEARCH_RESULT_LIMIT + 1
         )
         truncated = truncated or len(message_hits) > _SEARCH_RESULT_LIMIT
         for hit in message_hits[:_SEARCH_RESULT_LIMIT]:

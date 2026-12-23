@@ -49,6 +49,8 @@ from netbbs.digits import bounded_number
 from netbbs.link.key_rotation import KeyRotationError, rotate_offline
 from netbbs.net.confirm import prompt_yes_no
 from netbbs.auth.users import (
+    MIN_REGISTRATION_PASSWORD_LENGTH,
+    PASSWORD_TOO_SHORT,
     SYSOP_LEVEL,
     AuthError,
     User,
@@ -351,16 +353,20 @@ async def _bootstrap_first_sysop(session: Session, lane: DatabaseLane) -> User:
 
 
 async def _prompt_password(session: Session) -> str | None:
-    await session.write("Password: ")
-    first = await session.read_line(echo=False)
-    if not first:
-        return None
-    await session.write("Confirm password: ")
-    second = await session.read_line(echo=False)
-    if first != second:
-        await session.write_line("Passwords did not match -- try again.\r\n")
-        return None
-    return first
+    """The first SysOp's own password, held to the length a caller's is
+    (issue #1640). A slip asks again; Enter alone goes back."""
+    while True:
+        await write_prompt(session, f"Password (min {MIN_REGISTRATION_PASSWORD_LENGTH} characters, Enter to go back): ")
+        first = await session.read_line(echo=False)
+        if not first:
+            return None
+        if len(first) < MIN_REGISTRATION_PASSWORD_LENGTH:
+            await session.write_line(f"{PASSWORD_TOO_SHORT} Try again.")
+            continue
+        await write_prompt(session, "Confirm password: ")
+        if await session.read_line(echo=False) == first:
+            return first
+        await session.write_line("Passwords did not match. Try again.")
 
 
 async def _prompt_pubkey(session: Session) -> nacl.signing.VerifyKey | None:
