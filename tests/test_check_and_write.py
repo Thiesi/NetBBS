@@ -18,13 +18,21 @@ from netbbs import mail
 from netbbs.auth.users import SYSOP_LEVEL, create_user
 from netbbs.boards import categories as board_categories
 from netbbs.boards.boards import create_board
-from netbbs.boards.polls import PollError, PollSpec, cast_vote, get_poll, tally, update_poll, user_vote
+from netbbs.boards.polls import PollError, PollSpec, cast_vote, close_poll, get_poll, tally, update_poll, user_vote
 from netbbs.boards.posts import create_post
 from netbbs.chat import categories as channel_categories
 from netbbs.communities import create_community, delete_community
 from netbbs.files import categories as file_categories
+from netbbs.guest import set_guest_user
 from netbbs.mail_groups import LetterRecipient, send_letter
-from netbbs.moderation.roles import BoardPermission, get_grant, grant_permissions, revoke_permissions
+from netbbs.moderation.roles import (
+    BoardPermission,
+    ChannelPermission,
+    get_grant,
+    grant_everywhere,
+    grant_permissions,
+    revoke_permissions,
+)
 from netbbs.storage.database import Database
 from netbbs.timeutil import utc_iso
 
@@ -141,6 +149,31 @@ def test_a_vote_while_the_answers_change_is_not_moved_to_another_answer(db, syso
     assert tally(db, get_poll(db, seen.root_post_id)).voters == 0
 
 
+@pytest.mark.parametrize("change", ["answers", "close"])
+def test_a_right_taken_away_while_a_poll_changes_waits_for_the_change(db, sysop, alice, poll, meanwhile, change):
+    """Between the check and the lock it used to go through, and the caller
+    changed the poll without the right to."""
+    board, seen = poll
+    grant_permissions(db, alice, object_type="board", object_id=board.id, permissions=BoardPermission.EDIT,
+                      granted_by=sysop)
+    stored_when_revoked = []
+
+    def revoke(other):
+        revoke_permissions(other, alice, object_type="board", object_id=board.id, permissions=BoardPermission.EDIT,
+                           revoked_by=sysop)
+        now = get_poll(other, seen.root_post_id)
+        stored_when_revoked.append(now.closed_at is not None if change == "close" else now.options == ("No", "Yes"))
+
+    revoked = meanwhile("netbbs.boards.polls:may_manage_poll", revoke)
+    if change == "close":
+        close_poll(db, seen, sysop.id, board, closed_by=alice)
+    else:
+        update_poll(db, seen, sysop.id, board, PollSpec(("No", "Yes"), 1, seen.closes_at), changed_by=alice)
+
+    assert revoked() is None
+    assert stored_when_revoked == [True]
+
+
 # -- mailboxes ----------------------------------------------------------------
 
 
@@ -239,6 +272,27 @@ def test_two_grant_changes_at_once_both_count(db, sysop, alice, meanwhile, first
 
     assert not isinstance(result(), Exception)
     assert get_grant(db, alice, object_type="board", object_id=board.id).permissions == left
+
+
+@pytest.mark.parametrize("everywhere", [False, True])
+def test_an_account_made_the_guest_while_it_is_granted_a_right_has_it_first(db, sysop, alice, meanwhile, everywhere):
+    """The other order is refused: the guest account may not moderate."""
+    board = create_board(db, "General", creator=sysop)
+    rights_when_made_guest = []
+
+    def make_guest(other):
+        set_guest_user(other, alice)
+        rights_when_made_guest.append(other.connection.execute("SELECT COUNT(*) FROM moderator_grants").fetchone()[0])
+
+    done = meanwhile("netbbs.moderation.roles:_refuse_guest_moderator", make_guest)
+    if everywhere:
+        grant_everywhere(db, alice, board_permissions=BoardPermission.EDIT, channel_permissions=ChannelPermission.MODERATE,
+                         granted_by=sysop)
+    else:
+        _change(grant_permissions, alice, board, BoardPermission.EDIT, sysop)(db)
+
+    assert done() is None
+    assert rights_when_made_guest != [0]
 
 
 # -- deletions and their log entries --------------------------------------------

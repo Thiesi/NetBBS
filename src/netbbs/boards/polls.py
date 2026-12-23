@@ -492,23 +492,26 @@ def may_manage_poll(db: Database, poll: Poll, post_author_user_id: int | None, b
 def close_poll(db: Database, poll: Poll, post_author_user_id: int | None, board: Board, *, closed_by: User) -> str:
     """[C]lose poll: it takes no more votes from now. For its author and the
     board's moderators. Returns the closing time."""
-    if not may_manage_poll(db, poll, post_author_user_id, board, closed_by):
-        raise PollError("only the poll's author or a moderator can close it")
-    _refuse_if_board_unavailable(db, board)
-    current = get_poll(db, poll.root_post_id)
-    if current is None:
-        raise PollError("this poll no longer exists")
-    if poll_closed(db, current):
-        raise PollError("this poll is already closed")
-    now = utc_now_iso()
-    db.connection.execute(
-        "UPDATE board_polls SET closed_at = ? WHERE root_post_id = ? AND closed_at IS NULL", (now, poll.root_post_id)
-    )
-    if current.link_root_id is not None:
-        # A Linked poll's close travels as its closing date, which an edit
-        # of its post carries (`netbbs.link.polls.closing_field`).
-        db.connection.execute("UPDATE board_polls SET closes_at = ? WHERE root_post_id = ?", (now, poll.root_post_id))
-    db.connection.commit()
+    with _write_transaction(db):
+        if not may_manage_poll(db, poll, post_author_user_id, board, closed_by):
+            raise PollError("only the poll's author or a moderator can close it")
+        _refuse_if_board_unavailable(db, board)
+        current = get_poll(db, poll.root_post_id)
+        if current is None:
+            raise PollError("this poll no longer exists")
+        if poll_closed(db, current):
+            raise PollError("this poll is already closed")
+        now = utc_now_iso()
+        db.connection.execute(
+            "UPDATE board_polls SET closed_at = ? WHERE root_post_id = ? AND closed_at IS NULL",
+            (now, poll.root_post_id),
+        )
+        if current.link_root_id is not None:
+            # A Linked poll's close travels as its closing date, which an edit
+            # of its post carries (`netbbs.link.polls.closing_field`).
+            db.connection.execute(
+                "UPDATE board_polls SET closes_at = ? WHERE root_post_id = ?", (now, poll.root_post_id)
+            )
     return now
 
 
@@ -536,9 +539,9 @@ def update_poll(
     poll is open; the answers, the choice mode and the results setting only
     until the first vote (`answers_locked`). Refused for anyone but the
     author and the board's moderators."""
-    if not may_manage_poll(db, poll, post_author_user_id, board, changed_by):
-        raise PollError("only the poll's author or a moderator can change it")
     with _write_transaction(db):
+        if not may_manage_poll(db, poll, post_author_user_id, board, changed_by):
+            raise PollError("only the poll's author or a moderator can change it")
         _refuse_if_board_unavailable(db, board)
         current = get_poll(db, poll.root_post_id)
         if current is None:
