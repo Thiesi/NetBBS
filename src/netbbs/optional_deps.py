@@ -9,7 +9,7 @@ def why_unavailable(exc: ImportError, package: str, extra: str) -> str:
     otherwise reads as a missing package."""
     if isinstance(exc, ModuleNotFoundError) and exc.name == package:
         return f"{package} is not installed (pip install netbbs[{extra}])"
-    text = f"{package} is installed but can't be loaded: {exc}"
+    text = f"{package} can't be loaded: {exc}"
     if "libssl" in str(exc) or "libcrypto" in str(exc):
         text += " (on NetBSD, set LD_LIBRARY_PATH=/usr/pkg/lib; see \"SSH fails with libssl.so.3 not found\" in the SysOp Handbook)"
     return text

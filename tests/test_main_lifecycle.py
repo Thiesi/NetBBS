@@ -1143,7 +1143,7 @@ def test_no_listener_started_raises_startup_error(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("broken, said", [
     (None, "asyncssh is not installed (pip install netbbs[ssh])"),
-    ('Shared object "libssl.so.3" not found', 'asyncssh is installed but can\'t be loaded: '
+    ('Shared object "libssl.so.3" not found', 'asyncssh can\'t be loaded: '
      'Shared object "libssl.so.3" not found (on NetBSD, set LD_LIBRARY_PATH=/usr/pkg/lib'),
 ])
 def test_ssh_that_cannot_be_loaded_says_why(tmp_path, monkeypatch, caplog, broken, said):
