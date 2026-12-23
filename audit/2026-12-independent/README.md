@@ -27,7 +27,7 @@ NetBBS is a capable, pleasant BBS whose everyday journeys work: installing, call
 
 | File | Purpose |
 |---|---|
-| [FINDINGS.md](FINDINGS.md) | 25 product defects, 6 usability problems, 8 test problems, documentation errors, and unconfirmed concerns |
+| [FINDINGS.md](FINDINGS.md) | 25 product defects, 6 usability problems, 9 test problems, documentation errors, and unconfirmed concerns |
 | [RECOMMENDATIONS.md](RECOMMENDATIONS.md) | What to do, in order, with cost and verification |
 | [COVERAGE.md](COVERAGE.md) | Every feature area with its disposition, and the load measurements |
 | `regression/` | 17 tests, one or more per finding F01–F05 and F07–F13. All fail on the baseline |
@@ -53,9 +53,9 @@ Scenarios need `pyte`, `asyncssh`, `aiohttp`, and `pywinpty` for the console dri
 | Product code changed | None. No diagnostic patch is included |
 | Environment | Windows 11 build 26320, 20 cores, 64 GB, Python 3.12.10, SQLite 3.49.1 |
 | Baseline test run | 13,643 passed, 19 failed (T1), 139 skipped; `timing_sensitive`: 1 passed |
-| Final test run | @@FINAL@@ |
+| Final test run | On commit `f431088b`: 13,642 passed, 20 failed, 139 skipped; `timing_sensitive`: 1 passed. The failures are the same 19 plus one flaky test (T9), which passed in the baseline run. The 17 audit tests fail, as intended. Only Markdown and evidence files changed after that commit |
 
-**How the work was checked.** Four parallel reviews covered access control, persistence, gateways, and tests. The main audit re-ran their reproductions for every finding, and repeated the most serious through real sessions. Results marked "run once" in `FINDINGS.md` were not repeated.
+**How the work was checked.** Four parallel reviews covered access control, persistence, gateways, and tests. The main audit re-ran their reproductions for every finding, and repeated the most serious through real sessions. The real-bot half of F18 was run once. Test problems marked "run once" in `FINDINGS.md` were not repeated.
 
 **Limits.** No NetBSD, Linux, POSIX or VM doors, Zmodem client, real FTN, QWKnet or MRC hub, public Link, or long-run operation. Times come from a fast laptop with simulated callers.
 

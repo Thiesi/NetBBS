@@ -205,6 +205,7 @@ A body that starts `@VIA: OTHER` is stored by the hub as written on system OTHER
 | T6 | Medium | Ten further trust-policy refusals in the Link server can be disabled together without a new failure. `test_link_inventory_auth.py:118` passes for an unrelated reason (a stale clock) | Run once |
 | T7 | Low | Five console tests in `test_admin_flow.py` (:853, :6795, :6823, :6848, :7541) type into fields that never open, so they test nothing | Run once |
 | T8 | Low | Several tests depend on a short temporary path: `test_backup_schedule.py:586`, `test_link_key_rotation.py:351, 487` | Run once |
+| T9 | Low | `test_list_rule_width.py::test_a_narrow_file_lists_rows_fit_the_terminal` is flaky on Windows: 14 of 20 repeats had a failure. Files created in the same clock tick are listed in random order, and the test assumes upload order. With distinct times the order was always right | Run, cause confirmed |
 
 **A common cause of T4 and T6** is `pytest.raises(LinkProtocolError)` without checking the message; it occurs 54 times in one file.
 
