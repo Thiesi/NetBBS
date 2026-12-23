@@ -263,7 +263,7 @@ left a new members-only channel with nobody who could enter it or add anyone,
 and letting them in unseen.
 
 The list and the open invitations are on the channel's console screen
-(`M[e]mbers`), where a SysOp adds people, takes them off the list and
+(`[E]ntry list`), where a SysOp adds people, takes them off the list and
 withdraws invitations; someone taken off it is put out at once, as with
 `/revokeaccess`. The list opens by itself, saying why, when a channel becomes
 members-only with nobody on it.

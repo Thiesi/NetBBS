@@ -347,7 +347,7 @@ def _channel_field_specs(
             brief="Only its members may join",
             help=(
                 "When on, a caller needs to be on the channel's member list, or have an invite from "
-                "an existing member or a moderator. The Members screen adds and removes people. "
+                "an existing member or a moderator. Its entry list adds and removes people. "
                 "SysOps, and moderators who may manage its members, can enter without being listed; "
                 "everyone inside sees them come in."
             ),
@@ -362,7 +362,7 @@ def _channel_field_specs(
             help=(
                 "When on, any regular member can invite someone else, not just a moderator/"
                 "SysOp. Most relevant when Members-only is also on: without it, only they and "
-                "the Members screen let anyone new in."
+                "the entry list let anyone new in."
             ),
             section="Membership",
         ),
@@ -719,7 +719,7 @@ async def _channel_screen(
             )
             actions = [
                 DetailAction("d", menu_key("D", "elete"), _act(_delete), brief="Permanently remove this channel"),
-                DetailAction("e", menu_key("E", "mbers", prefix="M"), _act(_members), brief="Who is on its list or invited"),
+                DetailAction("e", menu_key("E", "ntry list"), _act(_members), brief="Its members and who is invited"),
                 DetailAction("r", menu_key("R", "estrictions"), _act(_restrictions), brief="Active mutes and bans"),
                 DetailAction("h", menu_key("H", "istory"), _act(_history), brief="Its moderators and what they did"),
                 DetailAction("n", menu_key("N", "otices"), _act(_announcements),
@@ -1109,7 +1109,7 @@ async def _channel_restrictions_screen(session: Session, lane: DatabaseLane, act
 async def _channel_members_screen(
     session: Session, lane: DatabaseLane, actor: User, channel: Channel, *, chat_hub: ChatHub | None,
 ) -> None:
-    """`M[e]mbers` (issue #1629): the channel's member list and the
+    """`[E]ntry list` (issue #1629): the channel's member list and the
     invitations still open, where a SysOp adds and removes people without
     being in the channel. It opens by itself when a channel becomes
     members-only with nobody on its list, which no caller could enter."""
@@ -1164,7 +1164,7 @@ async def _channel_members_screen(
             name_of=lambda e: e.username,
             stable_id_of=lambda e: -e.user_id if e.invited else e.user_id,
             description_of=_about,
-            title="Members", preamble=preamble,
+            title="Entry list", preamble=preamble,
             help_about=(
                 "The people on this channel's member list, then those invited who have not come in yet. "
                 "Picking one asks, then takes them off the list or withdraws the invitation. SysOps, and "

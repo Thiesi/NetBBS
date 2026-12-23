@@ -1481,7 +1481,7 @@ ordinary copy of its own:
 1. Open **Content ▸ Chat channels**, press <kbd>C</kbd> **Create** or choose
    the channel, set **Members-only** to yes and save.
 2. If nobody is on the channel's member list, the list opens and says so. You
-   can open it at any time with <kbd>E</kbd> **Members** on the channel's
+   can open it at any time with <kbd>E</kbd> **Entry list** on the channel's
    screen.
 3. Press <kbd>A</kbd> **Add a member** and choose the account. Repeat for
    everyone the channel is for.
