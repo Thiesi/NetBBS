@@ -41,7 +41,7 @@ from netbbs.files.diz import (
     MAX_DESCRIPTION_LINES,
     normalize_description,
 )
-from netbbs.files.storage import move_temp_file_into_storage, read_bytes, store_bytes
+from netbbs.files.storage import move_temp_file_into_storage, read_bytes, storage_path_for, store_bytes
 from netbbs.communities import require_read_gate, require_write_gate
 from netbbs.moderation import BoardPermission, has_permission, record_action
 from netbbs.permissions import require_level
@@ -299,7 +299,7 @@ def get_file(db: Database, file_id: str) -> FileEntry:
     row = db.connection.execute("SELECT * FROM files WHERE file_id = ?", (file_id,)).fetchone()
     if row is None:
         raise FileEntryError(f"no such file: {file_id!r}")
-    return _row_to_file_entry(row)
+    return _row_to_file_entry(db, row)
 
 
 _DEFAULT_PAGE_SIZE = 5
@@ -403,7 +403,7 @@ def list_files_page(
             """,
             (area.id, created_at, file_id, limit),
         ).fetchall()
-        entries = [_row_to_file_entry(row) for row in rows]
+        entries = [_row_to_file_entry(db, row) for row in rows]
     elif before is not None:
         created_at, file_id = before
         rows = db.connection.execute(
@@ -415,7 +415,7 @@ def list_files_page(
             """,
             (area.id, created_at, file_id, limit),
         ).fetchall()
-        entries = [_row_to_file_entry(row) for row in reversed(rows)]
+        entries = [_row_to_file_entry(db, row) for row in reversed(rows)]
     else:
         rows = db.connection.execute(
             """
@@ -426,7 +426,7 @@ def list_files_page(
             """,
             (area.id, limit),
         ).fetchall()
-        entries = [_row_to_file_entry(row) for row in reversed(rows)]
+        entries = [_row_to_file_entry(db, row) for row in reversed(rows)]
 
     if not entries:
         return _with_pinned_files(
@@ -810,7 +810,7 @@ def list_pending_files(
             """,
             (area.id, requesting_user.id, cap),
         ).fetchall()
-    return [_row_to_file_entry(row) for row in rows]
+    return [_row_to_file_entry(db, row) for row in rows]
 
 
 def count_pending_files(db: Database, area: FileArea) -> int:
@@ -836,7 +836,7 @@ def list_node_pending_files(db: Database, *, requesting_user: User, limit: int) 
         """,
         (limit,),
     ).fetchall()
-    return [_row_to_file_entry(row) for row in rows]
+    return [_row_to_file_entry(db, row) for row in rows]
 
 
 def list_expired_files(db: Database, area: FileArea, *, requesting_user: User) -> list[FileEntry]:
@@ -870,7 +870,7 @@ def list_expired_files(db: Database, area: FileArea, *, requesting_user: User) -
         "SELECT * FROM files WHERE area_id = ? AND status = 'expired' ORDER BY created_at, file_id",
         (area.id,),
     ).fetchall()
-    return [_row_to_file_entry(row) for row in rows]
+    return [_row_to_file_entry(db, row) for row in rows]
 
 
 def expired_file_purge_at(db: Database, area: FileArea, entry: FileEntry) -> str | None:
@@ -908,7 +908,7 @@ def list_pinned_files(
         """,
         (area.id, limit),
     ).fetchall()
-    return [_row_to_file_entry(row) for row in rows]
+    return [_row_to_file_entry(db, row) for row in rows]
 
 
 def _require_area_permission(
@@ -990,7 +990,7 @@ def _sweep_expired_files(db: Database, area: FileArea) -> None:
         reindex_file(db, area.id, file_id)
 
 
-def _row_to_file_entry(row: sqlite3.Row) -> FileEntry:
+def _row_to_file_entry(db: Database, row: sqlite3.Row) -> FileEntry:
     return FileEntry(
         id=row["id"],
         file_id=row["file_id"],
@@ -999,7 +999,10 @@ def _row_to_file_entry(row: sqlite3.Row) -> FileEntry:
         description=row["description"],
         size_bytes=row["size_bytes"],
         sha256=row["sha256"],
-        storage_path=row["storage_path"],
+        # Worked out from where this database is now. The stored column holds
+        # where it was at upload: after a restore to another path that is a
+        # directory that is gone, or the original node's (issue #1618).
+        storage_path=str(storage_path_for(db, row["sha256"])),
         uploader_user_id=row["uploader_user_id"],
         uploader_label=row["uploader_label"],
         uploader_fingerprint=row["uploader_fingerprint"],

@@ -149,7 +149,7 @@ def open_ref(db: Database, user: User, ref: FileRef) -> OpenedRef:
     row = db.connection.execute("SELECT * FROM files WHERE file_id = ?", (ref.file_id,)).fetchone()
     if row is None:
         return OpenedRef(ref, GONE)
-    entry = _row_to_file_entry(row)
+    entry = _row_to_file_entry(db, row)
     area = _visible_area(db, entry.area_id)
     if area is None:
         return OpenedRef(ref, GONE)
@@ -177,7 +177,7 @@ def attachable_files(db: Database, user: User, area: FileArea) -> list[FileEntry
         "SELECT * FROM files WHERE area_id = ? AND status = 'approved' ORDER BY created_at DESC, file_id DESC LIMIT ?",
         (area.id, ATTACHABLE_LIST_LIMIT),
     ).fetchall()
-    entries = [_row_to_file_entry(row) for row in rows]
+    entries = [_row_to_file_entry(db, row) for row in rows]
     return [entry for entry in entries if not _past_its_age(entry, area)]
 
 
