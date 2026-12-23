@@ -49,7 +49,6 @@ CHECK_INTERVAL = 60.0
 MIN_CALL_GAP = 900.0
 MAINTENANCE_INTERVAL = 24 * 3600.0
 MAX_UPLOAD_TRIES = 8  # smaller packets offered in one call to a hub that refuses the size
-MAX_PASSED = 50  # single messages passed over in one call to a hub that may be out of room
 
 
 def retry_after(failures: int, ceiling: float) -> float:
@@ -177,17 +176,24 @@ class QwknetMailer:
         size_is_known = False  # the hub took a packet, or refused one for its size and nothing else
         held = 0
         # Single messages refused by a hub that may only be out of room. They
-        # are held once it takes a packet behind them, which shows it is not.
+        # are held once it takes a packet behind them: it has room, if perhaps
+        # little.
         passed: list[UplinkRep] = []
 
         async def taken(outgoing: UplinkRep) -> None:
             nonlocal size_is_known, held
             size_is_known = True
-            for rep in passed:
-                await self._lane.run(hold_oversized_upload, network, rep)
+
+            def record(db) -> None:
+                for rep in passed:
+                    hold_oversized_upload(db, network, rep)
+                confirm_uplink(db, network.id, outgoing.upto)
+
+            # One job, which a cancelled call finishes too: the hub has the
+            # packet, and it must not be sent again.
+            await self._lane.run(record)
             held += len(passed)
             passed.clear()
-            await self._lane.run(confirm_uplink, network.id, outgoing.upto)
 
         tries = 0
         while True:
@@ -211,7 +217,7 @@ class QwknetMailer:
                         await self._lane.run(hold_oversized_upload, network, outgoing)
                         held += 1
                         network = await self._lane.run(get_network, network.id) or network
-                if tries >= MAX_UPLOAD_TRIES or len(passed) >= MAX_PASSED:
+                if tries >= MAX_UPLOAD_TRIES:
                     line = self._failed(network, exc)
                     break
             except TransportError as exc:

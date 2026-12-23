@@ -8,6 +8,7 @@ import asyncio
 import ftplib
 import io
 import random
+import threading
 import zipfile
 from dataclasses import replace
 
@@ -21,6 +22,7 @@ from netbbs.qwknet import exchange
 from netbbs.qwknet.exchange import (
     build_node_packet,
     build_uplink_rep,
+    hold_oversized_upload,
     list_held,
     queue_post_if_qwknet,
     toss_hub_packet,
@@ -300,6 +302,51 @@ def test_a_post_an_ftp_hub_never_takes_is_held_once_it_took_a_later_one(node, hu
     assert delivered(hub, taken) == ["One", "Three"]
     (held,) = list_held(node.db, node.network.id)
     assert "'Huge' by Carrier" in held.reason
+
+
+def test_a_call_cancelled_once_the_hub_took_a_packet_does_not_send_it_again(node, monkeypatch):
+    for index, size in enumerate([120_000, 120_000, 500]):
+        node.write(noise(index, size), f"Post {index}")
+    lane = DatabaseLane(node.db.path)
+    holding, cancelled = threading.Event(), threading.Event()
+
+    def hold(*args):
+        holding.set()
+        cancelled.wait(10)
+        hold_oversized_upload(*args)
+
+    monkeypatch.setattr("netbbs.qwknet.mailer.hold_oversized_upload", hold)
+
+    async def call(network, rep, toss, *, on_uploaded=None):
+        if len(rep) > 70_000:
+            raise PacketTooLarge("552", maybe_full=True)
+        recording = asyncio.ensure_future(on_uploaded())
+        assert await asyncio.to_thread(holding.wait, 10)
+        recording.cancel()
+        await asyncio.sleep(0)
+        cancelled.set()
+        await recording
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(QwknetMailer(lane, call=call).poll(get_network(node.db, node.network.id)))
+    finally:
+        lane.close()
+    assert build_uplink_rep(node.db, get_network(node.db, node.network.id)).data is None
+    (held,) = list_held(node.db, node.network.id)
+    assert held.count == 2
+
+
+def test_many_large_posts_in_a_row_do_not_block_the_queue(node, hub):
+    for index in range(55):
+        node.write(noise(index, 100_000), f"Large {index}")
+    node.write(noise(99, 500), "Small")
+    poll, taken, lane = ftp_poll(node, [70_000])
+    try:
+        assert poll() == "55 too large for the hub, held; sent 1; nothing waiting"
+    finally:
+        lane.close()
+    assert delivered(hub, taken) == ["Small"]
 
 
 @pytest.mark.parametrize("refusal", ["413", "552"])
