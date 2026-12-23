@@ -1471,6 +1471,73 @@ def test_restore_rebases_managed_dns_credential_to_a_different_database_stem(
     assert not (target_db.parent / f"{db_path.stem}_managed_dns_previous_credential").exists()
 
 
+def test_restore_under_another_database_name_keeps_the_host_key_and_artwork(tmp_path, db_path, identity_dir):
+    """They are named after the database, so under a new name the node
+    generated a new host key and showed no artwork (issue #1618)."""
+    _seed_full_node(db_path, identity_dir)
+    captured = {
+        path.name[len(db_path.stem):]: path.read_bytes()
+        for path in backup_module._extra_artifact_paths(db_path) if path.exists()
+    }
+    assert len(captured) == 10
+    source = create_backup(db_path=db_path, identity_dir=identity_dir, destination=tmp_path / "bk")
+    target_db = tmp_path / "restored" / "renamed.db"
+
+    restore_backup(source=source, db_path=target_db, identity_dir=tmp_path / "restored-identity")
+
+    restored = {
+        path.name[len(target_db.stem):]: path.read_bytes()
+        for path in backup_module._extra_artifact_paths(target_db) if path.exists()
+    }
+    assert restored == captured
+    assert not list(target_db.parent.glob(f"{db_path.stem}_*"))
+
+
+@pytest.mark.parametrize("original", ["gone", "still there"])
+def test_a_restored_node_serves_its_own_files_everywhere(tmp_path, original):
+    """Each reader used the absolute path stored at upload: gone after a
+    restore to another host, and the original node's own copy after a drill
+    on the same one (issue #1618)."""
+    from types import SimpleNamespace
+
+    from netbbs.auth.users import create_user
+    from netbbs.file_refs import AVAILABLE, open_ref, ref_for_entry
+    from netbbs.files.areas import create_file_area
+    from netbbs.files.entries import download_file, get_file, upload_file
+    from netbbs.ftn.freq import _servable_files
+    from netbbs.ftn.outbound import source_path
+    from netbbs.link.file_transfer import build_chunk_for_serving
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    db = Database(old / "netbbs.db")
+    sysop = create_user(db, "sysop", password="hunter2pw", user_level=255)
+    area = create_file_area(db, "Files", creator=sysop)
+    file_id = upload_file(db, area, sysop, "readme.txt", b"hello").file_id
+    db.close()
+    bootstrap_node_identity("n").save(old / "identity")
+    create_backup(db_path=old / "netbbs.db", identity_dir=old / "identity", destination=tmp_path / "bk")
+    restore_backup(source=tmp_path / "bk", db_path=new / "node.db", identity_dir=new / "identity")
+    if original == "gone":
+        shutil.rmtree(old)
+    else:
+        for blob in (old / "netbbs_files").glob("??/*"):
+            blob.write_bytes(b"other")
+
+    db = Database(new / "node.db")
+    try:
+        entry = get_file(db, file_id)
+        assert download_file(entry) == b"hello"
+        assert Path(entry.storage_path).is_relative_to(new)
+        assert open_ref(db, sysop, ref_for_entry(entry, area)).state == AVAILABLE
+        assert build_chunk_for_serving(db, file_id=file_id, chunk_index=0, max_chunk_size=64)[0] == b"hello"
+        assert [Path(file.path).read_bytes() for file in _servable_files(db, [area])] == [b"hello"]
+        queued = SimpleNamespace(file_id=file_id, path=None)
+        assert source_path(db, queued).read_bytes() == b"hello"
+    finally:
+        db.close()
+
+
 def test_restore_backup_no_staging_or_state_files_left_behind_on_success(tmp_path, db_path, identity_dir):
     _seed_full_node(db_path, identity_dir)
     destination = tmp_path / "backup1"
