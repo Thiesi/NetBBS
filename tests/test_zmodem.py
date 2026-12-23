@@ -1039,17 +1039,29 @@ def test_a_fast_upload_leaves_others_their_turns(tmp_path):
 
 
 def test_a_slow_steady_upload_is_not_stalled(monkeypatch, tmp_path):
-    """The idle limit runs from the last byte, not from the subpacket's start."""
-    monkeypatch.setattr(zmodem_module, "_BULK_IDLE_TIMEOUT", 1.0)
+    """The idle limit runs from the last byte, not from the subpacket's start.
+
+    The test moves the loop's clock itself, so a slow host changes nothing."""
+    monkeypatch.setattr(zmodem_module, "_BULK_IDLE_TIMEOUT", 1000.0)
 
     async def scenario():
+        loop = asyncio.get_running_loop()
+        real_time, moved = loop.time, 0.0
+        monkeypatch.setattr(loop, "time", lambda: real_time() + moved)
+
+        async def let_the_loop_turn():
+            for _ in range(20):
+                await asyncio.sleep(0)
+
         sender, receiver = _session_pair()
         packet = asyncio.create_task(zmodem_module._read_subpacket(receiver))
-        started = asyncio.get_running_loop().time()
+        await let_the_loop_turn()
         for byte in _subpacket16(b"slowly", ZCRCW):
-            await asyncio.sleep(0.2)
+            moved += 600.0
+            await let_the_loop_turn()  # a timer that is due goes off here
             await sender.write_raw(bytes([byte]))
+            await let_the_loop_turn()
         assert await packet == (b"slowly", ZCRCW)
-        assert asyncio.get_running_loop().time() - started > 1.0
+        assert moved > 5000.0
 
     asyncio.run(scenario())

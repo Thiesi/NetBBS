@@ -38,7 +38,7 @@ client could complete a transfer with it:
   it can't turn into keystrokes on the next screen.
 - **Cancelling.** Five CAN (Ctrl-X) bytes in a row from the caller
   cancel a transfer, and a transfer NetBBS gives up on sends the
-  terminal the usual CAN×10, BS×10 so its side stops too.
+  terminal `*`, CAN×10, BS×11 so its side stops too.
 
 **Still deliberately scoped down:**
 
