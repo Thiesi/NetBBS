@@ -25,7 +25,7 @@ import time
 import uuid
 from pathlib import Path
 
-from netbbs.files.storage import storage_root
+from netbbs.files.storage import storage_root, sync_directory
 from netbbs.storage.database import Database
 
 _logger = logging.getLogger(__name__)
@@ -62,7 +62,7 @@ def keep(directory: Path, details: dict, data: bytes) -> Path:
             os.fsync(handle.fileno())
         path = directory / f"{name}{_SUFFIX}"
         os.replace(partial, path)
-        _sync_directory(directory)
+        sync_directory(directory)
         return path
     except SpoolError:
         raise
@@ -81,17 +81,6 @@ def _bytes_in(directory: Path) -> int:
                 if entry.is_file():
                     used += os.stat(entry.path).st_size
     return used
-
-
-def _sync_directory(directory: Path) -> None:
-    """Make the rename itself durable. Windows can't open a directory."""
-    if os.name == "nt":
-        return
-    handle = os.open(directory, os.O_RDONLY)
-    try:
-        os.fsync(handle)
-    finally:
-        os.close(handle)
 
 
 def settle(path: Path | None) -> None:

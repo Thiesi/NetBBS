@@ -43,7 +43,9 @@ from netbbs.storage.database import Database
 # `files` row is ever inserted -- see entries.py's module docstring) --
 # a blob can be transiently "orphaned" for the brief window between
 # those two steps. An hour is comfortably longer than any real upload
-# could take.
+# could take. Storing content that is already there renews the blob's
+# modification time (`storage._reuse_stored_file`), so this covers an old
+# orphan that is about to be referenced again as well.
 _DEFAULT_MIN_AGE_SECONDS = 3600.0
 
 
@@ -65,6 +67,10 @@ class GCReport:
 def _live_sha256_hashes(db: Database) -> set[str]:
     rows = db.connection.execute("SELECT DISTINCT sha256 FROM files").fetchall()
     return {row["sha256"] for row in rows}
+
+
+def _is_referenced(db: Database, sha256: str) -> bool:
+    return db.connection.execute("SELECT 1 FROM files WHERE sha256 = ? LIMIT 1", (sha256,)).fetchone() is not None
 
 
 def _is_content_addressed_name(name: str) -> bool:
@@ -104,7 +110,9 @@ def reclaim_orphaned_blobs(
     fresh upload landing mid-sweep with byte-identical content (and
     therefore the same sha256) could have its blob deleted out from
     under its brand-new reference to the shortest practical span,
-    rather than the whole scan-plus-delete pass.
+    rather than the whole scan-plus-delete pass. Its age is read after
+    that, last of all: a reused blob is renewed before its reference
+    exists, so whichever of the two has happened is seen.
     """
     orphans = find_orphaned_blobs(db)
     now = time.time()
@@ -113,6 +121,8 @@ def reclaim_orphaned_blobs(
     skipped_recent = 0
     errors: list[str] = []
     for path in orphans:
+        if not dry_run and _is_referenced(db, path.name):
+            continue  # became referenced since the initial scan -- leave it alone
         try:
             stat = path.stat()
         except OSError as exc:
@@ -121,8 +131,6 @@ def reclaim_orphaned_blobs(
         if now - stat.st_mtime < min_age_seconds:
             skipped_recent += 1
             continue
-        if not dry_run and path.name in _live_sha256_hashes(db):
-            continue  # became referenced since the initial scan -- leave it alone
         reclaimable_blobs += 1
         reclaimable_bytes += stat.st_size
         if not dry_run:

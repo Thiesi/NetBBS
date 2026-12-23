@@ -265,7 +265,8 @@ the question and the body introduces it.
 ### 6.2 File areas
 
 Local file metadata lives in SQLite; file bytes use content-addressed filesystem
-storage. Areas support permissions, moderation, expiry, and two transfer paths
+storage. A file is written elsewhere and renamed into place, so a write that
+failed is never taken for the content later (issue #1619). Areas support permissions, moderation, expiry, and two transfer paths
 (issue #475).
 
 **Zmodem** on byte-capable transports, for terminals that implement it —

@@ -197,7 +197,7 @@ operation, never a DB-only one.
 **Mechanism**: a new `netbbs.backup` module (synchronous, path-based — no
 `Database` wrapper needed, since a backup must be safely takeable against a
 *live, running* node, not only an offline one) with two entry points, plus a
-`python -m netbbs.backup {create,restore}` CLI in the same spirit as
+`python -m netbbs.backup {create,verify,restore}` CLI in the same spirit as
 `python -m netbbs.admin`. `create_backup` is also exposed through the live
 SysOp `[K] Backup` screen: it uses the running node's effective database and
 identity paths, chooses a fresh timestamped directory under the backup
@@ -256,7 +256,7 @@ Copying backups off the machine, and encrypting them, remain the SysOp's.
    database afterward. Any detected overlap with a credential/name transition
    retries the bounded collection, so a backup cannot pair one transition generation's
    database with another generation's bearer secrets.
-2. **Content blobs**: `shutil.copytree` of the blob root into
+2. **Content blobs**: a copy of the blob root into
    `destination/files/`, `.incoming/` excluded. Must run strictly *after*
    step 1, not before or concurrently — this is what makes the DB-then-
    blobs ordering below actually safe, not just a stated convention:
@@ -269,7 +269,8 @@ Copying backups off the machine, and encrypting them, remain the SysOp's.
    landed in between (harmless — an orphaned blob a future GC pass could
    still reclaim, never a dangling reference). Reversing the order would
    risk the opposite, genuinely broken case: a DB snapshot referencing a
-   blob the copy hadn't reached yet.
+   blob the copy hadn't reached yet. What the order cannot rule out is
+   described under *Stored files a backup lacks*, below.
 3. **Node identity, SSH host key, and every banner/masthead singleton**
    (welcome banner, main-menu masthead, logoff banner, both new-account
    banners): plain file copies (each is either static after creation or
@@ -292,6 +293,35 @@ uses) — for the SysOp Backup screen and dashboard status (letter `K` for
 required for restore itself. A live-node screen can create another complete
 backup; standalone `python -m netbbs.admin` remains status-only because it
 does not own the running node's effective identity path.
+
+**Stored files a backup lacks (issue #1620).** The database can list a file
+whose content is not there to copy. Three cases, told apart by asking the live
+database again after the copy:
+
+- *Missing or damaged on the node's disk.* The backup is made anyway: one lost
+  file must not cost the SysOp the other thousands. It is named wherever the
+  result is shown (the CLI, the Backup screen, the node log for a scheduled
+  run), counted in the backup history, and recorded in the manifest. A damaged
+  blob is left out rather than copied, because restore refuses an archive with
+  one in it.
+- *Deleted on the node while the backup ran.* No fault, and no warning. The
+  manifest records it so that a later check knows as well.
+- *Not there when the copy came past, but there now.* It is copied then.
+
+Restore puts such a backup in place and names the files it has no content for.
+
+**A failed backup leaves nothing behind.** Whatever stops `create_backup` after
+it made its directory, the directory goes, and the same destination can be used
+again.
+
+**`verify` checks a finished backup without restoring it (issue #1620).** It
+makes every check a restore makes before it touches anything (§13.10), lists
+all problems instead of stopping at the first, and adds one: every file the
+database lists is present and matches its hash. A listed file recorded as
+deleted during the backup does not count. It exits non-zero on any problem. It
+needs no node and changes nothing in the backup, not even SQLite's side files
+beside the snapshot. Door installation copies carry no checksums and are not
+checked. Backups made before this existed verify and restore as before.
 
 `restore_backup(*, source, db_path, identity_dir)` reverses each of the
 copies above -- **superseded by §13.10's staged/validated workflow (issue
