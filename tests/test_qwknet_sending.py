@@ -219,7 +219,7 @@ def test_one_message_the_hub_never_takes_is_held_and_the_rest_go_on(node, hub):
     lines = []
     while not lines or not lines[-1].endswith("sent nothing; nothing waiting"):
         lines.append(poll())
-    assert any("1 too large for the hub, held" in line for line in lines)
+    assert any("1 too large for the hub, not sent" in line for line in lines)
     assert delivered(hub, taken) == ["One", "Three"]
     (held,) = list_held(node.db, node.network.id)
     assert held.conference is None and "'Huge' by Carrier" in held.reason
@@ -289,7 +289,7 @@ def test_a_post_an_ftp_hub_never_takes_is_held_once_it_took_a_later_one(node, hu
     assert poll() == "1 refused, offered again next time; sent nothing; nothing waiting"
     assert list_held(node.db, node.network.id) == []
     node.write(noise(3, 500), "Three")
-    assert poll() == "1 too large for the hub, held; sent 1; nothing waiting"
+    assert poll() == "1 too large for the hub, not sent; sent 1; nothing waiting"
     assert poll() == "sent nothing; nothing waiting"
     assert delivered(hub, taken) == ["One", "Three"]
     (held,) = list_held(node.db, node.network.id)
@@ -334,8 +334,32 @@ def test_many_large_posts_in_a_row_do_not_block_the_queue(node, hub, ftp_hub):
         node.write(noise(index, 100_000), f"Large {index}")
     node.write(noise(99, 500), "Small")
     poll, taken = ftp_hub([70_000])
-    assert poll() == "55 too large for the hub, held; sent 1; nothing waiting"
+    assert poll() == "55 too large for the hub, not sent; sent 1; nothing waiting"
     assert delivered(hub, taken) == ["Small"]
+
+
+def test_a_call_cancelled_while_the_database_is_busy_still_records_what_the_hub_took(node):
+    node.write("Hi")
+    lane = DatabaseLane(node.db.path)
+    busy = threading.Event()
+
+    async def call(network, rep, toss, *, on_uploaded=None):
+        other = asyncio.ensure_future(lane.run(lambda db: busy.wait(10)))
+        recording = asyncio.ensure_future(on_uploaded())
+        await asyncio.sleep(0.05)  # it waits behind the other job
+        recording.cancel()
+        await asyncio.sleep(0.05)
+        busy.set()
+        await other
+        await recording
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(QwknetMailer(lane, call=call).poll(get_network(node.db, node.network.id)))
+    finally:
+        busy.set()
+        lane.close()
+    assert build_uplink_rep(node.db, get_network(node.db, node.network.id)).data is None
 
 
 @pytest.mark.parametrize("refusal", ["413", "552"])
@@ -366,8 +390,8 @@ def test_an_ftp_hub_with_a_size_limit_gets_smaller_packets(node, hub, ftp_hub):
     for index, subject in enumerate(subjects):
         node.write(noise(index, 30_000), subject)
     poll, taken = ftp_hub([MIN_REP_KIB * 1024])
-    while poll() != "sent nothing; nothing waiting":
-        pass
+    lines = [poll() for _ in range(9)]
+    assert lines[-1] == "sent nothing; nothing waiting"
     assert len(taken) > 1 and delivered(hub, taken) == subjects
 
 

@@ -189,9 +189,14 @@ class QwknetMailer:
                     hold_oversized_upload(db, network, rep)
                 confirm_uplink(db, network.id, outgoing.upto)
 
-            # One job, which a cancelled call finishes too: the hub has the
-            # packet, and it must not be sent again.
-            await self._lane.run(record)
+            # Done even if the call is cancelled now: the hub has the packet,
+            # and it must not be sent again.
+            recording = asyncio.ensure_future(self._lane.run(record))
+            try:
+                await asyncio.shield(recording)
+            except asyncio.CancelledError:
+                await asyncio.gather(recording, return_exceptions=True)
+                raise
             held += len(passed)
             passed.clear()
 
@@ -228,7 +233,7 @@ class QwknetMailer:
         if passed and not line.startswith("failed"):
             line = f"{len(passed)} refused, offered again next time; {line}"
         if held:
-            line = f"{held} too large for the hub, held; {line}"
+            line = f"{held} too large for the hub, not sent; {line}"
         await self._lane.run(record_poll, network.id, line)
         return line
 
