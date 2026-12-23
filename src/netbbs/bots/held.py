@@ -155,7 +155,7 @@ def may_enter(db: Database, channel: Channel, user: User) -> bool:
     """Whether `user` could enter `channel` now -- `_authorize_channel_entry`'s
     gates without its side effect of accepting a pending invitation."""
     from netbbs.attestation import meets_name_requirement
-    from netbbs.chat import has_pending_invitation, is_banned, is_member
+    from netbbs.chat import has_pending_invitation, is_banned, may_enter_without_invitation
     from netbbs.communities import get_effective_name_requirement, resource_age_gate
     from netbbs.permissions import meets_level
     if is_banned(db, channel, user) is not None:
@@ -164,7 +164,7 @@ def may_enter(db: Database, channel: Channel, user: User) -> bool:
         return False
     if not meets_name_requirement(db, user, get_effective_name_requirement(db, channel)):
         return False
-    return not channel.members_only or is_member(db, channel, user) or has_pending_invitation(db, channel, user)
+    return may_enter_without_invitation(db, channel, user) or has_pending_invitation(db, channel, user)
 
 
 def _sender_columns(sender: dict) -> tuple[int | None, str | None, str]:

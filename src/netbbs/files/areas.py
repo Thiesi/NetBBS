@@ -241,6 +241,13 @@ def get_file_area_by_area_id(db: Database, area_id: str) -> FileArea | None:
     return _row_to_file_area(row) if row is not None else None
 
 
+def current_file_area(db: Database, area: FileArea) -> FileArea | None:
+    """`area` as it is stored now, hidden or not, or `None` once it is gone
+    (issue #1625): the file-area counterpart of `boards.current_board`."""
+    row = db.connection.execute("SELECT * FROM file_areas WHERE area_id = ?", (area.area_id,)).fetchone()
+    return None if row is None else _row_to_file_area(row)
+
+
 def list_file_areas(db: Database, *, order_by: str = "sysop") -> list[FileArea]:
     """
     List all file areas. Pinned areas always sort first, then the rest in

@@ -146,6 +146,7 @@ async def edit_ansi_art(
     unicode_style: bool = False,
     collapsed: bool = False,
     offer_recovery: bool = True,
+    keep_draft: bool = False,
 ) -> bytes | None:
     """
     Run a WYSIWYG ANSI art editing session against `session`, returning
@@ -164,6 +165,10 @@ async def edit_ansi_art(
     already made it with its own Resume/Discard/Back choice (a board's art
     post, issue #711): nothing is asked, `initial_bytes` is loaded, and a
     draft on disk stays until this session's autosave or save replaces it.
+
+    `keep_draft` (issue #1624) is for a caller that shows the drawing again
+    before storing it: saving writes it to the draft instead of deleting the
+    draft, and the caller deletes it once the drawing is posted or discarded.
     """
     buffer = ScreenBuffer(width, height)
 
@@ -197,6 +202,15 @@ async def edit_ansi_art(
     autosave_task = asyncio.create_task(
         _autosave_loop(state, draft_path, autosave_interval_seconds)
     )
+
+    def _finish() -> bytes:
+        result = _saved_bytes(buffer, loaded_sauce)
+        if keep_draft:
+            _write_draft(state, draft_path)
+        else:
+            _delete_draft(draft_path)
+        return result
+
     try:
         previous = buffer.snapshot()
         await session.write_art(full_render_ansi(previous))
@@ -210,9 +224,7 @@ async def edit_ansi_art(
                     return None
                 outcome = await _confirm_quit(session)
                 if outcome == "save":
-                    result = _saved_bytes(buffer, loaded_sauce)
-                    _delete_draft(draft_path)
-                    return result
+                    return _finish()
                 if outcome == "discard":
                     _delete_draft(draft_path)
                     return None
@@ -231,9 +243,7 @@ async def edit_ansi_art(
                 continue
 
             if key.kind == EditorKeyKind.CTRL and key.char == "o":
-                result = _saved_bytes(buffer, loaded_sauce)
-                _delete_draft(draft_path)
-                return result
+                return _finish()
 
             if key.kind == EditorKeyKind.CTRL and key.char == "l":
                 # Ctrl+L repaints everything, as it does at every picker

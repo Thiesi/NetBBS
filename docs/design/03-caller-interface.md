@@ -614,6 +614,13 @@ editor) instead keep it, and return without committing. Both editors keep a
 draft as it is typed -- the fullscreen editor by its autosave, the line
 editor on every change -- so a dropped connection keeps the text too.
 
+A finished text is still a draft on the review screen (issue #1624): it is
+deleted when the post is stored, when the letter is sent, or when the caller
+discards it, and not when the editor hands it over. What review changes --
+subject, body, recipient -- is kept with it, and a refused post or send leaves
+it in place. A line dropped on review, or a caller sent away from the board,
+loses nothing.
+
 Every draft slot belongs to one composition, and a draft is only ever
 offered for the composition it belongs to (issue #814): a board's new post
 (one per caller and board), a reply to one post, an edit of one post, a
@@ -628,7 +635,7 @@ lost its quote to it, and "Keep draft & exit" answered "Message cancelled."
 
 A letter's To and Subject are kept beside its text in a `.fields` file (JSON:
 `to`, `reply_address`, `subject`), written before the editor opens and again
-before review's `[E]dit body` reopens it, so the letter resumes addressed as it was
+whenever review changes one, so the letter resumes addressed as it was
 left -- a Link reply to its stored `user@<fingerprint>`. The mail screen shows a
 kept new letter ("You have an unfinished letter to bob: Lunch?") and a
 `[D]raft` entry (resume, delete, or leave it); `[C]ompose` while one exists,
@@ -637,14 +644,16 @@ asking anything, `[D]iscard` there deleting the draft and starting afresh.
 A resumed letter opens on the compose screen with To and Subject shown and
 the editor on its text. A body-only `mail_<id>.draft` from before #814 becomes
 the caller's new letter and asks for To and Subject when resumed. A board
-post's draft keeps only its text; its subject is asked again.
+post's draft keeps its subject the same way, and its subject prompt opens on
+it when resumed. Attached files, a poll's answers and the choice of further
+boards are not kept.
 
 A board with a saved new-post draft for the caller shows a notice and a
 `[D]raft` entry on its own menu (resume, discard, or leave it) instead of
 interrupting entry with a question; `[P]ost` while such a draft exists goes
 through the same resume/discard choice. Re-opening a specific post for edit,
 or replying to the same post again, offers to resume its own saved draft
-through the editor's recovery prompt. Callers that never opt into a draft
+before the subject prompt, since the subject is part of it. Callers that never opt into a draft
 target keep the discard-only behavior -- `/exit`/`/quit` are not recognized
 there at all. The fullscreen editor's Ctrl+G help says where a kept draft is
 offered again.

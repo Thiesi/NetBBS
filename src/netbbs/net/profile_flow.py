@@ -92,6 +92,7 @@ from netbbs.net.composition import edit_line_body
 from netbbs.net.confirm import prompt_yes_no
 from netbbs.net.draft_storage import drafts_directory
 from netbbs.net.editor_preference import fullscreen_editor_enabled, set_fullscreen_editor_enabled
+from netbbs.net.live_access import recheck_visits
 from netbbs.net.mail_flow import mail_blocked_notice, mail_open_to, mail_someone
 from netbbs.net.menu_description_preference import menu_description_level, set_menu_description_level
 from netbbs.net.notices import announce, announce_line, pending_notice_rows, take_notices, write_notices
@@ -2843,6 +2844,7 @@ async def _revoke_one(
     except AttestationError as exc:
         announce_line(session, f"Could not revoke: {exc}")
         return
+    await recheck_visits(lane)  # a verified channel, say, is closed to them now (issue #1625)
     if revoked:
         announce_line(session, f"Verified {label} revoked.")
     else:
@@ -3054,6 +3056,7 @@ async def _verify_user(
             # Show what is stored now above the draft, which stays for another look.
             state.update(await lane.run(_load_verify_state, subject))
             raise
+        await recheck_visits(lane)  # a verified age can be the lower one (issue #1625)
         recorded = " and ".join(f"verified {_VERIFY_LABELS[attribute]}" for attribute in changes)
         announce_line(session, f"Recorded the {recorded}{' (self)' if self_verify else ''}.")
         return None

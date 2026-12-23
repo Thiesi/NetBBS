@@ -306,7 +306,7 @@ def test_min_age_gate_hides_the_upload_hint_when_unmet(tmp_path):
     db = Database(db_path)
     alice = create_user(db, "alice", password="hunter2", user_level=10)
     area = create_file_area(db, "adults", creator=alice, min_age=18)
-    upload_file(db, area, alice, "file.txt", b"hello")
+    upload_file(db, area, create_user(db, "sysop", password="hunter2", user_level=255), "file.txt", b"hello")
     session = FakeSession(keys=["b"])
     lane = DatabaseLane(db_path)
 
@@ -343,7 +343,7 @@ def test_name_requirement_hides_the_upload_hint_when_unmet(tmp_path):
     db = Database(db_path)
     alice = create_user(db, "alice", password="hunter2", user_level=10)
     area = create_file_area(db, "verified-only", creator=alice, name_requirement="verified")
-    upload_file(db, area, alice, "file.txt", b"hello")
+    upload_file(db, area, create_user(db, "sysop", password="hunter2", user_level=255), "file.txt", b"hello")
     session = FakeSession(keys=["b"])
     lane = DatabaseLane(db_path)
 

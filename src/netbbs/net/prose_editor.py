@@ -189,6 +189,8 @@ async def edit_prose(
     cursor_at_end: bool = False,
     header: EditorHeader | None = None,
     offer_recovery: bool = True,
+    keep_draft: bool = False,
+    revising: bool = False,
 ) -> str | None:
     """
     Run a fullscreen prose editing session against `session`, returning
@@ -240,6 +242,16 @@ async def edit_prose(
     session's autosave or save replaces it. With it True, a draft found
     there is offered *instead of* `initial_text`, which is only right
     when `draft_path` names this one composition and nothing else.
+
+    `keep_draft` (issue #1624) is for a caller that shows the text again
+    before storing it: saving writes the finished text to the draft instead
+    of deleting it, and the caller deletes it once the text is posted, sent
+    or discarded.
+
+    `revising`: the caller's review screen opened the editor on the text it
+    already holds. Ctrl-X with nothing changed then returns that text. It
+    would otherwise return `None` beside the kept draft, which means "Keep
+    draft & exit".
     """
     width = max(_MIN_WIDTH, session.terminal_width)
     rows = max(_MIN_HEIGHT, session.terminal_height) - _STATUS_ROW_OFFSET - 1
@@ -278,6 +290,15 @@ async def edit_prose(
     # still reads keys here.
     read_options = {"pasted_color": PastedColor()} if keep_pasted_color else {}
     autosave_task = asyncio.create_task(_autosave_loop(state, draft_path, autosave_interval_seconds))
+
+    def _finish() -> str:
+        result = state.buffer.to_text()
+        if keep_draft:
+            save_draft(draft_path, result)
+        else:
+            delete_draft(draft_path)
+        return result
+
     async def _full_redraw() -> Snapshot:
         """Clear-and-repaint from scratch, not a diff against the
         editor's own last-known snapshot -- needed both at entry and
@@ -349,12 +370,10 @@ async def edit_prose(
 
             if key.kind == EditorKeyKind.CTRL and key.char == "x":
                 if not state.dirty:
-                    return None
+                    return initial_text if revising else None
                 outcome = await _confirm_quit(session)
                 if outcome == "save":
-                    result = state.buffer.to_text()
-                    delete_draft(draft_path)
-                    return result
+                    return _finish()
                 if outcome == "discard":
                     delete_draft(draft_path)
                     return None
@@ -396,9 +415,7 @@ async def edit_prose(
                 continue
 
             if key.kind == EditorKeyKind.CTRL and key.char == "o":
-                result = state.buffer.to_text()
-                delete_draft(draft_path)
-                return result
+                return _finish()
 
             rejected = _dispatch(state, key, width, height)
             previous = await _redraw(session, state, previous, width, height, bell=rejected)

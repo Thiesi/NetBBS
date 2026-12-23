@@ -278,6 +278,7 @@ LEVEL_CHECK_SITES: dict[tuple[str, str], GateKind | str] = {
     ("netbbs/bots/held.py", "may_enter"): GateKind.CHANNEL,
     ("netbbs/net/chat_flow.py", "_may_enter_quietly"): GateKind.CHANNEL,
     ("netbbs/net/chat_flow.py", "_authorize_channel_entry"): GateKind.CHANNEL,
+    ("netbbs/net/chat_flow.py", "_live_send_refusal"): GateKind.CHANNEL,  # entry's gates, asked again inside
     ("netbbs/net/chat_flow.py", "_open_room_gate_denial"): GateKind.MRC_OPEN_ROOM,
     ("netbbs/net/door_flow.py", "_visible_doors"): GateKind.DOOR,
     ("netbbs/net/door_flow.py", "browse_doors"): GateKind.DOOR,

@@ -435,7 +435,9 @@ The text editor shows its commands. In the line editor:
 | `/cancel` | Discards it |
 
 > [!TIP]
-> Both editors keep what you have typed if the connection drops.
+> Both editors keep what you have typed if the connection drops. So does the
+> review screen: your text stays a draft until you post it, send it or
+> discard it.
 
 #### The fullscreen editor
 
@@ -471,7 +473,11 @@ A draft comes back where you started it:
   with its recipient and subject, and <kbd>C</kbd> **Compose** offers it
   before starting a new one: resume it, delete it, or leave it for later.
 
-A draft is never sent or posted by itself.
+If the SysOp closes a message board to you while you are writing there, you are
+returned to the list and told why, and your text is kept as a draft in case the
+board opens to you again.
+
+A draft keeps the text, the subject and, for a letter, the recipient. It is never sent or posted by itself.
 
 #### Address a letter
 

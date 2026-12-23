@@ -24,6 +24,7 @@ from netbbs.chat.hub import ChannelClosed, ChatHub, ParticipantId, QueueOverflow
 from netbbs.chat.mailbox import MessageMailbox
 from netbbs.chat.membership import (
     ChannelInvitation,
+    MembershipEntry,
     MembershipError,
     PendingInvitationView,
     accept_invitation,
@@ -33,7 +34,9 @@ from netbbs.chat.membership import (
     is_member,
     list_members,
     list_pending_invitations_for_user,
+    may_enter_without_invitation,
     may_invite,
+    membership_entries,
     remove_member,
     revoke_invitation,
 )
@@ -99,6 +102,9 @@ __all__ = [
     "create_invitation",
     "has_pending_invitation",
     "is_member",
+    "MembershipEntry",
+    "may_enter_without_invitation",
+    "membership_entries",
     "list_members",
     "list_pending_invitations_for_user",
     "may_invite",
