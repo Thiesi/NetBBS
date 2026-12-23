@@ -19,7 +19,7 @@
   {
    "chapter": "Connect and sign in",
    "title": "Sign in or create an account",
-   "text": "Log in with your account. If registration is offered, type new at the\nusername prompt (over SSH, connect as new).\n\nUsernames use:\n\n- the letters A-Z without accents, digits, _, - and .;\n- up to 32 characters.\n\nThe name is checked before you choose a password.\n\nSome nodes require approval before you can log in. Until the SysOp approves\nyour account, logging in tells you it is still waiting, and you cannot look\naround in the meantime. If registration is closed, contact the SysOp.\n\nNote:\nAccounts and access rules belong to each node."
+   "text": "Log in with your account. If registration is offered, type new at the\nusername prompt (over SSH, connect as new).\n\nUsernames use:\n\n- the letters A-Z without accents, digits, _, - and .;\n- up to 32 characters.\n\nThe name is checked before you choose a password, which needs at least eight\ncharacters.\n\nSome nodes require approval before you can log in. Until the SysOp approves\nyour account, logging in tells you it is still waiting, and you cannot look\naround in the meantime. If registration is closed, contact the SysOp.\n\nNote:\nAccounts and access rules belong to each node."
   },
   {
    "chapter": "Connect and sign in",

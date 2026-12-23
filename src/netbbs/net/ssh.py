@@ -45,6 +45,8 @@ from asyncssh.constants import MSG_IGNORE
 
 from netbbs.auth.users import (
     MIN_REGISTRATION_PASSWORD_LENGTH,
+    PASSWORD_TOO_SHORT,
+    REGISTRATION_PASSWORD_TRIES,
     NEW_ACCOUNT_SENTINEL,
     AuthError,
     PendingApprovalError,
@@ -632,6 +634,7 @@ class _NetBBSSSHServer(asyncssh.SSHServer):
         self._registration_username: str = ""
         self._registration_password: str = ""
         self._registration_username_tries = 0
+        self._registration_password_tries = 0
         self._registration_question: str | None = None
         # Caps registration to exactly one attempt per connection (see
         # get_kbdint_challenge below). Without this, asyncssh's client-
@@ -694,10 +697,7 @@ class _NetBBSSSHServer(asyncssh.SSHServer):
         # GitHub issue #177's own "before" banner, shown once per distinct
         # username on this connection (this method's own docstring) --
         # naturally exactly once for the whole registration attempt,
-        # since SSH's kbdint registration below is single-shot with no
-        # in-place retry loop the way Telnet/web's own `_register_new_
-        # account` has (any fixable failure there ends the attempt with
-        # "reconnect to try again" rather than looping). `send_auth_
+        # since a connection gets only one. `send_auth_
         # banner` here, not the kbdint challenge's own `instruction`
         # field below -- this is the exact same proven mechanism
         # `load_welcome_banner` above already uses for real multi-line
@@ -891,12 +891,10 @@ class _NetBBSSSHServer(asyncssh.SSHServer):
                     )
                 return ("", username_problem_line(problem), "", [("Desired username: ", True)])
             self._registration_username = candidate
-            self._registration_step = "password"
-            return (
-                "", "", "",
-                [(f"Password (min {MIN_REGISTRATION_PASSWORD_LENGTH} characters): ", False)],
-            )
+            return self._ask_registration_password()
         if step == "password":
+            if len(responses[0]) < MIN_REGISTRATION_PASSWORD_LENGTH:
+                return await self._registration_password_slip(PASSWORD_TOO_SHORT)
             self._registration_password = responses[0]
             self._registration_step = "confirm"
             return ("", "", "", [("Confirm password: ", False)])
@@ -909,20 +907,26 @@ class _NetBBSSSHServer(asyncssh.SSHServer):
         # either way, fail the auth attempt outright.
         return False
 
+    def _ask_registration_password(self, problem: str = "") -> tuple[str, str, str, list[tuple[str, bool]]]:
+        self._registration_step = "password"
+        return ("", problem, "", [(f"Password (min {MIN_REGISTRATION_PASSWORD_LENGTH} characters): ", False)])
+
+    async def _registration_password_slip(self, problem: str) -> tuple[str, str, str, list[tuple[str, bool]]]:
+        """Ask for the password again and keep the user name, as Telnet and
+        web signup do (issue #1640, `login_flow._choose_password`)."""
+        self._registration_password_tries += 1
+        if self._registration_password_tries >= REGISTRATION_PASSWORD_TRIES:
+            return await self._finish_registration(f"{problem} Reconnect to try again.")
+        return self._ask_registration_password(problem)
+
     async def _complete_registration(
         self, confirm: str
     ) -> bool | tuple[str, str, str, list[tuple[str, bool]]]:
         username = self._registration_username
-        password = self._registration_password
         self._registration_step = None
 
-        if len(password) < MIN_REGISTRATION_PASSWORD_LENGTH:
-            return await self._finish_registration(
-                f"Password must be at least {MIN_REGISTRATION_PASSWORD_LENGTH} characters. "
-                "Reconnect to try again."
-            )
-        if password != confirm:
-            return await self._finish_registration("Passwords did not match. Reconnect to try again.")
+        if self._registration_password != confirm:
+            return await self._registration_password_slip("Passwords did not match.")
         # Asked again: the name may have been taken while the caller typed
         # passwords. See `login_flow._register_new_account`.
         problem = self_service_username_problem(self._db, username)

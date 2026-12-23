@@ -21,7 +21,13 @@ import asyncio
 import asyncssh
 import pytest
 
-from netbbs.auth.users import AuthError, approve_pending_user, create_user, get_user_by_username
+from netbbs.auth.users import (
+    REGISTRATION_PASSWORD_TRIES,
+    AuthError,
+    approve_pending_user,
+    create_user,
+    get_user_by_username,
+)
 from netbbs.config import RegistrationMode, set_registration_mode
 from netbbs.net.session import Session
 from netbbs.net.ssh import SSHServer
@@ -267,7 +273,7 @@ def test_after_banner_not_shown_on_a_fixable_validation_failure(db):
         server = await _run_server(db, _noop_handler, throttle=_throttle())
         try:
             return await _attempt_kbdint_registration(
-                server.port, responses=["carol", "short", "short"]
+                server.port, responses=["carol"] + ["short"] * REGISTRATION_PASSWORD_TRIES
             )
         finally:
             await server.stop()
@@ -316,12 +322,29 @@ def test_registration_refuses_the_reserved_sentinel_as_a_desired_username(db):
         get_user_by_username(db, "new")
 
 
+def test_a_password_slip_asks_only_for_the_password_again(db):
+    """Issue #1640: the user name stays, and a short one is reported before
+    it is typed twice."""
+    async def scenario():
+        server = await _run_server(db, _noop_handler, throttle=_throttle())
+        try:
+            return await _attempt_kbdint_registration(
+                server.port, responses=["carol", "short", "hunter2pw", "different", "hunter2pw", "hunter2pw"])
+        finally:
+            await server.stop()
+
+    client = asyncio.run(scenario())
+    assert [m for m in client.messages if "at least" in m] == ["Password must be at least 8 characters."]
+    assert [m for m in client.messages if "did not match" in m] == ["Passwords did not match."]
+    assert get_user_by_username(db, "carol").username == "carol"
+
+
 def test_registration_rejects_mismatched_passwords(db):
     async def scenario():
         server = await _run_server(db, _noop_handler, throttle=_throttle())
         try:
             client = await _attempt_kbdint_registration(
-                server.port, responses=["carol", "hunter2pw", "different"]
+                server.port, responses=["carol"] + ["hunter2pw", "different"] * REGISTRATION_PASSWORD_TRIES
             )
             return client
         finally:
@@ -337,7 +360,7 @@ def test_registration_rejects_a_too_short_password(db):
     async def scenario():
         server = await _run_server(db, _noop_handler, throttle=_throttle())
         try:
-            client = await _attempt_kbdint_registration(server.port, responses=["carol", "short", "short"])
+            client = await _attempt_kbdint_registration(server.port, responses=["carol"] + ["short"] * REGISTRATION_PASSWORD_TRIES)
             return client
         finally:
             await server.stop()

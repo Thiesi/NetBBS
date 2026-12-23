@@ -450,7 +450,20 @@ def ended_session_notice(db: Database, user: User) -> str:
         return (
             f"Your username is now {renamed.username!r}. Log in again with it. Disconnecting."
         )
-    return "Your account is no longer active. Disconnecting."
+    # Issue #1641: said here, to whoever is signed in to it, and never at the
+    # sign-in prompt, where it would tell strangers an account's state.
+    from netbbs.moderation.blocklist import is_blocked
+
+    current = get_user_by_id(db, user.id)
+    if current is None or current.created_at != user.created_at:
+        why = ": the SysOp has deleted it"
+    elif current.disabled_at is not None:
+        why = ": the SysOp has disabled it"
+    elif is_blocked(db, current):
+        why = ": the SysOp has blocked it from logging in"
+    else:
+        why = ""  # enabled again meanwhile
+    return f"Your account is no longer active{why}. Disconnecting."
 
 
 # -- what the endpoint descriptor announces (§16 Decision 4) --------------------

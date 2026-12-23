@@ -11,6 +11,7 @@ import asyncio
 import logging
 from typing import Awaitable, Callable
 
+from netbbs.auth.renames import ended_session_notice
 from netbbs.auth.users import AuthError, User, get_user_by_username
 from netbbs.net.ftn_console import ftn_status_screen
 from netbbs.moderation.log import record_action
@@ -80,13 +81,14 @@ _logger = logging.getLogger(__name__)
 
 
 async def _revoke_live_sessions(
-    session: Session, node_controls: NodeControls | None, target: User, actor: User
+    session: Session, lane: DatabaseLane, node_controls: NodeControls | None, target: User, actor: User
 ) -> None:
     """
     The immediate, in-process half of revoking access (GitHub issue
     #29): forcibly disconnect every currently registered session
     authenticated as `target.username`, right after a successful
-    disable or delete. A no-op when `node_controls` is `None` (the
+    disable, block or delete, each told which of them it was (issue
+    #1641). A no-op when `node_controls` is `None` (the
     standalone `python -m netbbs.admin` CLI has no live node state to
     act on at all -- see `admin_menu`'s own docstring on that).
 
@@ -104,7 +106,8 @@ async def _revoke_live_sessions(
         return
     exclude = session if target.id == actor.id else None
     disconnected = await node_controls.session_registry.disconnect_username(
-        target.username, exclude_session=exclude
+        target.username, exclude_session=exclude,
+        notice=colored("\r\n" + await lane.run(ended_session_notice, target), fg_color=MUTED_COLOR),
     )
     if disconnected:
         plural = "session" if disconnected == 1 else "sessions"
