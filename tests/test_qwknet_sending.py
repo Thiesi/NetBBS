@@ -343,7 +343,16 @@ def test_many_large_posts_in_a_row_do_not_block_the_queue(node, hub, ftp_hub):
     assert [tuple(row) for row in held] == [("HOMEHUB", 1), ("RELINK", exchange.MAX_HELD_PACKETS)]
 
 
-def test_a_call_cancelled_while_the_database_is_busy_still_records_what_the_hub_took(node):
+@pytest.mark.parametrize("cancels", [1, 2])
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_call_cancelled_while_the_database_is_busy_still_records_what_the_hub_took(
+    node, monkeypatch, caplog, cancels, fails,
+):
+    if fails:
+        def confirm(*_args):
+            raise RuntimeError("no room on this disk")
+
+        monkeypatch.setattr("netbbs.qwknet.mailer.confirm_uplink", confirm)
     node.write("Hi")
     lane = DatabaseLane(node.db.path)
     busy = threading.Event()
@@ -352,8 +361,9 @@ def test_a_call_cancelled_while_the_database_is_busy_still_records_what_the_hub_
         other = asyncio.ensure_future(lane.run(lambda db: busy.wait(10)))
         recording = asyncio.ensure_future(on_uploaded())
         await asyncio.sleep(0.05)  # it waits behind the other job
-        recording.cancel()
-        await asyncio.sleep(0.05)
+        for _ in range(cancels):
+            recording.cancel()
+            await asyncio.sleep(0.05)
         busy.set()
         await other
         await recording
@@ -364,7 +374,10 @@ def test_a_call_cancelled_while_the_database_is_busy_still_records_what_the_hub_
     finally:
         busy.set()
         lane.close()
-    assert build_uplink_rep(node.db, get_network(node.db, node.network.id)).data is None
+    if fails:
+        assert "no room on this disk" in caplog.text
+    else:
+        assert build_uplink_rep(node.db, get_network(node.db, node.network.id)).data is None
 
 
 @pytest.mark.parametrize("refusal", ["413", "552"])

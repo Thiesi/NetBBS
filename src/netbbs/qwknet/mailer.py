@@ -195,7 +195,12 @@ class QwknetMailer:
             try:
                 await asyncio.shield(recording)
             except asyncio.CancelledError:
-                await asyncio.gather(recording, return_exceptions=True)
+                while not recording.done():  # cancelled again, too
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.wait([recording])
+                if not recording.cancelled() and recording.exception() is not None:
+                    _logger.error("QWKnet %s: could not record what %s took; it is sent again", network.name,
+                                  network.hub_id, exc_info=recording.exception())
                 raise
             held += len(passed)
             passed.clear()
