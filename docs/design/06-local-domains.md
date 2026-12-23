@@ -3391,8 +3391,9 @@ holds the network's name; this node's QWK ID there (2-8 letters and digits,
 starting with a letter: the login at the hub, and how routes name this
 node); the hub's QWK ID, host, port and transport, and the password of this
 node's account at the hub; the poll interval (240 minutes by default,
-15-1,440); the tagline (the node's name when empty); and whether node
-accounts may call. A network with no hub ID has no uplink: this node is that
+15-1,440); the tagline (the node's name when empty); whether text CP437
+lacks goes out as UTF-8 (below; on by default); and whether node accounts
+may call. A network with no hub ID has no uplink: this node is that
 network's top hub. A network is off until enabled. A new record starts as
 DOVE-Net through Vertrauen (`VERT`, `vert.synchro.net`, HTTPS).
 
@@ -3495,7 +3496,8 @@ edit. Each destination keeps a cursor into those numbers, the hub's
 post that came from it (what the hub sent never goes back up, what a node
 sent never goes back to it), nor one whose route names it.
 
-- **To the hub**, in the reply packet, up to 1,000 messages a call: the
+- **To the hub**, in the reply packet, up to 1,000 messages and 3.5 MiB of
+  text a call, the rest on the next: the
   author's name (a local username, or the name a node's message carries),
   the conference, the hub's number of the message it answers as the
   reference, and `HEADERS.DAT` with `Message-ID`, `In-Reply-To`, `Sender`,
@@ -3503,7 +3505,32 @@ sent never goes back to it), nor one whose route names it.
   post written here gets the Message-ID `<content-id.row@OURID>`, a `---`
   line, ` ■ NetBBS ■ <tagline>` and the header's network tagline flag. No
   body kludges are written: `HEADERS.DAT` carries them, as Synchronet 3.15
-  and later read it.
+  and later read it. It names no origin for a post written here, which is
+  the calling node by definition: Synchronet would put the node's ID in front
+  of one and make the route name the node twice.
+- **A hub that refuses the size** (HTTP 413, FTP 552) is offered half as much
+  in the same call, and no more than it took from then on until this node
+  restarts. A single message it still refuses is held as a packet with the
+  reason, and the queue goes on. FTP 552 also means a full disk. For a packet
+  of 64 KiB or less it is therefore a failed call like any other, and a larger
+  single message is passed over: held once the hub takes a packet behind it,
+  offered again next call if none is taken. Copies of the newest ten are kept,
+  apart from the hub's own packets that could not be read.
+- **A caller's text stays text** (#1632). Synchronet takes every line starting
+  `@` at the top of a message for a kludge, and `To:`, `From:` or `Subject:`
+  for a header, skipping blank lines before them. Such a first line goes out
+  with a space in front, so it neither names another origin nor disappears.
+  Coming in, a message with a `HEADERS.DAT` section keeps such a line as text
+  unless it repeats what its headers say.
+- **CP437, or UTF-8 when it doesn't fit** (#1634). A message whose text,
+  subject and names CP437 can carry goes out as CP437, unless a message ID in
+  its `HEADERS.DAT` is not plain ASCII. Any other goes out as UTF-8, its lines
+  ended by LF and `Utf8: true` in `HEADERS.DAT`, which is how Synchronet
+  writes and reads one. With the network's **UTF-8** set to
+  *never*, characters CP437 lacks become `?`. In a CP437 message a name or
+  subject beyond ASCII is left out of `HEADERS.DAT` and carried by the header
+  and its QWKE line, and such a message ID is left out: Synchronet would
+  otherwise read the text as UTF-8 too.
 - **To a node**, in its packet `<OURID>.QWK`: the conferences it carries
   (QWKE flags `aOE`), up to its packet size (2,000 messages by default,
   50-10,000) and 16 MiB of text, each message numbered by its local row id.

@@ -43,6 +43,7 @@ from netbbs.qwk.format import (
     build_headers_dat,
     decode_text,
     encode_text,
+    encode_text_utf8,
     from_cp437,
     header_flag,
     pack_header,
@@ -225,6 +226,8 @@ class OutgoingReply:
     #: QWKnet (#1481): HEADERS.DAT fields, and the network tagline flag.
     headers: dict[str, str] | None = None
     tagline: bool = False
+    #: The text is UTF-8 (#1634); `headers` must then say `Utf8: true`.
+    utf8: bool = False
 
 
 def build_msg(
@@ -236,8 +239,11 @@ def build_msg(
     out = [bbs_id.upper().encode("ascii").ljust(BLOCK, b" ")]
     offset = BLOCK
     for reply in replies:
-        lines = qwke_lines(to=reply.to, sender=reply.sender, subject=reply.subject)
-        text = encode_text([*lines, *body_lines(reply.body)])
+        if reply.utf8:  # HEADERS.DAT carries the whole fields
+            text = encode_text_utf8(body_lines(reply.body))
+        else:
+            lines = qwke_lines(to=reply.to, sender=reply.sender, subject=reply.subject)
+            text = encode_text([*lines, *body_lines(reply.body)])
         out.append(pack_header(
             status="+" if reply.private else " ",
             number=str(reply.conference),

@@ -5822,4 +5822,14 @@ MIGRATIONS = [
         END;
         """,
     ),
+    Migration(
+        description=(
+            "Issue #1634: whether a QWK network sends a message CP437 can't carry as UTF-8, "
+            "marked so in HEADERS.DAT. On for every network; a SysOp whose hub can't cope "
+            "switches it off."
+        ),
+        sql="""
+        ALTER TABLE qwknet_networks ADD COLUMN send_utf8 INTEGER NOT NULL DEFAULT 1;
+        """,
+    ),
 ]

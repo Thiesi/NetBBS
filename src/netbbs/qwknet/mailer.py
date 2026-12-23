@@ -30,15 +30,25 @@ import logging
 import time
 
 from netbbs.inbound_spool import details_of, keep, leftovers, read_content, settle, spool_dir
-from netbbs.qwknet.exchange import build_uplink_rep, confirm_uplink, pending_for_uplink, prune, toss_hub_packet
+from netbbs.qwknet.exchange import (
+    MAX_REP_TEXT_BYTES,
+    UplinkRep,
+    build_uplink_rep,
+    confirm_uplink,
+    hold_oversized_upload,
+    pending_for_uplink,
+    prune,
+    toss_hub_packet,
+)
 from netbbs.qwknet.networks import QwknetNetwork, get_network, list_networks, record_poll
-from netbbs.qwknet.transport import TransportError, call_hub
+from netbbs.qwknet.transport import CallOutcome, PacketTooLarge, TransportError, call_hub
 
 _logger = logging.getLogger(__name__)
 
 CHECK_INTERVAL = 60.0
 MIN_CALL_GAP = 900.0
 MAINTENANCE_INTERVAL = 24 * 3600.0
+MAX_UPLOAD_TRIES = 8  # smaller packets offered in one call to a hub that refuses the size
 
 
 def retry_after(failures: int, ceiling: float) -> float:
@@ -57,6 +67,8 @@ class QwknetMailer:
         self._leftovers: list = []
         self._last_attempt: dict[int, float] = {}
         self._failures: dict[int, int] = {}
+        # What a hub that refused a packet for its size is offered from then on.
+        self._upload_budget: dict[int, int] = {}
         self._requested: set[int] = set()
         self._calling: set[int] = set()
 
@@ -159,12 +171,91 @@ class QwknetMailer:
             self._calling.discard(network.id)
 
     async def _poll(self, network: QwknetNetwork) -> str:
-        outgoing = await self._lane.run(build_uplink_rep, network)
-        if outgoing.data is None and outgoing.upto > network.uplink_seq:
+        # A smaller packet goes in the same call: the hub took nothing (issue #1633).
+        known_budget = self._upload_budget.get(network.id, MAX_REP_TEXT_BYTES)
+        size_is_known = False  # the hub took a packet, or refused one for its size and nothing else
+        held = 0
+        # Single messages refused by a hub that may only be out of room. They
+        # are held once it takes a packet behind them: it has room, if perhaps
+        # little.
+        passed: list[UplinkRep] = []
+
+        async def taken(outgoing: UplinkRep) -> None:
+            nonlocal size_is_known, held
+            size_is_known = True
+
+            def record(db) -> None:
+                for rep in passed:
+                    hold_oversized_upload(db, network, rep)
+                confirm_uplink(db, network.id, outgoing.upto)
+
+            # Done even if the call is cancelled now: the hub has the packet,
+            # and it must not be sent again.
+            recording = asyncio.ensure_future(self._lane.run(record))
+            try:
+                await asyncio.shield(recording)
+            except asyncio.CancelledError:
+                while not recording.done():  # cancelled again, too
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.wait([recording])
+                if not recording.cancelled() and recording.exception() is not None:
+                    _logger.error("QWKnet %s: could not record what %s took; it is sent again", network.name,
+                                  network.hub_id, exc_info=recording.exception())
+                raise
+            held += len(passed)
+            passed.clear()
+
+        tries = 0
+        while True:
+            budget = self._upload_budget.get(network.id, MAX_REP_TEXT_BYTES)
+            after = passed[-1].upto if passed else 0
+            outgoing = await self._lane.run(lambda db: build_uplink_rep(db, network, budget=budget, after=after))
+            try:
+                line = await self._exchange(network, outgoing, taken, confirm_empty=not passed)
+                break
+            except PacketTooLarge as exc:
+                _logger.warning("QWKnet %s: %s refused a packet of %d messages for its size", network.name,
+                                network.hub_id, outgoing.messages)
+                single = outgoing.messages == 1
+                self._upload_budget[network.id] = min(budget, outgoing.text_bytes) // (1 if single else 2)
+                size_is_known = size_is_known or not exc.maybe_full
+                if single and exc.maybe_full:
+                    passed.append(outgoing)
+                else:
+                    tries += 1
+                    if single:
+                        await self._lane.run(hold_oversized_upload, network, outgoing)
+                        held += 1
+                        network = await self._lane.run(get_network, network.id) or network
+                if tries >= MAX_UPLOAD_TRIES:
+                    line = self._failed(network, exc)
+                    break
+            except TransportError as exc:
+                line = self._failed(network, exc)
+                break
+        if not size_is_known:
+            self._upload_budget[network.id] = known_budget
+        if passed and not line.startswith("failed"):
+            line = f"{len(passed)} refused, offered again next time; {line}"
+        if held:
+            line = f"{held} too large for the hub, not sent; {line}"
+        await self._lane.run(record_poll, network.id, line)
+        return line
+
+    def _failed(self, network: QwknetNetwork, exc: TransportError) -> str:
+        self._failures[network.id] = self._failures.get(network.id, 0) + 1
+        _logger.warning("QWKnet %s: call to %s failed: %s", network.name, network.hub_id, exc)
+        return f"failed: {exc}"
+
+    async def _exchange(self, network: QwknetNetwork, outgoing: UplinkRep, taken, *, confirm_empty: bool) -> str:
+        """One call: `outgoing` up, the hub's packet down. The outcome line.
+        `taken(outgoing)` runs once the hub has it. `confirm_empty` moves the
+        cursor past rows that had nothing to send."""
+        if outgoing.data is None and outgoing.upto > network.uplink_seq and confirm_empty:
             await self._lane.run(confirm_uplink, network.id, outgoing.upto)
 
         async def uploaded() -> None:
-            await self._lane.run(confirm_uplink, network.id, outgoing.upto)
+            await taken(outgoing)
 
         async def toss(data: bytes) -> str:
             # Kept on disk first: an FTP hub counts the packet as
@@ -176,17 +267,10 @@ class QwknetMailer:
             await asyncio.to_thread(settle, path)
             return summary
 
-        try:
-            result = await self._call(network, outgoing.data, toss, on_uploaded=uploaded)
-        except TransportError as exc:
-            self._failures[network.id] = self._failures.get(network.id, 0) + 1
-            line = f"failed: {exc}"
-            _logger.warning("QWKnet %s: call to %s failed: %s", network.name, network.hub_id, exc)
-        else:
-            self._failures.pop(network.id, None)
-            parts = [f"sent {outgoing.messages}" if result.uploaded else "sent nothing"]
-            parts.append(f"received {result.toss_summary}" if result.received else "nothing waiting")
-            line = "; ".join(parts)
-            _logger.info("QWKnet %s: called %s: %s", network.name, network.hub_id, line)
-        await self._lane.run(record_poll, network.id, line)
+        result: CallOutcome = await self._call(network, outgoing.data, toss, on_uploaded=uploaded)
+        self._failures.pop(network.id, None)
+        parts = [f"sent {outgoing.messages}" if result.uploaded else "sent nothing"]
+        parts.append(f"received {result.toss_summary}" if result.received else "nothing waiting")
+        line = "; ".join(parts)
+        _logger.info("QWKnet %s: called %s: %s", network.name, network.hub_id, line)
         return line

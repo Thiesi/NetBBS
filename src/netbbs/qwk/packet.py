@@ -40,6 +40,7 @@ from netbbs.qwk.format import (
     build_headers_dat,
     decode_text,
     encode_text,
+    encode_text_utf8,
     from_cp437,
     header_flag,
     pack_header,
@@ -96,6 +97,8 @@ class PacketMessage:
     #: network tagline flag. A caller's packet has neither.
     headers: dict[str, str] | None = None
     tagline: bool = False
+    #: The text is UTF-8 (#1634); `headers` must then say `Utf8: true`.
+    utf8: bool = False
 
 
 @dataclass(frozen=True)
@@ -126,8 +129,11 @@ def _messages_dat(
     for logical, message in enumerate(messages, start=1):
         if not 0 < message.number <= 9_999_999:
             raise QwkFormatError(f"message number {message.number} does not fit QWK's 7 digits")
-        lines = qwke_lines(to=message.to, sender=message.sender, subject=message.subject)
-        text = encode_text([*lines, *body_lines(message.body)])
+        if message.utf8:  # HEADERS.DAT carries the whole fields
+            text = encode_text_utf8(body_lines(message.body))
+        else:
+            lines = qwke_lines(to=message.to, sender=message.sender, subject=message.subject)
+            text = encode_text([*lines, *body_lines(message.body)])
         blocks = 1 + len(text) // BLOCK
         out.append(pack_header(
             status="+" if message.private else " ",

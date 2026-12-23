@@ -151,8 +151,9 @@ def test_the_hub_refuses_anonymous_and_throttles_failed_logins(hub_db):
 # --- FTP -----------------------------------------------------------------------------------------
 
 
-class _FtpHandler(socketserver.StreamRequestHandler):
-    """Just enough FTP for qnet-ftp's session. PASV names an address that
+class FtpHandler(socketserver.StreamRequestHandler):
+    """Just enough FTP for qnet-ftp's session. `server.room`, a list of one
+    number, is the largest packet it takes, or None. PASV names an address that
     is not this server's, as a hostile hub would."""
 
     def handle(self):
@@ -189,10 +190,16 @@ class _FtpHandler(socketserver.StreamRequestHandler):
                         chunks = []
                         while chunk := conn.recv(65536):
                             chunks.append(chunk)
-                        server.stored[argument.lower()] = b"".join(chunks)
+                        packet = b"".join(chunks)
                     else:
                         conn.sendall(server.files[argument.lower()])
                 data_listener.close()
+                if command == "STOR":
+                    if server.room is not None and len(packet) > server.room[0]:
+                        self._send("552 Exceeded storage allocation")
+                        continue
+                    server.stored[argument.lower()] = packet
+                    server.taken.append(packet)
                 self._send("226 done")
             elif command == "QUIT":
                 self._send("221 bye")
@@ -205,9 +212,9 @@ class _FtpHandler(socketserver.StreamRequestHandler):
 
 
 def test_the_ftp_client_uploads_then_downloads_in_passive_mode_to_the_hubs_own_address():
-    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _FtpHandler)
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), FtpHandler)
     server.daemon_threads = True
-    server.commands, server.stored = [], {}
+    server.commands, server.stored, server.taken, server.room = [], {}, [], None
     info = PacketInfo(bbs_id="VERT", bbs_name="Vertrauen", user_name="RELINK",
                       created_at=datetime.datetime(2026, 10, 1))
     packet = build_packet(info, [Conference(2001, "General")], [PacketMessage(

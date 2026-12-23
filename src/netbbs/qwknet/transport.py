@@ -42,7 +42,14 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable
 
 from netbbs.qwk.packet import MAX_PACKET_ARCHIVE_BYTES
-from netbbs.qwknet.networks import DEFAULT_PORTS, TRANSPORT_FTP, TRANSPORT_FTPS, TRANSPORT_HTTP, QwknetNetwork
+from netbbs.qwknet.networks import (
+    DEFAULT_PORTS,
+    MIN_REP_KIB,
+    TRANSPORT_FTP,
+    TRANSPORT_FTPS,
+    TRANSPORT_HTTP,
+    QwknetNetwork,
+)
 
 FTP_TIMEOUT = 60.0  # seconds, per network operation
 HTTP_TIMEOUT = 15 * 60.0  # a whole request, a large packet on a slow line included
@@ -53,6 +60,15 @@ ENDPOINT = "/qwk.ssjs"
 
 class TransportError(Exception):
     """A call that failed, with a reason the SysOp can act on."""
+
+
+class PacketTooLarge(TransportError):
+    """The hub refused the reply packet for its size; nothing of it was used.
+    `maybe_full`: its answer would be the same with a full disk."""
+
+    def __init__(self, reason: str, *, maybe_full: bool = False) -> None:
+        super().__init__(reason)
+        self.maybe_full = maybe_full
 
 
 @dataclass
@@ -103,6 +119,8 @@ async def _call_http(network: QwknetNetwork, rep: bytes | None, toss: Toss, on_u
             if rep:
                 async with client.post(url, data=rep, allow_redirects=False,
                                        headers={"Content-Type": "application/octet-stream"}) as response:
+                    if response.status == 413:
+                        raise PacketTooLarge(_http_refusal("upload", 413, await _short(response)))
                     if response.status != 200:
                         raise TransportError(_http_refusal("upload", response.status, await _short(response)))
                 outcome.uploaded = True
@@ -199,7 +217,12 @@ class _FtpCall:
         try:
             self.ftp.storbinary(f"STOR {self.network.hub_id.lower()}.rep", io.BytesIO(rep))
         except ftplib.error_perm as exc:
-            raise TransportError(f"the hub refused the reply packet: {_reply(exc)}") from exc
+            reason = f"the hub refused the reply packet: {_reply(exc)}"
+            # 552 is also what a hub says whose disk or quota is full. No size
+            # limit is this small (a NetBBS hub's can't be set lower).
+            if str(exc).startswith("552") and len(rep) > MIN_REP_KIB * 1024:
+                raise PacketTooLarge(reason, maybe_full=True) from exc
+            raise TransportError(reason) from exc
 
     def download(self) -> bytes | None:
         assert self.ftp is not None
