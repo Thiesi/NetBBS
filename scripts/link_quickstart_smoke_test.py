@@ -249,6 +249,11 @@ def probe_guard() -> None:
         "child process": lambda: subprocess.run([sys.executable, "-c", ""], check=True),
     }
 
+    try:
+        socket.socket(socket.AF_INET6).close()
+    except OSError:
+        del attempts["connect IPv6"]  # this machine has no IPv6 to get out by
+
     def refusals() -> int:
         lines = Path(os.environ[GUARD_LOG_ENV]).read_text("utf-8").splitlines()
         return sum(line.startswith((REFUSED, DECLINED)) for line in lines)

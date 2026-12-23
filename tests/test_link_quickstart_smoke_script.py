@@ -9,6 +9,8 @@ labels it follows -- and the guard that keeps its nodes on loopback.
 from __future__ import annotations
 
 import ast
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -86,6 +88,29 @@ def test_guard_refuses_every_way_out(tmp_path):
     log = (tmp_path / "guard-probe.log").read_text("utf-8")
     assert log.splitlines()[0] == smoke.ARMED
     assert smoke.REFUSED in log
+
+
+def test_the_probe_does_not_blame_the_guard_for_a_machine_without_ipv6(tmp_path):
+    """The socket can't be made there, so there is nothing to refuse."""
+    without_ipv6 = f"""
+import errno, socket, sys
+real = socket.socket
+class NoIPv6(real):
+    def __init__(self, family=-1, *args, **kwargs):
+        if family == socket.AF_INET6:
+            raise OSError(errno.EAFNOSUPPORT, "Address family not supported by protocol")
+        super().__init__(family, *args, **kwargs)
+socket.socket = NoIPv6
+sys.path.insert(0, {str(smoke.SRC.parent)!r})
+from scripts import link_quickstart_smoke_test as smoke
+smoke.guarded_main(["probe"])
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", without_ipv6], cwd=tmp_path, env=smoke.child_env(tmp_path / "probe.log"),
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["probed", "11"]
 
 
 def test_a_refused_attempt_fails_the_run_and_a_declined_child_does_not(tmp_path):
