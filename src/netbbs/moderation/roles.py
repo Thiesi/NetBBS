@@ -192,10 +192,10 @@ def grant_permissions(
     refuse one that already has a successor.
     """
     enum_type = _validate_permission_type(object_type, permissions)
-    if _is_moderator_grant(object_type, int(permissions)):
-        _refuse_guest_moderator(db, target)
     db.connection.execute("BEGIN IMMEDIATE")
     try:
+        if _is_moderator_grant(object_type, int(permissions)):
+            _refuse_guest_moderator(db, target)
         if object_id is not None and not row_exists(db, object_type, object_id, object_key):
             raise ModeratorGrantError(f"that {_OBJECT_NOUNS[object_type]} no longer exists")
         _require_community(db, community_id, community_key)
@@ -255,10 +255,10 @@ def grant_everywhere(
     )
     for object_type, permissions in wanted:
         _validate_permission_type(object_type, permissions)
-    if any(_is_moderator_grant(object_type, int(permissions)) for object_type, permissions in wanted):
-        _refuse_guest_moderator(db, target)
     db.connection.execute("BEGIN IMMEDIATE")
     try:
+        if any(_is_moderator_grant(object_type, int(permissions)) for object_type, permissions in wanted):
+            _refuse_guest_moderator(db, target)
         _require_community(db, community_id, community_key)
         for object_type, permissions in wanted:
             row = _get_grant_row(db, target.id, object_type, None, community_id)
