@@ -84,6 +84,14 @@ class FakeMrcHub:
     async def ping(self) -> None:
         await self.send_packet(MrcPacket("SERVER", "", "", "CLIENT", "", "", "PING"))
 
+    async def caught_up(self) -> None:
+        """Return once the bridge has dealt with every line sent so far. It
+        takes them in order, so its answer to a ping says so, however slow
+        the host is."""
+        answers = len(self.packets(body_prefix="IMALIVE:"))
+        await self.ping()
+        await self.wait_for(lambda p: len(self.packets(body_prefix="IMALIVE:")) > answers, timeout=30)
+
     async def wait_for(self, predicate: Callable[[MrcPacket], bool], *, timeout: float = 2.0) -> MrcPacket:
         deadline = asyncio.get_running_loop().time() + timeout
         while True:

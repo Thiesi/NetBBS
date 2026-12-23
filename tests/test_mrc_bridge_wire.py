@@ -140,7 +140,7 @@ def test_ctcp_requests_are_answered_from_the_targets_nick_and_bounded(db, lane, 
             for _ in range(4):
                 await fake.send_line(ctcp + "[CTCP] bob alice TIME~")
             await fake.send_line("bob~Other~ctcp_echo_channel~zed~~ctcp_echo_channel~[CTCP] bob zed VERSION~")
-            await asyncio.sleep(0.2)
+            await fake.caught_up()
             assert len(fake.packets(body_prefix="[CTCP-REPLY]")) == 3
             assert bridge.status().dropped_inbound == 4
             # Nothing CTCP-shaped was ever recorded as chat.
@@ -424,7 +424,7 @@ def test_repeated_hub_moves_stop_producing_notices_within_a_tick(db, lane, lobby
             for _ in range(6):
                 await fake.send_line("SERVER~~~alice~~~USERROOM:secret~")
             await fake.wait_for(lambda p: p.body == "NEWROOM:secret:lobby")
-            await asyncio.sleep(0.2)
+            await fake.caught_up()
             notices = []
             while not queue.empty():
                 notices.append(queue.get_nowait())

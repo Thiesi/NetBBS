@@ -738,7 +738,7 @@ def test_inbound_line_for_a_deleted_channel_drops_the_mapping_not_the_connection
             delete_channel(db, lobby, deleted_by=sysop)
             await fake.send_line("bob~Other~lobby~~~lobby~still there?~")
             await _wait_until(lambda: bridge.mapping_for(lobby) is None)
-            await asyncio.sleep(0.2)
+            await fake.caught_up()
             assert bridge.state is MrcState.CONNECTED
             assert fake.connections == 1
             assert bridge.status().dropped_inbound == 1

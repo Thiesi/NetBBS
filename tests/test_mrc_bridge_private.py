@@ -91,14 +91,14 @@ def test_a_caller_who_did_not_opt_in_gets_the_one_notice_only(db, lane, lobby, a
             assert bridge.private_messages_enabled("alice") is False
             await fake.send_line("bob~Other~garden~alice~My_Board~~|03<|11bob|03>|16|07 secret~")
             await fake.send_line("bob~Other~garden~alice~My_Board~~again~")
-            await asyncio.sleep(0.2)
+            await fake.caught_up()
             items = []
             while not queue.empty():
                 items.append(queue.get_nowait())
             assert len(items) == 1 and "tried to message you privately" in str(items[0])
             # The refusal notice uses the display spelling as well.
             await fake.send_line("Some_User~Other~garden~alice~My_Board~~hi~")
-            await asyncio.sleep(0.2)
+            await fake.caught_up()
             assert "Some User@Other tried to message" in str(queue.get_nowait())
             assert "secret" not in str(items[0])
             assert bridge.reply_target("alice") is None
@@ -173,7 +173,7 @@ def test_private_lines_are_bounded_per_remote_sender(db, lane, lobby, alice):
             await fake.send_line("carol~Third~garden~alice~My_Board~~hello from carol~")
             for i in range(PRIVATE_BURST + 1):
                 await fake.send_line(f"Some_User~Other~garden~alice~My_Board~~u {i}~")
-            await asyncio.sleep(0.3)
+            await fake.caught_up()
             texts = []
             while not queue.empty():
                 item = queue.get_nowait()
@@ -318,7 +318,7 @@ def test_private_overflow_is_reported_as_private_loss(db, lane, lobby, alice):
             await fake.wait_for(lambda p: p.body == "NEWROOM::lobby")
             for i in range(4):
                 await fake.send_line(f"bob~Other~garden~alice~My_Board~~line {i}~")
-            await asyncio.sleep(0.3)
+            await fake.caught_up()
             notices = []
             while not queue.empty():
                 item = queue.get_nowait()
@@ -439,7 +439,7 @@ def test_the_reply_target_is_the_last_line_actually_shown(db, lane, lobby, alice
             await fake.send_line("bob~Other~garden~alice~My_Board~~one~")
             await fake.send_line("bob~Other~garden~alice~My_Board~~two~")
             await fake.send_line("carol~Third~garden~alice~My_Board~~unseen~")
-            await asyncio.sleep(0.3)
+            await fake.caught_up()
             texts = []
             while not queue.empty():
                 item = queue.get_nowait()
