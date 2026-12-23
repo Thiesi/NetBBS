@@ -22,6 +22,7 @@ from netbbs.update_apply import (
     ApplyError,
     InstallEnvironment,
     ReleaseWheel,
+    config_check_command,
     download_wheel,
     fetch_release_wheel,
     get_recorded_install,
@@ -434,7 +435,7 @@ def _environment(tmp_path) -> InstallEnvironment:
 
 
 def _install_fakes(monkeypatch, tmp_path, *, pip_status=0, pip_log="Successfully installed netbbs-99.0.0",
-                   reported_version="99.0.0"):
+                   reported_version="99.0.0", config_check=(0, "")):
     calls = []
     monkeypatch.setattr(admin_maintenance, "inspect_install_environment", lambda: _environment(tmp_path))
     monkeypatch.setattr(admin_maintenance, "fetch_release_wheel",
@@ -460,6 +461,9 @@ def _install_fakes(monkeypatch, tmp_path, *, pip_status=0, pip_log="Successfully
         if command[1:4] == ["-m", "pip", "install"]:
             calls.append(("pip", command[-1]))
             return pip_status, pip_log
+        if "load_config" in command[2]:
+            calls.append(("config", command[3:]))
+            return config_check
         calls.append(("version", command[0]))
         return 0, reported_version + "\n"
 
@@ -512,7 +516,7 @@ def test_install_without_restart_says_to_restart_the_service(db, lane, sysop, mo
     session = FakeSession(["s", "u", "i", "i", "y", "b", "b", "b"])
     asyncio.run(admin_menu(session, lane, sysop, node_controls=controls))
 
-    assert [c[0] for c in calls] == ["fetch", "download", "backup", "pip", "version"]
+    assert [c[0] for c in calls] == ["fetch", "download", "backup", "pip", "version", "config"]
     assert calls[3][1].endswith("netbbs-99.0.0-py3-none-any.whl[web]")
     text = _normalized_visible(_written_text(session))
     assert "Installed v99.0.0. Restart the service to run it" in text
@@ -709,6 +713,9 @@ def test_cancelling_the_session_mid_pip_lets_the_install_finish_and_record(db, l
             pip_started.set()
             await pip_release.wait()
             return 0, "ok"
+        if "load_config" in command[2]:
+            calls.append(("config", command[3:]))
+            return 0, ""
         calls.append(("version", command[0]))
         return 0, "99.0.0\n"
 
@@ -730,7 +737,7 @@ def test_cancelling_the_session_mid_pip_lets_the_install_finish_and_record(db, l
         return controls
 
     controls = asyncio.run(scenario())
-    assert [c[0] for c in calls] == ["fetch", "download", "backup", "pip", "version"]
+    assert [c[0] for c in calls] == ["fetch", "download", "backup", "pip", "version", "config"]
     recorded = get_recorded_install(db)
     assert recorded is not None and recorded["to"] == "v99.0.0"
     assert not controls.shutdown_scheduler.is_scheduled()
@@ -772,6 +779,49 @@ def test_a_shutdown_scheduled_during_the_install_is_not_replaced(db, lane, sysop
     assert not restart_exit_requested()
     assert "The node is already shutting down" in _normalized_visible(_written_text(session))
     assert get_recorded_install(db)["restarting"] is False
+
+
+@pytest.mark.parametrize("restart_mode", ["yes", "no"])
+def test_a_configuration_the_new_release_refuses_stops_the_restart(
+        db, lane, sysop, monkeypatch, tmp_path, restart_mode):
+    """Issue #1630: a stricter release would exit at once on a file this one
+    accepts, and leave the node down. It is asked first, and the node stays up."""
+    _cache_newer_release(db)
+    set_restart_mode(db, restart_mode)
+    calls = _install_fakes(
+        monkeypatch, tmp_path, config_check=(1, '[database] paht = "x.db" is an unknown setting; did you mean path?\n'))
+    monkeypatch.setattr("sys.argv", ["netbbs", "--config", "/etc/netbbs/netbbs.toml", "--web-port", "9090"])
+    controls = _node_controls(backup_identity_dir=tmp_path)
+
+    session = FakeSession(["s", "u", "i", "i", "y", "b", "b", "b", "b"])
+    asyncio.run(admin_menu(session, lane, sysop, node_controls=controls))
+
+    assert calls[-1] == ("config", ["--config", "/etc/netbbs/netbbs.toml", "--web-port", "9090"])
+    text = _normalized_visible(_written_text(session))
+    assert "Failed at: configuration check" in text
+    assert 'paht = "x.db" is an unknown setting' in text
+    assert not controls.shutdown_scheduler.is_scheduled() and not restart_exit_requested()
+    recorded = get_recorded_install(db)
+    assert recorded["restarting"] is False
+    assert "correct the configuration before you restart" in recorded["note"]
+
+
+def test_the_configuration_check_answers_like_a_start_would(tmp_path, monkeypatch):
+    """The real command in a real interpreter, against this checkout."""
+    monkeypatch.setenv("PYTHONPATH", str(Path(update_apply.__file__).resolve().parents[1]))
+    good, bad = tmp_path / "good.toml", tmp_path / "bad.toml"
+    good.write_text("[telnet]\nenabled = false\n", encoding="utf-8")
+    bad.write_text('[telnet]\nenabled = "false"\n', encoding="utf-8")
+
+    def check(*arguments):
+        return asyncio.run(run_bounded(config_check_command(sys.executable, list(arguments)), timeout_seconds=60))
+
+    assert check("--config", str(good), "--web-port", "9090") == (0, "")
+    status, answer = check("--config", str(bad))
+    assert status == 1
+    assert answer.splitlines()[-1] == '[telnet] enabled must be true or false, without quotes, got "false"'
+    status, answer = check("--config", str(good), "--no-such-option")
+    assert status == 2 and "--no-such-option" in answer.splitlines()[-1]
 
 
 def test_failed_download_stops_before_the_backup(db, lane, sysop, monkeypatch, tmp_path):

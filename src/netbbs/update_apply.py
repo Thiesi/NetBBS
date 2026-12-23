@@ -387,6 +387,26 @@ def version_query_command(python: str) -> list[str]:
     return [python, "-c", "import importlib.metadata as m; print(m.version('netbbs'))"]
 
 
+# Runs in the newly installed version, so it may use only names that every
+# later release keeps: `load_config` and `ConfigError`.
+_CONFIG_CHECK = """
+import sys
+from netbbs.net.nodeconfig import ConfigError, load_config
+try:
+    load_config(sys.argv[1:])
+except ConfigError as exc:
+    sys.exit(str(exc))
+"""
+
+
+def config_check_command(python: str, node_arguments: list[str]) -> list[str]:
+    """Ask the installed version whether it accepts the configuration this
+    node was started with (issue #1630): the same config file and the same
+    command-line options. Exit status 0 means yes; otherwise the last line of
+    output says why not."""
+    return [python, "-c", _CONFIG_CHECK, *node_arguments]
+
+
 async def run_bounded(
     command: list[str],
     *,
