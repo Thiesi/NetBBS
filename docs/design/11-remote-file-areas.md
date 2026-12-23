@@ -77,7 +77,7 @@ does **not** become a `files` row — `netbbs.files.entries`' own invariant
 written to storage") stays true unconditionally, so a catalogued-but-not-
 yet-fetched file cannot live there. It lives instead in a new `remote_files`
 table (`file_id`, `area_id`, `origin_fingerprint`, `filename`, `description`,
-`size_bytes`, `sha256`, `created_at`, `link_event_json`, `fetched_file_id`)
+`size_bytes`, `sha256`, `created_at` in UTC, `link_event_json`, `fetched_file_id`)
 — catalogue metadata only, browsable and listable (the acceptance
 criterion's own "discover and list... without fetching any file content"),
 with `fetched_file_id` set only once §11.3's transfer completes and

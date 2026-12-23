@@ -64,7 +64,7 @@ from netbbs.rendering import (
 )
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
-from netbbs.timeutil import format_for_display, parse_utc_iso, utc_now_iso
+from netbbs.timeutil import content_date_for_display, parse_utc_iso, utc_now_iso
 
 # One row per answer from this width up; two rows below it (design doc,
 # issue #1299 Decision 3).
@@ -94,7 +94,7 @@ def _days_until(closes_at: str) -> int:
 
 def _closing_text(db: Database, closes_at: str) -> str:
     days = _days_until(closes_at)
-    when = format_for_display(closes_at, db)
+    when = content_date_for_display(closes_at, db)
     if days <= 0:
         return when
     return f"{when} (in {days} day{'s' if days != 1 else ''})"
@@ -208,7 +208,7 @@ def poll_block_rows(db: Database, view: PollView, *, width: int, unicode_style: 
         ))
         return rows
     if view.closed:
-        status = f"Closed {format_for_display(closing_moment(poll), db)}"
+        status = f"Closed {content_date_for_display(closing_moment(poll), db)}"
     else:
         status = f"Closes {_closing_text(db, poll.closes_at)}"
     rows.extend(_wrapped_note(f"{choices_phrase(poll.max_choices)}. {status}.", width, METADATA_COLOR))
@@ -227,7 +227,7 @@ def poll_block_rows(db: Database, view: PollView, *, width: int, unicode_style: 
             rows.extend(_wrapped_note(f"Your vote: {picked}.", width, LABEL_COLOR))
         if poll.results == RESULTS_AFTER_CLOSE:
             rows.extend(_wrapped_note(
-                f"Results show when the poll closes, {format_for_display(poll.closes_at, db)}.", width,
+                f"Results show when the poll closes, {content_date_for_display(poll.closes_at, db)}.", width,
             ))
         else:
             rows.extend(_wrapped_note("Results show once you vote.", width))

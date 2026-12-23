@@ -2121,6 +2121,13 @@ class MissingDependency(LinkProtocolError):
         self.missing_identity = missing_identity
 
 
+class UnreadableDate(LinkProtocolError):
+    """A post, edit, file entry or vote whose `created_at` is not a date
+    (issue #1631). Nothing that comes with it depends on it, and a node from
+    before this check still serves it, so `handle_events_tolerantly` leaves
+    out that one event instead of ending the response."""
+
+
 class TolerantOutcome(NamedTuple):
     """What `LinkNode.handle_events_tolerantly` made of one carrier's response."""
 
@@ -2131,8 +2138,9 @@ class TolerantOutcome(NamedTuple):
     refusal: LinkProtocolError | None
     # Content IDs dropped for good because their signer marked the key that
     # signed them compromised (issue #624): a carrier's copy from before the
-    # signer re-signed it. Skipped rather than refused, or one stale copy
-    # would end every response it appears in.
+    # signer re-signed it. Or because their date cannot be read (issue #1631).
+    # Skipped rather than refused, or one such event would end every response
+    # it appears in.
     skipped: tuple[str, ...] = ()
 
 
@@ -3031,6 +3039,8 @@ class LinkNode:
                 accepted.extend(self.handle_events(sender_fingerprint, [raw]))
             except MissingDependency as exc:
                 _set_aside(raw, exc)
+            except UnreadableDate:
+                skipped.append(event_content_id(raw["envelope"]))
             except LinkProtocolError as exc:
                 if self._signed_by_compromised_key(raw):
                     skipped.append(event_content_id(raw["envelope"]))
@@ -4128,12 +4138,17 @@ class LinkNode:
             or not isinstance(payload.get("nonce"), str)
         ):
             raise LinkProtocolError(f"{sender_fingerprint} sent a malformed board_poll_vote -- refusing")
-        created_at = payload.get("created_at")
+        self._check_readable_date(payload, sender_fingerprint, "board_poll_vote")
+
+    def _check_readable_date(self, payload: dict, sender_fingerprint: str, kind: str) -> None:
+        """Every screen that lists a post or file shows its `created_at`, and
+        expiry counts from it (issue #1631). Any ISO 8601 spelling will do,
+        with an offset or without one, which is read as UTC."""
         try:
-            parse_utc_iso(created_at)
+            parse_utc_iso(payload.get("created_at"))
         except (TypeError, ValueError) as exc:
-            raise LinkProtocolError(
-                f"{sender_fingerprint} sent a board_poll_vote with an unreadable date -- refusing"
+            raise UnreadableDate(
+                f"{sender_fingerprint} sent a {kind} with an unreadable date -- refusing"
             ) from exc
 
     def _check_file_descriptor_content_size(self, payload: dict, sender_fingerprint: str) -> None:
@@ -4486,6 +4501,7 @@ class LinkNode:
                         "board_genesis on file -- refusing (no relay from a stranger yet)"
                     )
                 self._check_board_post_content_size(post.payload, sender_fingerprint, "board_post")
+                self._check_readable_date(post.payload, sender_fingerprint, "board_post")
 
                 author = post.payload.get("author", {})
                 author_kind = author.get("kind")
@@ -4558,6 +4574,7 @@ class LinkNode:
                     self.known_event_ids.add(edit.content_id)
                     self.events.setdefault(edit.content_id, raw)
                     continue
+                self._check_readable_date(edit.payload, sender_fingerprint, "board_post_edit")
 
                 # Design doc §9.5, issue #88: a tombstone is terminal --
                 # no further edit of any kind extends past it.
@@ -4621,6 +4638,7 @@ class LinkNode:
                     self.known_event_ids.add(mod_edit.content_id)
                     self.events.setdefault(mod_edit.content_id, raw)
                     continue
+                self._check_readable_date(mod_edit.payload, sender_fingerprint, "board_post_moderator_edit")
 
                 if self.board_events.is_tombstoned(root_post_id):
                     raise LinkProtocolError(
@@ -4697,6 +4715,7 @@ class LinkNode:
                     self.known_event_ids.add(tombstone.content_id)
                     self.events.setdefault(tombstone.content_id, raw)
                     continue
+                self._check_readable_date(tombstone.payload, sender_fingerprint, "board_post_tombstone")
 
                 if self.board_events.is_tombstoned(root_post_id):
                     raise LinkProtocolError(
@@ -4916,6 +4935,7 @@ class LinkNode:
                         "stranger yet)"
                     )
                 self._check_file_descriptor_content_size(descriptor.payload, sender_fingerprint)
+                self._check_readable_date(descriptor.payload, sender_fingerprint, "file_descriptor")
 
                 origin_fingerprint = genesis.payload["origin_fingerprint"]
                 origin_peer = self.known_identity(origin_fingerprint)

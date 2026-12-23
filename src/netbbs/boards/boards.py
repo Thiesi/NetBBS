@@ -356,7 +356,7 @@ def list_boards(db: Database, *, order_by: str = "sysop") -> list[Board]:
     elif order_by == "volume":
         now = utc_now_iso()
         rows = db.connection.execute(
-            """
+            f"""
             SELECT b.*, COUNT(p.id) AS post_count
             FROM boards b
             LEFT JOIN posts p ON p.board_id = b.id AND p.post_id = p.root_post_id
@@ -367,7 +367,7 @@ def list_boards(db: Database, *, order_by: str = "sysop") -> list[Board]:
                           AND (
                                 v.exempt_from_expiry = 1
                                 OR b.max_post_age_days IS NULL
-                                OR MAX(julianday(v.created_at), julianday(COALESCE((SELECT origin.created_at FROM posts origin WHERE origin.post_id = v.root_post_id), v.created_at))) >= julianday(?) - b.max_post_age_days
+                                OR COALESCE({revision_age_sql('v')} >= julianday(?) - b.max_post_age_days, 1)
                           )
                 )
             GROUP BY b.id
@@ -378,7 +378,7 @@ def list_boards(db: Database, *, order_by: str = "sysop") -> list[Board]:
     else:  # "activity"
         now = utc_now_iso()
         rows = db.connection.execute(
-            """
+            f"""
             SELECT b.*, COALESCE(MAX(p.created_at), b.created_at) AS last_activity
             FROM boards b
             LEFT JOIN posts p ON p.board_id = b.id
@@ -386,7 +386,7 @@ def list_boards(db: Database, *, order_by: str = "sysop") -> list[Board]:
                 AND (
                       p.exempt_from_expiry = 1
                       OR b.max_post_age_days IS NULL
-                      OR MAX(julianday(p.created_at), julianday(COALESCE((SELECT origin.created_at FROM posts origin WHERE origin.post_id = p.root_post_id), p.created_at))) >= julianday(?) - b.max_post_age_days
+                      OR COALESCE({revision_age_sql('p')} >= julianday(?) - b.max_post_age_days, 1)
                 )
             GROUP BY b.id
             ORDER BY b.pinned DESC, last_activity DESC
@@ -395,6 +395,19 @@ def list_boards(db: Database, *, order_by: str = "sysop") -> list[Board]:
         ).fetchall()
 
     return [_row_to_board(row) for row in rows if row["link_hidden_at"] is None]
+
+
+def revision_age_sql(alias: str) -> str:
+    """The julian day the `posts` row `alias` ages from: the later of its own
+    date and its post's original one (issue #793). `julianday` compares
+    instants, so a row stored with an offset before issue #1631 expires on
+    time too. Null when neither date can be read, and then the row never
+    expires: a caller's `COALESCE(... >= ..., 1)` says so."""
+    own = f"julianday({alias}.created_at)"
+    original = (
+        f"(SELECT julianday(origin.created_at) FROM posts origin WHERE origin.post_id = {alias}.root_post_id)"
+    )
+    return f"COALESCE(MAX({own}, {original}), {own}, {original})"
 
 
 def update_board(

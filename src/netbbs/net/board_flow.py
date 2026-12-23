@@ -213,7 +213,7 @@ from netbbs.signature import append_signature, get_signature
 from netbbs.sort_preferences import get_effective_sort_mode, set_sort_preference
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
-from netbbs.timeutil import format_for_display
+from netbbs.timeutil import content_date_for_display
 
 _MAX_PLAIN_POST_LINES = 200
 
@@ -768,7 +768,7 @@ def _post_row_cells(db: Database, post: Post, *, name_requirement: str | None) -
     full of tabs would otherwise overrun its column and the page budget."""
     subject = sanitize_text(post.subject).replace("\t", " ")
     author = strip_ansi(_author_display_name(db, post, name_requirement=name_requirement)).replace("\t", " ")
-    when = format_for_display(post.created_at, db)
+    when = content_date_for_display(post.created_at, db)
     return subject, author, when
 
 
@@ -3192,7 +3192,7 @@ async def _show_history(
     }
 
     def _when(revision) -> str:
-        return format_for_display(revision.post.created_at, db)
+        return content_date_for_display(revision.post.created_at, db)
 
     while True:
         chosen = await pick_item(
@@ -3387,7 +3387,7 @@ def _post_byline(
     way."""
     parts = [
         _author_display_name(db, post, name_requirement=name_requirement),
-        colored(format_for_display(post.created_at, db), fg_color=METADATA_COLOR),
+        colored(content_date_for_display(post.created_at, db), fg_color=METADATA_COLOR),
     ]
     if post.is_edited:
         parts.append(badge("edited"))

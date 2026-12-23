@@ -213,6 +213,26 @@ def test_full_transfer_across_multiple_chunks_reassembles_correctly(
     assert remote_row["fetched_file_id"] == remote_file.file_id
 
 
+def test_a_fetched_file_is_dated_in_utc_even_when_its_entry_was_catalogued_with_an_offset(
+    origin_db, puller_db, origin_identity, puller_identity
+):
+    """Issue #1631: entries from before then are stored as their origin wrote
+    them."""
+    from netbbs.link.files import get_remote_file
+
+    _, remote_file = _linked_remote_file(origin_db, puller_db, origin_identity, puller_identity, content=b"x")
+    puller_db.connection.execute("UPDATE remote_files SET created_at = '2026-03-01T01:30:00+05:30'")
+    puller_db.connection.commit()
+    remote_file = get_remote_file(puller_db, remote_file.file_id)
+
+    _drive_transfer(
+        origin_db, puller_db, remote_file, requester_fingerprint=puller_identity.fingerprint, chunk_size=10,
+    )
+
+    (created_at,) = puller_db.connection.execute("SELECT created_at FROM files").fetchone()
+    assert created_at == "2026-02-28T20:00:00.000000Z"
+
+
 def test_partial_transfer_resumes_from_the_next_expected_chunk(
     origin_db, puller_db, origin_identity, puller_identity
 ):

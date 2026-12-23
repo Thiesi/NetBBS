@@ -660,10 +660,9 @@ def _headers(out: _Out) -> dict[str, str]:
 
 def _local_time(db: Database, iso: str) -> datetime.datetime:
     try:
-        moment = parse_utc_iso(iso)
-    except (ValueError, TypeError):
+        return parse_utc_iso(iso).astimezone(get_node_timezone(db)).replace(tzinfo=None)
+    except (ValueError, TypeError, OverflowError):
         return datetime.datetime(1980, 1, 1)
-    return moment.astimezone(get_node_timezone(db)).replace(tzinfo=None)
 
 
 @dataclass
