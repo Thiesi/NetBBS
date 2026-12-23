@@ -10,8 +10,9 @@ installation and operation, or the
 - [netbbs.service](netbbs.service): Linux systemd.
 
 Both use a dedicated service account, state under `/var/lib/netbbs`, and
-`/etc/netbbs/netbbs.toml`. Download these files from the source tree for your
-release; the wheel does not install `examples/`.
+`/etc/netbbs/netbbs.toml`. Take these files from your release's **Source code**
+archive on GitHub, or from its tag. Neither the wheel nor the
+`netbbs-VERSION.tar.gz` file beside it contains `examples/`.
 
 **MANUAL — on the host:** create the account/directories, install the official
 GitHub-release wheel with the required extras, adjust the example, and install

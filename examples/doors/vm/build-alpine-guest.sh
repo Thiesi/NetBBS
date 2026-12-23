@@ -7,8 +7,9 @@
 #
 # Produces OUTDIR/vmlinux (uncompressed, booted directly by qemu -- faster than
 # the compressed image, which matters under software emulation) and
-# OUTDIR/initrd.cpio. Needs curl, tar, gzip, python3 and pax or cpio. Runs on
-# NetBSD and Linux; nothing is installed on the host.
+# OUTDIR/initrd.cpio. Needs curl, tar, gzip, Python 3 and pax or cpio. Runs on
+# NetBSD and Linux; nothing is installed on the host. PYTHON names the
+# interpreter if it is neither python3 nor pkgsrc's python3.x.
 #
 # This is a recipe, not a supported image: what it downloads, and keeping it
 # patched, is the SysOp's. Rebuild it to pick up Alpine's kernel updates.
@@ -22,6 +23,11 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 cd "$work"
+python=${PYTHON:-}
+for candidate in python3 python3.14 python3.13 python3.12 python3.11; do
+    [ -n "$python" ] || python=$(command -v "$candidate" || true)
+done
+[ -n "$python" ] || { echo "Python 3 not found; set PYTHON to its path" >&2; exit 1; }
 
 repo=$mirror/$branch/main/x86_64
 curl -fsSL -o APKINDEX.tar.gz "$repo/APKINDEX.tar.gz"
@@ -49,7 +55,7 @@ for module in fs/netfs/netfs net/9p/9pnet net/9p/9pnet_virtio fs/9p/9p drivers/a
 done
 
 # The PVH entry point qemu boots directly lives in the ELF inside the bzImage.
-python3 - linux-virt/boot/vmlinuz-virt "$out/vmlinux" <<'EOF'
+"$python" - linux-virt/boot/vmlinuz-virt "$out/vmlinux" <<'EOF'
 import sys, zlib
 data = open(sys.argv[1], "rb").read()
 start = data.find(b"\x1f\x8b\x08\x00")
