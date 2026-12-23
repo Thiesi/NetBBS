@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 
 import pytest
@@ -39,8 +40,6 @@ def _age_blob(path, seconds_old: float) -> None:
     """Backdate a blob's mtime -- same direct-manipulation approach the
     rest of this test suite uses to simulate old content, rather than
     monkeypatching a clock."""
-    import os
-
     backdated = time.time() - seconds_old
     os.utime(path, (backdated, backdated))
 
@@ -215,7 +214,17 @@ def _reuse_by_upload(db, data):
 
 
 @pytest.fixture
-def old_orphan(db):
+def old_orphan(db, monkeypatch):
+    # The product renews a file's time by the system's clock, which
+    # `--clock-offset-days` leaves alone: here it is this process's now.
+    real_utime = os.utime
+
+    def utime(path, times=None, **kwargs):
+        if times is None and not kwargs:
+            times = (time.time(), time.time())
+        real_utime(path, times, **kwargs)
+
+    monkeypatch.setattr(os, "utime", utime)
     _sha256, path = store_bytes(db, b"used again")
     _age_blob(path, seconds_old=7200)
     assert find_orphaned_blobs(db) == [path]
