@@ -33,6 +33,8 @@ import ipaddress
 import re
 import ssl
 
+from netbbs.digits import is_ascii_number
+
 DEFAULT_TLS_PORT = 24553
 CONNECT_TIMEOUT = 30.0
 TLS_HANDSHAKE_SECONDS = 30.0
@@ -79,7 +81,7 @@ def parse_host_port(text: str, default_port: int | None = None) -> tuple[str, in
             raise ValueError(f"{text!r} is not a host name or address")
     if port_text is None:
         return host, default_port
-    if not port_text.isdigit() or not 0 < int(port_text) < 65536:
+    if not is_ascii_number(port_text) or not 0 < int(port_text) < 65536:
         raise ValueError(f"{text!r}: the port must be 1-65535")
     return host, int(port_text)
 

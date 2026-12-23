@@ -50,6 +50,8 @@ import re
 import struct
 from dataclasses import dataclass
 
+from netbbs.digits import bounded_number
+
 BLOCK = 128
 FIELD = 25
 LINE_END = 0xE3
@@ -115,9 +117,7 @@ def read_field(data: bytes) -> str:
 def read_number(data: bytes) -> int | None:
     """An ASCII number field, or `None` when it holds no number."""
     text = data.decode("ascii", errors="replace").strip(" \x00")
-    if not text or not text.isdigit() or len(text) > 9:
-        return None
-    return int(text)
+    return bounded_number(text, 999_999_999) if len(text) <= 9 else None
 
 
 def to_msbin(value: int) -> bytes:

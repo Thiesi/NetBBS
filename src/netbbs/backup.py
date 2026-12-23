@@ -195,6 +195,7 @@ _DOOR_OUTBOUND_MAX_RECEIPT_BYTES = 64 * 1024
 _DOOR_OUTBOUND_SCAN_FACTOR = 4
 #: A door id is a SQLite rowid, so nineteen digits is all of them.
 _DOOR_ID_PATTERN = re.compile(r"[0-9]{1,19}")
+_INBOUND_SPOOLS = (".ftn-inbound", ".qwknet-inbound")  # `netbbs.inbound_spool`
 _RESERVED_BACKUP_ENTRIES = (_MANIFEST_FILENAME, _FILES_DIRNAME, _IDENTITY_DIRNAME)
 
 # node_config keys (netbbs.config's generic key-value store) -- same
@@ -387,6 +388,23 @@ def _sha256_of_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _capture_inbound_spools(storage_root: Path, files_destination: Path) -> None:
+    """Network files received and not yet sorted into the database (issue
+    #1621). A running node finishes them at any moment, so one that is gone
+    by the time it is read is no error."""
+    for name in _INBOUND_SPOOLS:
+        spool = storage_root / name
+        if not spool.is_dir():
+            continue
+        for item in sorted(spool.glob("*.in")):
+            try:
+                content = item.read_bytes()
+            except FileNotFoundError:
+                continue
+            (files_destination / name).mkdir(parents=True, exist_ok=True)
+            (files_destination / name / item.name).write_bytes(content)
 
 
 def _is_content_addressed_name(name: str) -> bool:
@@ -1414,6 +1432,9 @@ def create_backup(*, db_path: Path, identity_dir: Path, destination: Path,
         receipt_metadata = _capture_door_outbound(db_path, destination, checksums)
         bot_metadata = _capture_bot_state(db_path, destination, checksums)
         door_metadata = _capture_door_installs(db_path, destination)
+        # Also before the snapshot: a received file leaves its spool once the
+        # database holds what it brought, so it is in one of the two.
+        _capture_inbound_spools(_storage_root_for(db_path), destination / _FILES_DIRNAME)
     except BaseException as exc:
         _discard_incomplete_backup(destination, exc)
         raise
@@ -1440,7 +1461,8 @@ def create_backup(*, db_path: Path, identity_dir: Path, destination: Path,
     storage_root = _storage_root_for(db_path)
     if storage_root.is_dir():
         shutil.copytree(
-            storage_root, destination / _FILES_DIRNAME, ignore=shutil.ignore_patterns(".incoming")
+            storage_root, destination / _FILES_DIRNAME, dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns(".incoming", *_INBOUND_SPOOLS),
         )
 
     if identity_dir.is_dir():

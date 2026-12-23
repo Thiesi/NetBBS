@@ -3462,6 +3462,8 @@ Some packets and files are held instead of tossed:
 - everything from a caller that didn't prove a password, unopened;
 - a packet addressed to another address;
 - a message that couldn't be stored, for example because a mailbox was full;
+- a file or message NetBBS couldn't read, with the reason. The rest of that
+  call's mail is tossed as usual;
 - a file echo's file and TIC that failed a check, together;
 - a file waiting for its TIC, or a TIC waiting for its file. An archive with
   no packets in it is held whole, and any other file inside a mail bundle is

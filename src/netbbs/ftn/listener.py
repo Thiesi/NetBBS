@@ -53,6 +53,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from netbbs.config import get_config
+from netbbs.digits import is_ascii_number
 from netbbs.ftn.address import FtnAddress
 from netbbs.ftn.binkp import (
     DEFAULT_PORT,
@@ -64,7 +65,7 @@ from netbbs.ftn.binkp import (
     encode_frame,
     run_session,
 )
-from netbbs.ftn.exchange import summary, system_info, toss_received
+from netbbs.ftn.exchange import spooler, summary, system_info, toss_received
 from netbbs.ftn.links import link_for_session, list_links, record_link_call
 from netbbs.ftn.networks import FtnNetwork, list_networks
 from netbbs.ftn.outbound import direct_nodes_waiting, outbound_for_link, outbound_for_node
@@ -112,7 +113,7 @@ class ListenSettings:
 
 
 def _port(text: str | None) -> int | None:
-    return int(text) if text and text.isdigit() and 0 < int(text) < 65536 else None
+    return int(text) if text and is_ascii_number(text) and len(text) <= 5 and 0 < int(text) < 65536 else None
 
 
 def listen_settings(db) -> ListenSettings:
@@ -365,6 +366,8 @@ class FtnListener:
                 result = await run_session(
                     reader, writer, originating=False, our_addresses=[n.our_address for n in networks],
                     system=system, password_for=password_for, outgoing_for=outgoing_for, next_batch=next_batch,
+                    keep=spooler(self._lane, network_of=lambda so_far: _session_network(networks, state, so_far),
+                                 link_of_session=lambda: state.get("link")),
                 )
             except (OSError, asyncio.TimeoutError, BinkpError) as exc:
                 partial = getattr(exc, "result", None)

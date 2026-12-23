@@ -61,8 +61,10 @@ import re
 import secrets
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 
+from netbbs.digits import bounded_number
 from netbbs.ftn import FtnFormatError
 from netbbs.ftn.address import FtnAddress, parse_address
 
@@ -113,6 +115,8 @@ class OutgoingFile:
 class ReceivedFile:
     name: str
     data: bytes
+    # Where the file is kept until it is settled (`netbbs.inbound_spool`).
+    spooled: Path | None = field(default=None, compare=False)
 
 
 @dataclass
@@ -142,6 +146,7 @@ class BatchContext:
 
 
 NextBatch = Callable[[BatchContext], "Awaitable[list[OutgoingFile]] | list[OutgoingFile]"]
+Keep = Callable[[ReceivedFile, SessionResult], Awaitable[Path | None]]
 
 
 @dataclass(frozen=True)
@@ -205,6 +210,7 @@ async def run_session(
     outgoing_for: Callable[[list[FtnAddress], bool],
                            list[OutgoingFile] | Awaitable[list[OutgoingFile]]] | None = None,
     next_batch: NextBatch | None = None,
+    keep: Keep | None = None,
     expected_remote: FtnAddress | None = None,
     timeout: float = IDLE_TIMEOUT,
 ) -> SessionResult:
@@ -224,6 +230,10 @@ async def run_session(
     a binkp/1.0 remote it is never called. A hook that raises sends an
     empty batch; the failure is logged.
 
+    `keep` stores each file before the remote is told it arrived, since the
+    remote deletes its own copy then. An `OSError` from it ends the session
+    with that file unacknowledged, so the remote sends it again.
+
     Raises `BinkpError` (a connection failure inside the session too); the
     caller closes the connection either way. The handshake must finish
     within `HANDSHAKE_SECONDS` and the whole session within
@@ -233,7 +243,7 @@ async def run_session(
         return await asyncio.wait_for(_run_session(
             session, originating=originating, our_addresses=our_addresses, system=system,
             password=password, password_for=password_for, outgoing=outgoing, outgoing_for=outgoing_for,
-            next_batch=next_batch, expected_remote=expected_remote,
+            next_batch=next_batch, keep=keep, expected_remote=expected_remote,
         ), SESSION_SECONDS)
     except asyncio.TimeoutError as exc:
         error = BinkpError(f"the session ran over {SESSION_SECONDS / 60:.0f} minutes")
@@ -249,8 +259,9 @@ async def run_session(
 
 
 async def _run_session(session: _Session, *, originating, our_addresses, system, password, password_for,
-                       outgoing, outgoing_for, next_batch, expected_remote) -> SessionResult:
+                       outgoing, outgoing_for, next_batch, keep, expected_remote) -> SessionResult:
     result = session.result
+    session.keep = keep
     await session.send_info(system, offer_cram=not originating)
     await session.send(M_ADR, " ".join(str(address) for address in our_addresses))
 
@@ -315,6 +326,7 @@ class _Session:
         self.writer = writer
         self.timeout = timeout
         self.result = SessionResult()
+        self.keep: Keep | None = None
         self.cram_challenge: str | None = None
         self.remote_version: tuple[int, int] = (1, 0)
         self.remote_offers_mb = False
@@ -576,6 +588,11 @@ class _Session:
     async def _finish_file(self, current: list, state: _Transfer) -> None:
         name, size, mtime, data = current
         received = ReceivedFile(safe_file_name(name), bytes(data))
+        if self.keep is not None:
+            try:
+                received = replace(received, spooled=await self.keep(received, self.result))
+            except OSError as exc:
+                raise BinkpError(f"{name} could not be kept here, so it was not taken: {exc}") from exc
         self.result.received.append(received)
         state.received_since_hook.append(received)
         state.receiving = False
@@ -661,10 +678,10 @@ class _Transfer:
         if self.eob_started:
             return
         parts = text.split()
-        if len(parts) >= 4 and parts[0] in self.files and parts[3].isdigit():
+        if len(parts) >= 4 and parts[0] in self.files:
             file = self.files[parts[0]]
-            offset = int(parts[3])
-            if offset <= len(file.data):
+            offset = bounded_number(parts[3], len(file.data))
+            if offset is not None:
                 self.to_send = [(f, o) for f, o in self.to_send if f.name != file.name]
                 self.to_send.insert(0, (file, offset))
 

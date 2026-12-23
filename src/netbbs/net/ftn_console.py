@@ -45,6 +45,7 @@ from pathlib import Path
 from netbbs.auth.users import SYSOP_LEVEL, User
 from netbbs.boards import Board
 from netbbs.config import get_config, set_config_without_commit
+from netbbs.digits import bounded_number
 from netbbs.ftn import FtnFormatError
 from netbbs.ftn.address import parse_address
 from netbbs.ftn.areafix import AREAFIX, FILEFIX
@@ -455,7 +456,7 @@ def _transport_values(draft: dict, candidate: FtnNetwork, listen_port: int,
     except ValueError as exc:
         raise FtnNetworkError(f"Answer addresses: {exc}.") from None
     tls_port_text = draft["tls_port"].strip()
-    if tls_port_text and not (tls_port_text.isdigit() and 0 < int(tls_port_text) < 65536):
+    if tls_port_text and not bounded_number(tls_port_text, 65535):
         raise FtnNetworkError("The TLS answer port must be between 1 and 65535, or empty for off.")
     if tls_port_text and int(tls_port_text) == listen_port:
         raise FtnNetworkError("The TLS answer port must differ from the answer port.")

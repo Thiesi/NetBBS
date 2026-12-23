@@ -81,7 +81,7 @@ from dataclasses import dataclass, replace
 from netbbs.ftn.address import FtnAddress
 from netbbs.ftn.attach import expire_attach_waits
 from netbbs.ftn.binkp import BatchContext, BinkpError, OutgoingFile, SessionResult, SystemInfo, run_session
-from netbbs.ftn.exchange import summary, system_info, toss_received
+from netbbs.ftn.exchange import resume_inbound, spooler, summary, system_info, toss_received
 from netbbs.ftn.links import get_link, prune_point_waiting, record_link_call
 from netbbs.ftn.ticfwd import prune_tic_waiting
 from netbbs.ftn.networks import FtnNetwork, list_networks, set_uplink_tls_pin
@@ -107,6 +107,7 @@ from netbbs.ftn.queue import (
     reroute_outbound_to_uplink,
 )
 from netbbs.ftn.transport import TLS_OFF, TLS_PINNED, dial, format_host_port, show_fingerprint
+from netbbs.inbound_spool import leftovers, spool_dir
 
 _logger = logging.getLogger(__name__)
 
@@ -146,13 +147,17 @@ class FtnMailer:
         self._task: asyncio.Task | None = None
         self._wake = asyncio.Event()
         self._last_maintenance: float | None = None
+        self._leftovers: list = []
         self.status: dict[int, PollStatus] = {}
         # By network and the called node's 4D address: numbering is per network.
         self.direct_status: dict[tuple[int, str], PollStatus] = {}
         self.link_status: dict[int, PollStatus] = {}  # polled downlinks, by link id (issue #1479)
 
     async def start(self) -> None:
+        """Start this before the listener: what the last run left in the
+        inbound spool is listed here, before a new call can add to it."""
         if self._task is None:
+            self._leftovers = leftovers(await self._lane.run(spool_dir, "ftn"))
             self._task = asyncio.create_task(self._run(), name="ftn-mailer")
 
     async def close(self) -> None:
@@ -168,6 +173,13 @@ class FtnMailer:
         self._wake.set()
 
     async def _run(self) -> None:
+        if self._leftovers:
+            try:
+                await resume_inbound(self._lane, self._leftovers)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 -- calls must go on; the files stay for the next start
+                _logger.exception("FTN: files left by the last run could not all be tossed")
         while True:
             try:
                 await self.check_once()
@@ -229,7 +241,7 @@ class FtnMailer:
             system = await self._lane.run(system_info)
             try:
                 result, _ = await self._call(link.host, link.port, network, system, outbound.files,
-                                             password=link.session_password, expected=link.address)
+                                             password=link.session_password, expected=link.address, link=link)
             except (OSError, asyncio.TimeoutError, BinkpError) as exc:
                 status.failures += 1
                 status.last_error = str(exc) or type(exc).__name__
@@ -277,7 +289,7 @@ class FtnMailer:
                 system = await self._lane.run(system_info)
                 try:
                     result, _ = await self._call(host, port, network, system, outbound.files, password="",
-                                                 expected=node)
+                                                 expected=node, vouched=False)
                 except (OSError, asyncio.TimeoutError, BinkpError) as exc:
                     status.failures += 1
                     status.last_error = str(exc) or type(exc).__name__
@@ -394,8 +406,9 @@ class FtnMailer:
 
     async def _call(self, host: str, port: int, network: FtnNetwork, system: SystemInfo,
                     outgoing: list[OutgoingFile], *, password: str, expected: FtnAddress, tls: str = TLS_OFF,
-                    pin: str = "") -> tuple[SessionResult, str | None]:
-        """One session; `(result, the hub's certificate fingerprint under TLS)`."""
+                    pin: str = "", link=None, vouched: bool = True) -> tuple[SessionResult, str | None]:
+        """One session; `(result, the hub's certificate fingerprint under TLS)`.
+        `vouched=False`: what comes back is held whoever sent it."""
         reader, writer, fingerprint = await dial(host, port, tls=tls, pin=pin, connect=self._connect,
                                                  timeout=CONNECT_TIMEOUT)
         hook = self.batch_hook
@@ -407,6 +420,8 @@ class FtnMailer:
             return await run_session(
                 reader, writer, originating=True, our_addresses=[network.our_address], system=system,
                 password=password, outgoing=outgoing, next_batch=next_batch, expected_remote=expected,
+                keep=spooler(self._lane, network_of=lambda _result: network, link_of_session=lambda: link,
+                             secure=vouched),
             ), fingerprint
         finally:
             writer.close()

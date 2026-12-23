@@ -29,6 +29,7 @@ import datetime
 import re
 from dataclasses import dataclass, field
 
+from netbbs.digits import bounded_number
 from netbbs.ftn import FtnFormatError
 from netbbs.ftn.address import FtnAddress, find_address, parse_address
 from netbbs.ftn.chrs import (
@@ -283,15 +284,13 @@ def parse_net_nodes(text: str) -> list[tuple[int, int]]:
         token = token.split(".", 1)[0].split("@", 1)[0]
         if "/" in token:
             net_text, _, node_text = token.partition("/")
-            if not (net_text.isdigit() and node_text.isdigit()):
+            found, node = bounded_number(net_text, 0xFFFF), bounded_number(node_text, 0xFFFF)
+            if found is None or node is None:
                 continue
-            net = int(net_text)
-            node = int(node_text)
-        elif token.isdigit() and net is not None:
-            node = int(token)
+            net = found
         else:
-            continue
-        if net <= 0xFFFF and node <= 0xFFFF:
+            node = bounded_number(token, 0xFFFF)
+        if net is not None and node is not None:
             entries.append((net, node))
     return entries
 
