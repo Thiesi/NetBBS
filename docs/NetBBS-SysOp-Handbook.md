@@ -3802,6 +3802,7 @@ In this chapter: [Join a QWK network](#join-a-qwk-network) ·
 | --- | --- | --- |
 | Our QWK ID | your QWK BBS ID | Your account at the hub, and how other systems' routes name your BBS. |
 | Tagline | the BBS's name | The line under every post written on your BBS: ` ■ NetBBS ■ <tagline>`. |
+| UTF-8 | when needed | A post that DOS text (CP437) can carry goes out as DOS text. One with an emoji or another script goes out as UTF-8, marked so. Set it to *never* if a system on the network shows such posts garbled; they then carry `?` instead. |
 | Hub QWK ID | VERT | The hub's ID. It names the packets: `VERT.QWK` from the hub, `VERT.REP` to it. Empty when your BBS is the network's top hub. |
 | Host, Port | vert.synchro.net | Where the hub answers. Port 0 uses the transport's usual one. |
 | Transport | HTTPS | **HTTPS** or **HTTP** call the hub's web server the way Synchronet's `qnet-http` does. **FTP** and **FTPS** do what `qnet-ftp` does, in passive mode only. |
@@ -3814,7 +3815,9 @@ In this chapter: [Join a QWK network](#join-a-qwk-network) ·
 Each call uploads your new posts and then fetches what waits. The network
 list shows what the last call came to; a failed call is tried again after a
 few minutes. A packet that can't be read, or that names another BBS, is held
-whole under <kbd>H</kbd> **Held**.
+whole under <kbd>H</kbd> **Held**. A large backlog goes up in parts over
+several calls. If the hub refuses even a single post as too large, a copy is
+held there with the reason; the post stays on your board.
 
 ### Carry conferences
 

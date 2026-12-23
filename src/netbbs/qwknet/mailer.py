@@ -30,15 +30,25 @@ import logging
 import time
 
 from netbbs.inbound_spool import details_of, keep, leftovers, read_content, settle, spool_dir
-from netbbs.qwknet.exchange import build_uplink_rep, confirm_uplink, pending_for_uplink, prune, toss_hub_packet
+from netbbs.qwknet.exchange import (
+    MAX_REP_TEXT_BYTES,
+    UplinkRep,
+    build_uplink_rep,
+    confirm_uplink,
+    hold_oversized_upload,
+    pending_for_uplink,
+    prune,
+    toss_hub_packet,
+)
 from netbbs.qwknet.networks import QwknetNetwork, get_network, list_networks, record_poll
-from netbbs.qwknet.transport import TransportError, call_hub
+from netbbs.qwknet.transport import CallOutcome, PacketTooLarge, TransportError, call_hub
 
 _logger = logging.getLogger(__name__)
 
 CHECK_INTERVAL = 60.0
 MIN_CALL_GAP = 900.0
 MAINTENANCE_INTERVAL = 24 * 3600.0
+MAX_UPLOAD_TRIES = 8  # smaller packets offered in one call to a hub that refuses the size
 
 
 def retry_after(failures: int, ceiling: float) -> float:
@@ -57,6 +67,8 @@ class QwknetMailer:
         self._leftovers: list = []
         self._last_attempt: dict[int, float] = {}
         self._failures: dict[int, int] = {}
+        # What a hub that refused a packet for its size is offered from then on.
+        self._upload_budget: dict[int, int] = {}
         self._requested: set[int] = set()
         self._calling: set[int] = set()
 
@@ -156,7 +168,41 @@ class QwknetMailer:
             self._calling.discard(network.id)
 
     async def _poll(self, network: QwknetNetwork) -> str:
-        outgoing = await self._lane.run(build_uplink_rep, network)
+        # A smaller packet goes in the same call: the hub took nothing (issue #1633).
+        held = 0
+        for tries_left in reversed(range(MAX_UPLOAD_TRIES)):
+            budget = self._upload_budget.get(network.id, MAX_REP_TEXT_BYTES)
+            outgoing = await self._lane.run(lambda db: build_uplink_rep(db, network, budget=budget))
+            try:
+                line = await self._exchange(network, outgoing)
+                break
+            except PacketTooLarge as exc:
+                if outgoing.messages == 1:
+                    await self._lane.run(hold_oversized_upload, network, outgoing)
+                    held += 1
+                    self._upload_budget[network.id] = min(budget, outgoing.text_bytes)
+                    network = await self._lane.run(get_network, network.id) or network
+                else:
+                    self._upload_budget[network.id] = min(budget, outgoing.text_bytes) // 2
+                _logger.warning("QWKnet %s: %s refused a packet of %d messages for its size", network.name,
+                                network.hub_id, outgoing.messages)
+                if not tries_left:
+                    line = self._failed(network, exc)
+            except TransportError as exc:
+                line = self._failed(network, exc)
+                break
+        if held:
+            line = f"{held} too large for the hub, held; {line}"
+        await self._lane.run(record_poll, network.id, line)
+        return line
+
+    def _failed(self, network: QwknetNetwork, exc: TransportError) -> str:
+        self._failures[network.id] = self._failures.get(network.id, 0) + 1
+        _logger.warning("QWKnet %s: call to %s failed: %s", network.name, network.hub_id, exc)
+        return f"failed: {exc}"
+
+    async def _exchange(self, network: QwknetNetwork, outgoing: UplinkRep) -> str:
+        """One call: `outgoing` up, the hub's packet down. The outcome line."""
         if outgoing.data is None and outgoing.upto > network.uplink_seq:
             await self._lane.run(confirm_uplink, network.id, outgoing.upto)
 
@@ -173,17 +219,10 @@ class QwknetMailer:
             await asyncio.to_thread(settle, path)
             return summary
 
-        try:
-            result = await self._call(network, outgoing.data, toss, on_uploaded=uploaded)
-        except TransportError as exc:
-            self._failures[network.id] = self._failures.get(network.id, 0) + 1
-            line = f"failed: {exc}"
-            _logger.warning("QWKnet %s: call to %s failed: %s", network.name, network.hub_id, exc)
-        else:
-            self._failures.pop(network.id, None)
-            parts = [f"sent {outgoing.messages}" if result.uploaded else "sent nothing"]
-            parts.append(f"received {result.toss_summary}" if result.received else "nothing waiting")
-            line = "; ".join(parts)
-            _logger.info("QWKnet %s: called %s: %s", network.name, network.hub_id, line)
-        await self._lane.run(record_poll, network.id, line)
+        result: CallOutcome = await self._call(network, outgoing.data, toss, on_uploaded=uploaded)
+        self._failures.pop(network.id, None)
+        parts = [f"sent {outgoing.messages}" if result.uploaded else "sent nothing"]
+        parts.append(f"received {result.toss_summary}" if result.received else "nothing waiting")
+        line = "; ".join(parts)
+        _logger.info("QWKnet %s: called %s: %s", network.name, network.hub_id, line)
         return line

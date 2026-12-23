@@ -89,6 +89,15 @@ def to_cp437(text: str) -> bytes:
     return text.replace("π", "pi").encode("cp437", errors="replace")
 
 
+def fits_cp437(text: str) -> bool:
+    """Whether `to_cp437` keeps every character of `text`."""
+    try:
+        text.replace("π", "pi").encode("cp437")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def from_cp437(data: bytes) -> str:
     return data.decode("cp437", errors="replace")
 
@@ -246,6 +255,13 @@ def encode_text(lines: list[str]) -> bytes:
     return data + b" " * padding
 
 
+def encode_text_utf8(lines: list[str]) -> bytes:
+    """Message text marked `Utf8` in HEADERS.DAT, as Synchronet writes it:
+    lines ended by LF, because 0xE3 can be part of a character."""
+    data = b"".join(line.encode("utf-8", errors="replace") + b"\n" for line in lines) or b" "
+    return data + b" " * ((-len(data)) % BLOCK)
+
+
 def body_lines(body: str) -> list[str]:
     """A stored body as the lines a packet carries: CR/LF and bare CR made
     single line breaks, trailing blank lines dropped."""
@@ -374,6 +390,17 @@ def header_flag(fields: dict[str, str], key: str) -> bool:
     return fields.get(key, "").strip().lower() in ("true", "yes", "1", "on")
 
 
+_KLUDGE_HEADERS = {"via": "sendernetaddr", "msgid": "message-id", "reply": "in-reply-to", "replyto": "reply-to"}
+
+
+def _repeats_header(kludge: re.Match, headers: dict[str, str]) -> bool:
+    name, value = kludge.group(1).lower(), kludge.group(2).strip()
+    if name == "tz":  # HEADERS.DAT has the zone as the last word of WhenWritten
+        told = headers.get("whenwritten", "").split()[-1:]
+        return [value.casefold()] == [word.casefold() for word in told]
+    return bool(value) and value.casefold() == headers.get(_KLUDGE_HEADERS[name], "").casefold()
+
+
 @dataclass(frozen=True)
 class Kludges:
     """Synchronet's `@VIA:`/`@MSGID:`/`@REPLY:`/`@TZ:` lines found at the top
@@ -383,15 +410,34 @@ class Kludges:
     lines: list[str]
 
 
-def split_kludges(lines: list[str]) -> Kludges:
+_ROUTING_LIKE = re.compile(r"@|(?:to|from|subject):", re.IGNORECASE)
+
+
+def escape_routing_lines(text: str) -> str:
+    """`text` for a QWKnet message, its first line kept as text. Synchronet
+    takes every line starting `@` at the top of a message for a kludge, and
+    `To:`, `From:` or `Subject:` for a header, blank lines before them
+    skipped, and drops them from the text. A space in front makes them text
+    again for Synchronet and NetBBS alike (issue #1632)."""
+    start = len(text) - len(text.lstrip("\r\n \t"))
+    start = max(text.rfind("\n", 0, start), text.rfind("\r", 0, start)) + 1
+    return f"{text[:start]} {text[start:]}" if _ROUTING_LIKE.match(text, start) else text
+
+
+def split_kludges(lines: list[str], headers: dict[str, str] | None = None) -> Kludges:
     """Take Synchronet's body kludges off the top of `lines`, and the blank
     lines after them. Only the first run counts; a line further down that
-    happens to start `@VIA:` is text."""
+    happens to start `@VIA:` is text.
+
+    A message with a HEADERS.DAT section (`headers`) says there what the
+    kludges would say, so a line counts only where it repeats its header:
+    anything else was typed by the author, who could otherwise forge where
+    the message comes from (issue #1632)."""
     values: dict[str, str] = {}
     index = 0
     while index < len(lines) and index < 8:
         match = _KLUDGE_LINE.match(lines[index])
-        if match is None:
+        if match is None or (headers and not _repeats_header(match, headers)):
             break
         values.setdefault(match.group(1).lower(), match.group(2).strip()[:MAX_HEADER_VALUE])
         index += 1

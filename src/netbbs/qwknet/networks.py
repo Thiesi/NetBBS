@@ -84,6 +84,7 @@ class QwknetNetwork:
     tagline: str = ""
     enabled: bool = False
     serve_nodes: bool = False
+    send_utf8: bool = True  # a message CP437 can't carry goes out as UTF-8 (issue #1634)
     uplink_seq: int = 0
     last_poll_at: str | None = None
     last_poll_outcome: str = ""
@@ -131,7 +132,7 @@ def validate_network(network: QwknetNetwork) -> QwknetNetwork:
 
 
 _NETWORK_COLUMNS = ("name", "our_id", "hub_id", "transport", "host", "port", "password", "poll_minutes",
-                    "tagline", "enabled", "serve_nodes")
+                    "tagline", "enabled", "serve_nodes", "send_utf8")
 
 
 def save_network(db: Database, network: QwknetNetwork, *, commit: bool = True) -> QwknetNetwork:
@@ -141,7 +142,7 @@ def save_network(db: Database, network: QwknetNetwork, *, commit: bool = True) -
     validated = validate_network(network)
     values = (validated.name, validated.our_id, validated.hub_id, validated.transport, validated.host,
               validated.port, validated.password, validated.poll_minutes, validated.tagline,
-              int(validated.enabled), int(validated.serve_nodes))
+              int(validated.enabled), int(validated.serve_nodes), int(validated.send_utf8))
     try:
         if validated.id is None:
             cursor = db.connection.execute(
@@ -178,6 +179,7 @@ def _network_from_row(row: sqlite3.Row) -> QwknetNetwork:
         id=row["id"], name=row["name"], our_id=row["our_id"], hub_id=row["hub_id"], transport=row["transport"],
         host=row["host"], port=row["port"], password=row["password"], poll_minutes=row["poll_minutes"],
         tagline=row["tagline"], enabled=bool(row["enabled"]), serve_nodes=bool(row["serve_nodes"]),
+        send_utf8=bool(row["send_utf8"]),
         uplink_seq=row["uplink_seq"], last_poll_at=row["last_poll_at"], last_poll_outcome=row["last_poll_outcome"],
     )
 

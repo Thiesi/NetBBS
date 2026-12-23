@@ -66,7 +66,7 @@ from netbbs.boards import Board
 from netbbs.boards.limits import MAX_BODY_BYTES
 from netbbs.boards.posts import Post, PostError, create_labelled_post, visible_post
 from netbbs.config import get_node_display_name
-from netbbs.qwk.format import split_kludges
+from netbbs.qwk.format import escape_routing_lines, fits_cp437, split_kludges
 from netbbs.qwk.packet import Conference, PacketInfo, PacketMessage, build_packet, read_packet
 from netbbs.qwk.rep import OutgoingReply, RepLimits, build_rep, parse_rep
 from netbbs.qwknet.networks import (
@@ -95,6 +95,8 @@ HELD_DAYS = 30
 SEEN_DAYS = 365
 OUTBOUND_DAYS = 90  # a row no destination took by then is dropped
 MAX_REP_MESSAGES = 1000  # per upload to the hub; the rest go next call
+# As plain text, before the ZIP: a hub's usual limit is 4 MiB for the packet.
+MAX_REP_TEXT_BYTES = 3584 * 1024
 MAX_PACKET_TEXT_BYTES = 16 * 1024 * 1024
 MAX_ROUTE_HOPS = 32
 MAX_NAME = 60
@@ -317,8 +319,8 @@ def _toss(db: Database, network: QwknetNetwork, message: Incoming, *, node: Qwkn
     if message.status == "V":  # a Synchronet vote or poll; NetBBS carries neither
         result.skipped += 1
         return
-    kludges = split_kludges(message.body.split("\n"))
     headers = message.headers
+    kludges = split_kludges(message.body.split("\n"), headers)
     msgid = (headers.get("message-id") or kludges.values.get("msgid") or "").strip()[:200]
     reply_to = (headers.get("in-reply-to") or kludges.values.get("reply") or "").strip()[:200]
     via = headers.get("sendernetaddr") or kludges.values.get("via") or ""
@@ -625,6 +627,12 @@ class _Out:
     local: bool
     parent_row_id: int | None
     parent_hub_number: int | None
+    utf8: bool
+
+    @property
+    def size(self) -> int:
+        """About what it takes in a packet, before the ZIP."""
+        return 1024 + len(self.body.encode("utf-8", errors="replace"))
 
 
 def _outgoing(db: Database, network: QwknetNetwork, row: sqlite3.Row, boards: dict[int, Board],
@@ -657,21 +665,29 @@ def _outgoing(db: Database, network: QwknetNetwork, row: sqlite3.Row, boards: di
             reply_msgid = parent["msgid"] or ""
             parent_row_id = parent["id"]
             parent_hub_number = parent["hub_number"]
-    body = packet_post_text(db, board, post)
+    body = escape_routing_lines(packet_post_text(db, board, post))
     if local:
         tagline = network.tagline or get_node_display_name(db)
         body = body.rstrip("\n") + f"\n---\n {TAGLINE_MARK} {PRODUCT} {TAGLINE_MARK} {sanitize_text(tagline)}"
+    sender = sanitize_text(post.author_label) if local else name_of_label(sanitize_text(post.author_label))
+    subject = sanitize_text(post.subject)
     return _Out(
-        seq=row["seq"], number=row["number"], post=post, to=to,
-        sender=name_of_label(sanitize_text(post.author_label)) if not local else sanitize_text(post.author_label),
-        subject=sanitize_text(post.subject), body=body,
+        seq=row["seq"], number=row["number"], post=post, to=to, sender=sender, subject=subject, body=body,
+        utf8=network.send_utf8 and not all(map(fits_cp437, (to, sender, subject, body))),
         msgid=info["msgid"] if info is not None else make_msgid(post, network.our_id), reply_msgid=reply_msgid,
         route=route, local=local, parent_row_id=parent_row_id, parent_hub_number=parent_hub_number,
     )
 
 
 def _headers(out: _Out) -> dict[str, str]:
-    fields = {"Message-ID": out.msgid, "Sender": out.sender, "To": out.to, "Subject": out.subject}
+    names = {"Sender": out.sender, "To": out.to, "Subject": out.subject}
+    if out.utf8:
+        fields = {"Utf8": "true", "Message-ID": out.msgid, **names}
+    else:
+        # HEADERS.DAT is UTF-8. Synchronet takes a message whose names are not
+        # plain ASCII there for UTF-8 as a whole and garbles its CP437 text, so
+        # such a name stays in the message header (and its QWKE line) alone.
+        fields = {"Message-ID": out.msgid, **{key: value for key, value in names.items() if value.isascii()}}
     if out.reply_msgid:
         fields["In-Reply-To"] = out.reply_msgid
     if out.route:
@@ -695,11 +711,13 @@ class UplinkRep:
     data: bytes | None
     upto: int
     messages: int
+    text_bytes: int = 0
 
 
-def build_uplink_rep(db: Database, network: QwknetNetwork) -> UplinkRep:
+def build_uplink_rep(db: Database, network: QwknetNetwork, *, budget: int = MAX_REP_TEXT_BYTES) -> UplinkRep:
     """The reply packet for the hub: queued posts after `uplink_seq` that
-    did not come from the hub, up to `MAX_REP_MESSAGES`."""
+    did not come from the hub, up to `MAX_REP_MESSAGES` and `budget` bytes
+    of text, but at least one."""
     rows = db.connection.execute(
         "SELECT * FROM qwknet_outbound WHERE network_id = ? AND seq > ? AND from_uplink = 0 ORDER BY seq LIMIT ?",
         (network.id, network.uplink_seq, MAX_REP_MESSAGES),
@@ -707,18 +725,37 @@ def build_uplink_rep(db: Database, network: QwknetNetwork) -> UplinkRep:
     boards = network_conferences(db, network.id)
     replies: list[OutgoingReply] = []
     upto = network.uplink_seq
+    used = 0
     for row in rows:
-        upto = row["seq"]
         out = _outgoing(db, network, row, boards, network.hub_id)
         if out is None:
+            upto = row["seq"]
             continue
+        if replies and used + out.size > budget:
+            break
+        upto = row["seq"]
+        used += out.size
         replies.append(OutgoingReply(
             conference=out.number, to=out.to, sender=out.sender, subject=out.subject, body=out.body,
             reference=out.parent_hub_number, when=_local_time(db, out.post.created_at),
-            headers=_headers(out), tagline=out.local,
+            headers=_headers(out), tagline=out.local, utf8=out.utf8,
         ))
     data = build_rep(network.hub_id, replies) if replies else None
-    return UplinkRep(data, upto, len(replies))
+    return UplinkRep(data, upto, len(replies), used)
+
+
+def hold_oversized_upload(db: Database, network: QwknetNetwork, rep: UplinkRep) -> None:
+    """The hub refused `rep`, one message, as too large: hold it for the
+    SysOp to see and go on with the next (issue #1633). The post itself
+    stays on its board."""
+    assert rep.data is not None and rep.messages == 1
+    message = parse_rep(rep.data, bbs_id=network.hub_id, limits=RepLimits(
+        archive_bytes=len(rep.data), msg_bytes=MAX_BODY_BYTES * 8, members=8, messages=2,
+        body_bytes=MAX_BODY_BYTES * 8)).messages[0]
+    hold_packet(db, network.id, network.our_id, rep.data,
+                f"not sent: larger than {network.hub_id} takes. {message.subject!r} by {message.claimed_from}, "
+                f"conference {message.conference}")
+    confirm_uplink(db, network.id, rep.upto)
 
 
 def confirm_uplink(db: Database, network_id: int, upto: int) -> None:
@@ -774,16 +811,15 @@ def build_node_packet(db: Database, network: QwknetNetwork, node: QwknetNode) ->
     for queued in rows:
         out = _outgoing(db, network, queued, boards, node.qwk_id)
         if out is not None and out.post.id <= _MAX_MESSAGE_NUMBER:
-            cost = 512 + len(out.body.encode("utf-8", errors="replace"))
-            if messages and cost > budget:
+            if messages and out.size > budget:
                 break
-            budget -= cost
+            budget -= out.size
             messages.append(PacketMessage(
                 conference=out.number, number=out.post.id, when=_local_time(db, out.post.created_at), to=out.to,
                 sender=out.sender, subject=out.subject, body=out.body,
                 reference=out.parent_row_id if out.parent_row_id and out.parent_row_id <= _MAX_MESSAGE_NUMBER
                 else None,
-                headers=_headers(out), tagline=out.local,
+                headers=_headers(out), tagline=out.local, utf8=out.utf8,
             ))
         upto = queued["seq"]
     if not messages:
@@ -856,6 +892,7 @@ __all__ = [
     "build_uplink_rep",
     "confirm_node_packet",
     "confirm_uplink",
+    "hold_oversized_upload",
     "queue_post_if_qwknet",
     "retoss_conference",
     "toss_hub_packet",

@@ -245,12 +245,13 @@ def _secret_field(key: str, label: str, *, clears: bool = True):
 def _network_draft(network: QwknetNetwork | None, default_id: str, template: NetworkTemplate | None = None) -> dict:
     if network is None:
         draft = {"name": "", "our_id": default_id, "hub_id": "", "transport": "https", "host": "", "port": 0,
-                 "password": "", "poll_minutes": 240, "tagline": "", "enabled": False, "serve_nodes": False}
+                 "password": "", "poll_minutes": 240, "tagline": "", "enabled": False, "serve_nodes": False,
+                 "send_utf8": True}
         return apply_template(draft, template or DOVE_NET, _TEMPLATE_KEYS)  # issue #1517
     return {"name": network.name, "our_id": network.our_id, "hub_id": network.hub_id,
             "transport": network.transport, "host": network.host, "port": network.port,
             "password": network.password, "poll_minutes": network.poll_minutes, "tagline": network.tagline,
-            "enabled": network.enabled, "serve_nodes": network.serve_nodes}
+            "enabled": network.enabled, "serve_nodes": network.serve_nodes, "send_utf8": network.send_utf8}
 
 
 def network_audit_values(network: QwknetNetwork | None) -> dict | None:
@@ -262,7 +263,7 @@ def network_audit_values(network: QwknetNetwork | None) -> dict | None:
     return {"name": network.name, "our_id": network.our_id, "hub_id": network.hub_id,
             "transport": network.transport, "host": network.host, "port": network.port,
             "password": network.password, "poll_minutes": network.poll_minutes, "tagline": network.tagline,
-            "enabled": network.enabled, "serve_nodes": network.serve_nodes}
+            "enabled": network.enabled, "serve_nodes": network.serve_nodes, "send_utf8": network.send_utf8}
 
 
 async def edit_network(session: Session, lane: DatabaseLane, actor: User, existing: QwknetNetwork | None, *,
@@ -292,6 +293,12 @@ async def edit_network(session: Session, lane: DatabaseLane, actor: User, existi
                   brief="The line under every post written here",
                   help="Each post written here ends with a --- line and this, after ' ■ NetBBS ■ '. Empty: "
                        "the BBS's name. Up to 70 characters. Posts passed on from elsewhere keep their own."),
+        FieldSpec(key="send_utf8", label="UTF-8", render=lambda d: "when needed" if d["send_utf8"] else "never",
+                  prompt=bool_field("send_utf8"), step=bool_step("send_utf8"), section="Network",
+                  brief="Send emoji and other scripts as they are",
+                  help="A post DOS text (CP437) can carry always goes out as DOS text. One with an emoji or "
+                       "another script goes out as UTF-8, marked so for the receiver. Switch it off if a "
+                       "system on this network shows such posts garbled: they then carry ? instead."),
         FieldSpec(key="hub_id", label="Hub QWK ID", render=lambda d: d["hub_id"] or "(none: this BBS is the hub)",
                   prompt=_optional_text_field("hub_id"), section="Hub",
                   brief="The hub's QWK ID (Vertrauen: VERT); empty when this BBS is the top hub",
@@ -333,6 +340,7 @@ async def edit_network(session: Session, lane: DatabaseLane, actor: User, existi
             hub_id=draft["hub_id"], transport=draft["transport"], host=draft["host"], port=int(draft["port"] or 0),
             password=draft["password"], poll_minutes=int(draft["poll_minutes"]), tagline=draft["tagline"],
             enabled=bool(draft["enabled"]), serve_nodes=bool(draft["serve_nodes"]),
+            send_utf8=bool(draft["send_utf8"]),
         )
 
         def _persist(db: Database) -> QwknetNetwork:
@@ -508,7 +516,7 @@ async def qwknet_held_screen(session: Session, lane: DatabaseLane, actor: User, 
     chrome = await _load_chrome(lane, actor)
     await pick_item(
         session, await _load(),
-        name_of=lambda g: ("Packets that could not be read" if g.conference is None
+        name_of=lambda g: ("Whole packets" if g.conference is None
                            else "Mail (conference 0)" if g.conference == 0 else f"Conference {g.conference}"),
         stable_id_of=lambda g: -1 if g.conference is None else g.conference,
         description_of=lambda g: f"{g.count} held; {sanitize_text(g.reason)}",
@@ -519,9 +527,9 @@ async def qwknet_held_screen(session: Session, lane: DatabaseLane, actor: User, 
                   MenuEntry(label=menu_key("D", "elete"), brief="Drop these held messages")],
         live_label=lambda: status or "Held for 30 days, the newest 2,000 messages",
         help_about=("Messages for conferences no board carries, per conference, with why they were held, and "
-                    "packets that could not be read. The newest 2,000 messages per network are kept, for 30 "
-                    "days. Re-toss posts a conference's messages once a board carries it; a packet that could "
-                    "not be read can only be deleted."),
+                    "whole packets: those that could not be read, and a message of yours the hub refused as too "
+                    "large. The newest 2,000 messages per network are kept, for 30 days. Re-toss posts a "
+                    "conference's messages once a board carries it; a whole packet can only be deleted."),
         description_level=await lane.run(menu_description_level, actor),
         redraw_in_place=chrome.redraw_in_place, unicode_style=chrome.unicode_style,
         collapsed=chrome.collapsed, accent_color=chrome.accent_color, header_color=chrome.header_color,

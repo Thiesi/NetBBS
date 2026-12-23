@@ -55,6 +55,10 @@ class TransportError(Exception):
     """A call that failed, with a reason the SysOp can act on."""
 
 
+class PacketTooLarge(TransportError):
+    """The hub refused the reply packet for its size; nothing of it was used."""
+
+
 @dataclass
 class CallOutcome:
     uploaded: bool = False  # the hub took the reply packet
@@ -103,6 +107,8 @@ async def _call_http(network: QwknetNetwork, rep: bytes | None, toss: Toss, on_u
             if rep:
                 async with client.post(url, data=rep, allow_redirects=False,
                                        headers={"Content-Type": "application/octet-stream"}) as response:
+                    if response.status == 413:
+                        raise PacketTooLarge(_http_refusal("upload", 413, await _short(response)))
                     if response.status != 200:
                         raise TransportError(_http_refusal("upload", response.status, await _short(response)))
                 outcome.uploaded = True
@@ -199,7 +205,8 @@ class _FtpCall:
         try:
             self.ftp.storbinary(f"STOR {self.network.hub_id.lower()}.rep", io.BytesIO(rep))
         except ftplib.error_perm as exc:
-            raise TransportError(f"the hub refused the reply packet: {_reply(exc)}") from exc
+            refused = PacketTooLarge if str(exc).startswith("552") else TransportError
+            raise refused(f"the hub refused the reply packet: {_reply(exc)}") from exc
 
     def download(self) -> bytes | None:
         assert self.ftp is not None
