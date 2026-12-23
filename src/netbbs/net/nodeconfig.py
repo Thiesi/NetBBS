@@ -945,7 +945,8 @@ def _checked_sections(data: dict) -> dict[str, dict[str, Any]]:
     for name, value in data.items():
         if name in _SECTIONS:
             continue
-        if isinstance(value, dict):
+        # `[[name]]` parses to a list of sections, and is as much a header.
+        if isinstance(value, dict) or (isinstance(value, list) and value and isinstance(value[0], dict)):
             hint = _did_you_mean(name, _SECTIONS, "the sections are", "[{}]")
             problems.append(f"unknown section [{name}]; {hint}")
         else:

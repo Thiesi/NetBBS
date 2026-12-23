@@ -445,8 +445,10 @@ async def run_bounded(
         status = await asyncio.wait_for(_drain(), timeout=timeout_seconds)
     except asyncio.TimeoutError:
         await _kill(process)
+        # Not the script behind a `-c`: it is code, and may be several lines.
+        shown = " ".join(command[1:2] if command[1:2] == ["-c"] else command[1:3])
         raise ApplyError(
-            f"{Path(command[0]).name} {' '.join(command[1:3])} did not finish within {int(timeout_seconds)} seconds"
+            f"{Path(command[0]).name} {shown} did not finish within {int(timeout_seconds)} seconds"
         ) from None
     except BaseException:
         await _kill(process)

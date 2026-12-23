@@ -1343,6 +1343,7 @@ def test_misspellings_are_named_with_what_was_meant(tmp_path):
         '[database] paht = "x.db" is an unknown setting; did you mean path?'
     )
     assert _refusal(tmp_path, "[telnett]\nenabled = false\n") == "unknown section [telnett]; did you mean [telnet]?"
+    assert _refusal(tmp_path, "[[telnett]]\nenabled = false\n") == "unknown section [telnett]; did you mean [telnet]?"
     assert "port = 2323 is not in any section" in _refusal(tmp_path, "port = 2323\n[telnet]\nenabled = true\n")
 
 

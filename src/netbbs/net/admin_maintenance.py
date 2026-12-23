@@ -712,19 +712,30 @@ async def _run_install(
                 config_check_command(environment.python, sys.argv[1:]), timeout_seconds=60
             )
         except (ApplyError, OSError) as exc:
-            check_status, answer = -1, f"(could not ask: {exc})"
+            check_status, answer = None, str(exc)
         if check_status != 0:
-            answer = answer.strip().splitlines()[-1] if answer.strip() else f"(no reason given, status {check_status})"
-            note = (
-                f"{release.tag_name} is installed, but it does not accept this node's configuration -- "
-                "correct the configuration before you restart the service"
-            )
+            if check_status is None:
+                # Nobody asked it, so the file may well be fine.
+                note = (
+                    f"{release.tag_name} is installed, but whether it accepts this node's configuration could "
+                    "not be checked -- restart the service yourself and see that it comes up"
+                )
+                reason = f"The check did not run: {answer}"
+            else:
+                answer = answer.strip().splitlines()[-1] if answer.strip() else (
+                    f"(no reason given, status {check_status})"
+                )
+                note = (
+                    f"{release.tag_name} is installed, but it does not accept this node's configuration -- "
+                    "correct the configuration before you restart the service"
+                )
+                reason = f"{release.tag_name} says: {answer}"
             await lane.run(
                 lambda db: record_install(
                     db, from_version=current_version, to_version=release.tag_name, restarting=False, note=note,
                 )
             )
-            return "config", f"{note}. {release.tag_name} says: {answer}", ""
+            return "config", f"{note}. {reason}", ""
 
         def _record(db: Database) -> None:
             record_install(db, from_version=current_version, to_version=release.tag_name, restarting=False)

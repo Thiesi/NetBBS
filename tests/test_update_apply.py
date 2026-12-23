@@ -463,6 +463,8 @@ def _install_fakes(monkeypatch, tmp_path, *, pip_status=0, pip_log="Successfully
             return pip_status, pip_log
         if "load_config" in command[2]:
             calls.append(("config", command[3:]))
+            if isinstance(config_check, Exception):
+                raise config_check
             return config_check
         calls.append(("version", command[0]))
         return 0, reported_version + "\n"
@@ -804,6 +806,27 @@ def test_a_configuration_the_new_release_refuses_stops_the_restart(
     recorded = get_recorded_install(db)
     assert recorded["restarting"] is False
     assert "correct the configuration before you restart" in recorded["note"]
+
+
+def test_a_configuration_check_that_did_not_run_is_not_called_a_refusal(db, lane, sysop, monkeypatch, tmp_path):
+    _cache_newer_release(db)
+    _install_fakes(monkeypatch, tmp_path, config_check=ApplyError("python -c did not finish within 60 seconds"))
+    controls = _node_controls(backup_identity_dir=tmp_path)
+
+    session = FakeSession(["s", "u", "i", "i", "y", "b", "b", "b", "b"])
+    asyncio.run(admin_menu(session, lane, sysop, node_controls=controls))
+
+    text = _normalized_visible(_written_text(session))
+    assert "The check did not run: python -c did not finish within 60 seconds" in text
+    note = get_recorded_install(db)["note"]
+    assert "could not be checked" in note and "does not accept" not in note
+    assert not controls.shutdown_scheduler.is_scheduled() and not restart_exit_requested()
+
+
+def test_a_command_that_times_out_is_named_without_its_script():
+    with pytest.raises(ApplyError) as error:
+        asyncio.run(run_bounded([sys.executable, "-c", "import time\ntime.sleep(60)\n"], timeout_seconds=1))
+    assert str(error.value) == f"{Path(sys.executable).name} -c did not finish within 1 seconds"
 
 
 def test_the_configuration_check_answers_like_a_start_would(tmp_path, monkeypatch):
