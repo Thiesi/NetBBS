@@ -39,6 +39,7 @@ from netbbs.managed_dns.state import (
 )
 from netbbs.managed_dns.updater import _run_managed_dns_update_pass, run_scheduled_managed_dns_updater
 from netbbs.storage.database import Database
+from netbbs.timeutil import utc_now_iso
 from services.managed_dns.server import ManagedDnsServer
 from services.managed_dns.store import Database as ManagedDnsServerDatabase
 from services.managed_dns.store import get_registration_by_name, mark_abandoned
@@ -217,7 +218,7 @@ def test_updater_marks_an_authoritatively_inactive_primary_unpublished(tmp_path)
                 registered = await register(
                     session, base_url, name="old-name", node_fingerprint="fp-1", dynamic=False,
                 )
-            mark_abandoned(backend_db, "old-name", released_at="2026-09-04T00:00:00+00:00")
+            mark_abandoned(backend_db, "old-name", released_at=utc_now_iso())
             set_opt_in(db, OptIn.ACCEPTED)
             set_service_url(db, base_url)
             set_registered_name(db, "old-name")
@@ -492,7 +493,7 @@ def test_updater_cancels_an_abandoned_remote_replacement_before_promoting_the_ol
                 )
             mark_abandoned(
                 backend_db, replacement.name,
-                released_at="2026-09-04T09:30:00+00:00",
+                released_at=utc_now_iso(),
             )
 
             set_registered_name(db, replacement.name)
@@ -859,7 +860,7 @@ async def _abandoned_node(tmp_path, server, backend_db, *, mature: bool):
         registered = await register(session, base_url, name="myboard", node_fingerprint="fp-1", dynamic=True)
         if mature:
             await heartbeat_once(session, base_url, registered.credential)
-    mark_abandoned(backend_db, "myboard", released_at="2026-09-04T00:00:00+00:00")
+    mark_abandoned(backend_db, "myboard", released_at=utc_now_iso())
     set_opt_in(db, OptIn.ACCEPTED)
     set_node_fingerprint(db, "fp-1")
     set_service_url(db, base_url)

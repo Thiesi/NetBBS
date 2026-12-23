@@ -18,6 +18,7 @@ call site needs to change.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import ipaddress
 import os
 import shutil
@@ -39,7 +40,44 @@ from tests.scratch_guard import basetemp_problem, scratch_problem
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+def pytest_addoption(parser):
+    parser.addoption(
+        "--clock-offset-days", type=int, default=0, metavar="N",
+        help="run with the wall clock N days ahead, to find tests that expire (needs freezegun)",
+    )
+
+
+_shifted_clock = None
+
+
+def _shift_clock(days: int) -> None:
+    """Move `datetime` and `time` ahead for the whole run, before any test
+    module is imported, so a date a module works out at import moves too.
+    The clock keeps ticking. SQLite's own clock, file times and child
+    processes stay on the real date (issue #1635)."""
+    global _shifted_clock
+    try:
+        from freezegun import api, configure
+    except ImportError as exc:
+        raise pytest.UsageError('--clock-offset-days needs freezegun: pip install -e ".[dev]"') from exc
+    # Its default exemptions would leave worker threads on the real date.
+    configure(default_ignore_list=[])
+    # Only the calendar moves. Timeouts are measured on these.
+    for name in ("monotonic", "monotonic_ns", "perf_counter", "perf_counter_ns"):
+        setattr(api, f"fake_{name}", getattr(api, f"real_{name}"))
+    # freezegun drops `fold`, which tells a repeated autumn hour from the first.
+    api.datetime_to_fakedatetime = lambda moment: api.FakeDatetime(
+        moment.year, moment.month, moment.day, moment.hour, moment.minute, moment.second,
+        moment.microsecond, moment.tzinfo, fold=moment.fold,
+    )
+    target = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days)
+    _shifted_clock = api.freeze_time(target, tick=True, ignore=["xdist", "execnet"])
+    _shifted_clock.start()
+
+
 def pytest_configure(config):
+    if config.getoption("--clock-offset-days"):
+        _shift_clock(config.getoption("--clock-offset-days"))
     # The controller checks once; a worker's basetemp is one xdist chose under it.
     if not hasattr(config, "workerinput"):
         problem = basetemp_problem(config.option.basetemp, REPO_ROOT) or scratch_problem(REPO_ROOT)
@@ -56,6 +94,8 @@ def pytest_configure(config):
 
 
 def pytest_unconfigure(config):
+    if _shifted_clock is not None:
+        _shifted_clock.stop()
     # Here, not atexit: an xdist worker can leave without running atexit handlers.
     if _template_path is not None:
         shutil.rmtree(_template_path.parent, ignore_errors=True)

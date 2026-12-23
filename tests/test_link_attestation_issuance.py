@@ -401,9 +401,14 @@ def test_derived_timestamps_use_the_sortable_storage_format(db, node_identity, a
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z", value), (
             f"{column} is not in the sortable storage format: {value!r}"
         )
-    # The property that format exists for, asserted directly against a real
-    # `utc_now_iso()` rather than against the test's own frozen clock.
-    assert row["expires_at"] > utc_now_iso()
+    # The property that format exists for, asserted against a real
+    # `utc_now_iso()`: minted at this very instant, the row is still live.
+    now = utc_now_iso()
+    reconcile_issued_attestations(db, node_identity, home_node_fingerprint=HOME, now_iso=now)
+    newest = db.connection.execute(
+        "SELECT MAX(expires_at) FROM link_issued_remote_attestations"
+    ).fetchone()[0]
+    assert newest > utc_now_iso()
 
 
 def test_a_caller_supplied_now_in_another_format_still_sorts(db, node_identity, alice):

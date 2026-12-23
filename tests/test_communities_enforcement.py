@@ -34,6 +34,7 @@ from netbbs.net.file_flow import visible_areas
 from netbbs.net.board_flow import visible_boards
 from netbbs.permissions import InsufficientLevelError
 from netbbs.storage.database import Database
+from tests.clock_helpers import birthdate_for_age
 
 
 def _db(tmp_path) -> Database:
@@ -106,7 +107,7 @@ def test_channel_age_gate_inherits_communitys_default(tmp_path):
     sysop = create_user(db, "sysop", password="hunter2pw", user_level=SYSOP_LEVEL)
     minor = create_user(db, "minor", password="hunter2pw", user_level=10)
     adult = create_user(db, "adult", password="hunter2pw", user_level=10)
-    attest_age(db, minor, date(2015, 1, 1), verifier=sysop)
+    attest_age(db, minor, birthdate_for_age(10), verifier=sysop)
     attest_age(db, adult, date(1990, 1, 1), verifier=sysop)
 
     community = create_community(db, "Adults Only", default_min_age=18, creator=sysop)

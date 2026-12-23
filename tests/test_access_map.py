@@ -12,7 +12,6 @@ if it says what the checks do. Two kinds of test hold it to that:
 from __future__ import annotations
 
 import ast
-from datetime import date
 from pathlib import Path
 
 import pytest
@@ -54,6 +53,7 @@ from netbbs.net.door_flow import _visible_doors
 from netbbs.net.file_flow import visible_areas
 from netbbs.net.node_map_flow import may_open_node_map
 from netbbs.storage.database import Database
+from tests.clock_helpers import birthdate_for_age
 
 LEVELS = (0, 4, 5, 9, 10, 49, 50, 99, 100, 254, SYSOP_LEVEL)
 
@@ -239,7 +239,7 @@ def test_a_condition_the_map_names_is_one_the_check_applies(db):
     sysop = _node(db)
     create_board(db, "adults", min_age=18, creator=sysop)
     minor = create_user(db, "minor", password="hunter2pw", user_level=10)
-    attest_age(db, minor, date(2015, 1, 1), verifier=sysop)
+    attest_age(db, minor, birthdate_for_age(10), verifier=sysop)
     gate = _gate(list_gates(db), GateKind.BOARD_READ, "adults")
 
     assert gate.opens_for(minor.user_level) and gate.conditions == ("age 18+",)

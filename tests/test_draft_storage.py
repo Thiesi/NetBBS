@@ -173,6 +173,7 @@ def test_stale_fields_left_without_a_draft_are_pruned(db):
     _age_file(orphan.with_suffix(".fields"), seconds_old=40 * 24 * 3600)
     fresh = drafts_directory(db) / "mail_new_3.draft"
     save_draft_fields(fresh, {"to": "carol", "subject": "Hi"})
+    _age_file(fresh.with_suffix(".fields"), seconds_old=0)
 
     report = prune_stale_drafts(db, dry_run=False, min_age_seconds=30 * 24 * 3600)
 

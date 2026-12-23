@@ -9,6 +9,8 @@ The cast: R relays, A issues and cannot be dialed.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from netbbs.link.node_identity import bootstrap_node_identity
@@ -33,8 +35,17 @@ from netbbs.link.trust_wire import (
 from netbbs.storage.database import Database
 
 SUBJECT = TrustSubject.node("a-third-node-fingerprint")
-ISSUED = "2026-09-18T12:00:00+00:00"
-EXPIRES = "2026-12-17T12:00:00+00:00"
+#: Relative to today: a deposit is checked against the real clock, so fixed
+#: dates here expired ninety days after they were written (issue #1635).
+_ISSUED_AT = datetime.now(timezone.utc) - timedelta(days=1)
+
+
+def _after_issue(**delta) -> str:
+    return (_ISSUED_AT + timedelta(**delta)).isoformat()
+
+
+ISSUED = _after_issue()
+EXPIRES = _after_issue(days=90)
 
 
 @pytest.fixture
@@ -271,12 +282,12 @@ def test_carriage_is_bounded_per_depositor_and_a_deposit_is_all_or_nothing(db, c
 def test_an_expired_object_stops_being_carried(db, cast):
     a = cast["A"]
     store_deposited_trust_objects(
-        db, a.identity.fingerprint, [vouch(a, "old", expires_at="2026-09-19T00:00:00+00:00")],
-        now_iso="2026-09-18T12:00:00+00:00",
+        db, a.identity.fingerprint, [vouch(a, "old", expires_at=_after_issue(hours=12))],
+        now_iso=ISSUED,
     )
 
     store_deposited_trust_objects(
-        db, a.identity.fingerprint, [vouch(a, "new")], now_iso="2026-09-20T00:00:00+00:00",
+        db, a.identity.fingerprint, [vouch(a, "new")], now_iso=_after_issue(hours=36),
     )
 
     assert carries_trust_objects_for(db, a.identity.fingerprint)
@@ -347,7 +358,7 @@ def test_an_object_that_has_already_expired_is_not_taken_into_carriage(db, cast)
     a = cast["A"]
 
     stored, not_stored = store_deposited_trust_objects(
-        db, a.identity.fingerprint, [vouch(a, "old")], now_iso="2027-01-01T00:00:00+00:00",
+        db, a.identity.fingerprint, [vouch(a, "old")], now_iso=_after_issue(days=105),
     )
 
     assert stored == [] and len(not_stored) == 1

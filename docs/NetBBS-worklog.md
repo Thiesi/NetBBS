@@ -5623,6 +5623,16 @@ skipped count), so a full check is `pytest -n auto` followed by
 `pytest -m timing_sensitive`. Use the marker only for that case. A test that
 merely waits for something should wait for it instead.
 
+**No test may depend on today's date (issue #1635).** Nineteen tests expired
+on one day in December 2026, because each signed something with a fixed
+expiry and handed it to code that reads the real clock. Give such code an
+injected clock, or work the dates out from now; for a minor, use
+`tests/clock_helpers.birthdate_for_age`. `--clock-offset-days N` runs the
+suite with the calendar moved. It moves `datetime` and `time.time()` only:
+- `time.monotonic()` stays real, since timeouts are measured on it;
+- SQLite's `'now'`, file times and child processes keep the real date, so a
+  test that compares one of them with the clock sets it by hand.
+
 **A fresh test database is a copy (issue #1569).** Running every migration
 from nothing cost about 0.3 s per `Database` on an idle Windows host, several
 times that under a parallel run, and the suite opens thousands, one test 103

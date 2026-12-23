@@ -3864,10 +3864,14 @@ def test_prune_drafts_screen_with_nothing_stale_skips_the_confirmation_prompt(db
 def test_prune_drafts_screen_leaves_a_fresh_draft_alone(db, lane, sysop):
     """Acceptance criterion: a draft still within the retention window
     is never pruned, even while the action runs."""
+    import os
+    import time
+
     from netbbs.net.draft_storage import drafts_directory
 
     fresh = drafts_directory(db) / "bio_1.draft"
     fresh.write_text("still working on this", encoding="utf-8")
+    os.utime(fresh, (time.time(), time.time()))
 
     inputs = ["o", "p", "b", "b", "b"]
     session = FakeSession(inputs)

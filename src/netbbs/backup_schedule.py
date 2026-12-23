@@ -440,8 +440,13 @@ def prune_scheduled_backups(db: Database, keep: int) -> PruneReport:
 
 
 def _short(reason: object) -> str:
+    """`reason` on one line of at most `_MAX_REASON_CHARS`. The middle goes:
+    a message often names a long path first and says what is wrong last."""
     text = " ".join(str(reason).split())
-    return text if len(text) <= _MAX_REASON_CHARS else text[: _MAX_REASON_CHARS - 3] + "..."
+    if len(text) <= _MAX_REASON_CHARS:
+        return text
+    kept = _MAX_REASON_CHARS - 3
+    return text[: kept // 2] + "..." + text[-(kept - kept // 2):]
 
 
 def run_scheduled_backup_pass(

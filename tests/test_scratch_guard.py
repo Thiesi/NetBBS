@@ -125,6 +125,7 @@ def test_temp_cleaning_takes_old_folders_with_our_prefixes_only(tmp_path):
         _files(tmp_path / name, 1)
         os.utime(tmp_path / name, (old, old))
     _files(tmp_path / "netbbs-template-new", 1)
+    os.utime(tmp_path / "netbbs-template-new", (time.time(), time.time()))
     (tmp_path / "netbbs-template-file").write_text("x", encoding="utf-8")
     assert clean_scratch.clean_temp(tmp_path) == (1, [])
     assert not (tmp_path / "netbbs-template-old").exists()
