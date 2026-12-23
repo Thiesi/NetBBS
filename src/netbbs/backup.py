@@ -1480,6 +1480,11 @@ def _make_private(archive: Path, manifest: dict) -> None:
                 path.chmod(stat.S_IMODE(path.stat().st_mode) & 0o700)
 
 
+def _write_private(path: Path, text: str) -> None:
+    path.touch(mode=0o600)
+    path.write_text(text)
+
+
 def create_backup(*, db_path: Path, identity_dir: Path, destination: Path,
                   voidrunner_save_dir: Path | None = None, trigger: str = "manual") -> Path:
     """
@@ -2500,7 +2505,7 @@ def restore_backup(*, source: Path, db_path: Path, identity_dir: Path,
             if war_targets:
                 try:
                     rollback_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    (rollback_dir / "war-dialer-rollback.json").write_text(json.dumps(
+                    _write_private(rollback_dir / "war-dialer-rollback.json", json.dumps(
                         {name: value for name, value in external.items() if name.startswith("war-dialer-")}, indent=2))
                 except OSError as exc:
                     raise BackupError(f"Restored data is in place, but rollback metadata could not be written; "
@@ -2508,7 +2513,7 @@ def restore_backup(*, source: Path, db_path: Path, identity_dir: Path,
             if game_rollback and game_rollback.exists():
                 try:
                     rollback_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    (rollback_dir / "voidrunner-rollback.json").write_text(json.dumps(external["voidrunner"], indent=2))
+                    _write_private(rollback_dir / "voidrunner-rollback.json", json.dumps(external["voidrunner"], indent=2))
                 except OSError as exc:
                     raise BackupError(f"Restored data is in place, but rollback metadata could not be written; "
                                       f"see {state_path} for manual recovery before restarting.") from exc

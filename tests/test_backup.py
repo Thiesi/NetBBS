@@ -2096,15 +2096,14 @@ def test_a_backup_and_what_it_restores_are_the_owners_alone(tmp_path, db_path, i
             path.chmod(path.stat().st_mode | 0o044 | (0o011 if path.is_dir() else 0))
         target = tmp_path / "restored" / "node.db"
         target.parent.mkdir()
-        for _ in range(2):  # the second sets the first aside
+        for _ in range(2):  # the second sets aside what the first restored
             restore_backup(source=archive, db_path=target, identity_dir=target.parent / "identity",
                            voidrunner_to=target.parent / "careers")
     finally:
         os.umask(old_umask)
     set_aside = list(target.parent.glob(".*rollback*"))
-    assert len(set_aside) == 2, set_aside  # the node's and the game's
-    assert [str(path) for path in (*set_aside, *set_aside[0].rglob("*"), *set_aside[1].rglob("*"))
-            if path.stat().st_mode & 0o077] == []
+    assert len(set_aside) == 4, set_aside  # the node's and the game's, each time
+    assert [str(path) for top in set_aside for path in (top, *top.rglob("*")) if path.stat().st_mode & 0o077] == []
     restored = [target, *(target.parent / "identity").rglob("*"), *(target.parent / "careers").rglob("*.json")]
     assert len(restored) > 3
     assert [str(path) for path in restored if path.stat().st_mode & 0o077] == []
@@ -2114,37 +2113,37 @@ def test_a_backup_and_what_it_restores_are_the_owners_alone(tmp_path, db_path, i
 def test_a_restore_is_private_while_it_runs(tmp_path, db_path, identity_dir, monkeypatch):
     """Its working copies lie next to the live data, where others may look."""
     _populate_voidrunner()
+    _populate_war_dialer(db_path)
     archive = create_backup(db_path=db_path, identity_dir=identity_dir, destination=tmp_path / "backup")
+    world, = (item["key"] for item in json.loads((archive / "manifest.json").read_text())["war_dialer"]["worlds"])
     for path in (archive, *archive.rglob("*")):  # as archives were before
         path.chmod(0o755 if path.is_dir() else 0o644)
     target = tmp_path / "restored" / "node.db"
     target.parent.mkdir()
-    seen = {}
-    real_copy, real_hash = shutil.copy2, backup_module._sha256_of_file
+    seen = {}  # each working copy's modes, looked at before and after every single file is copied
+    real_copyfile = shutil.copyfile
 
     def look():
         for path in target.parent.iterdir():
-            if "stag" in path.name:
-                seen.setdefault(path.name.split("netbbs-")[-1].rsplit("-", 1)[0], set()).add(path.stat().st_mode & 0o777)
+            if "netbbs-restore-staging-" in path.name or "netbbs-stage-" in path.name:
+                seen.setdefault(path.name.rsplit("-", 1)[0], set()).add(path.stat().st_mode & 0o777)
 
-    def copy2(source, destination, **kwargs):
+    def copyfile(source, destination, **kwargs):
         look()
-        return real_copy(source, destination, **kwargs)
-
-    def sha256_of_file(path):
+        result = real_copyfile(source, destination, **kwargs)
         look()
-        return real_hash(path)
+        return result
 
-    monkeypatch.setattr(shutil, "copy2", copy2)
-    monkeypatch.setattr(backup_module, "_sha256_of_file", sha256_of_file)
+    monkeypatch.setattr(shutil, "copyfile", copyfile)
     old_umask = os.umask(0o022)
     try:
         restore_backup(source=archive, db_path=target, identity_dir=target.parent / "identity",
-                       voidrunner_to=target.parent / "careers")
+                       voidrunner_to=target.parent / "careers", war_dialer_to={world: target.parent / "world.db"})
     finally:
         os.umask(old_umask)
-    assert len(seen) == 2, seen  # the node's and the game's
-    assert set().union(*seen.values()) == {0o700}, seen
+    assert seen == {
+        ".netbbs-restore-staging": {0o700}, ".careers.netbbs-stage": {0o700}, ".world.db.netbbs-stage": {0o600},
+    }
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
