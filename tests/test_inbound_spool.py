@@ -332,6 +332,35 @@ def test_an_unforeseen_error_holds_that_file_and_the_next_is_tossed(db, network,
     assert "1 held" in status.last_summary
 
 
+def test_of_two_files_sorted_together_only_the_one_not_held_waits(db, network, monkeypatch):
+    """A TIC and its file. Holding the TIC twice would list it twice."""
+    directory = inbound_spool.spool_dir(db, "ftn")
+    items = [exchange.ReceivedFile(name, b"content", inbound_spool.keep(directory, {}, b"content"))
+             for name in ("a.tic", "a.zip")]
+    real = exchange._hold_file
+
+    def full(db, network_id, remote, name, *rest):
+        if name == "a.zip":
+            raise OSError("disk full")
+        return real(db, network_id, remote, name, *rest)
+
+    monkeypatch.setattr(exchange, "_hold_file", full)
+    total = tosser.TossResult()
+
+    async def sort():
+        lane = DatabaseLane(db.path)
+        try:
+            async with exchange._settling(lane, network, str(HUB), items, total):
+                raise RuntimeError("a defect")
+        finally:
+            lane.close()
+
+    asyncio.run(sort())
+    assert (total.held, total.lost) == (1, 1)
+    assert [held.file_name for held in queue.list_held(db)] == ["a.tic"]
+    assert [item.spooled.exists() for item in items] == [False, True]
+
+
 def test_one_bad_seenby_byte_costs_nothing(db, network):
     tosser.toss_packet(db, network, packet("One", "Two", "Three", bad="One"), secure=True, remote_address=str(HUB),
                        file_name="a.pkt")
@@ -463,14 +492,16 @@ def test_a_fetched_packet_survives_a_stop_before_it_is_tossed(db, qwknet, monkey
     assert subjects(db) == ["Msg 1", "Msg 2"] and spooled(db, "qwknet") == []
 
 
-def test_a_packet_of_a_removed_network_does_not_go_to_the_one_with_its_number(db, qwknet, monkeypatch):
+def test_a_packet_from_another_hub_than_the_networks_is_held(db, qwknet, monkeypatch):
+    """The hub's ID was changed since, or the number is another network's."""
     with monkeypatch.context() as patch:
         patch.setattr(qwknet_mailer, "toss_hub_packet", lambda *a, **k: (_ for _ in ()).throw(OSError("disk gone")))
         qwknet_poll(db, qwknet, delivering(hub_packet(1)))
     save_qwknet(db, replace(qwknet, name="Other", hub_id="ELSE"))  # as the next network with this number
     resume_qwknet(db)
     assert subjects(db) == [] and spooled(db, "qwknet") == []
-    assert qwknet_exchange.list_held(db, qwknet.id) == []
+    [held] = qwknet_exchange.list_held(db, qwknet.id)
+    assert held.conference is None and "made by 'VERT', not by the hub ELSE" in held.reason
 
 
 def resume_qwknet(db):
