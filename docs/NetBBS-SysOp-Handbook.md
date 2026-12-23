@@ -4717,6 +4717,10 @@ The destination must not already exist; choose a fresh name for each backup.
 A backup that fails removes what it had written, so you can run it again with
 the same name.
 
+On NetBSD and Linux only the account that made a backup can read it, wherever
+it is. A script that copies backups elsewhere must run as that account or as
+root.
+
 #### Verify a backup
 
 `verify` tells you whether a backup is complete, without restoring it:

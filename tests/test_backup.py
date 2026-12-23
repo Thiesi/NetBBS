@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import contextlib
 import json
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -2078,3 +2079,42 @@ def test_legacy_restore_refuses_to_orphan_an_existing_world(tmp_path, db_path, i
         restore_backup(source=source, db_path=db_path, identity_dir=identity_dir)
     assert world.read_bytes() == before
     assert backup_module._war_dialer_owner(db_path) == "a" * 32
+
+
+# -- who can read an archive (issue #1668) --------------------------------------
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_a_backup_and_what_it_restores_are_the_owners_alone(tmp_path, db_path, identity_dir):
+    _populate_voidrunner()
+    old_umask = os.umask(0o022)
+    try:
+        archive = create_backup(db_path=db_path, identity_dir=identity_dir, destination=tmp_path / "elsewhere" / "backup")
+        assert [str(path) for path in (archive, *archive.rglob("*")) if path.stat().st_mode & 0o077] == []
+
+        for path in (archive, *archive.rglob("*")):  # as archives were before
+            path.chmod(path.stat().st_mode | 0o044 | (0o011 if path.is_dir() else 0))
+        target = tmp_path / "restored" / "node.db"
+        target.parent.mkdir()
+        restore_backup(source=archive, db_path=target, identity_dir=target.parent / "identity",
+                       voidrunner_to=target.parent / "careers")
+    finally:
+        os.umask(old_umask)
+    restored = [target, *(target.parent / "identity").rglob("*"), *(target.parent / "careers").rglob("*.json")]
+    assert len(restored) > 3
+    assert [str(path) for path in restored if path.stat().st_mode & 0o077] == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_captured_door_installations_keep_their_modes(tmp_path):
+    archive = tmp_path / "backup"
+    game = archive / "door-installs" / "game"
+    game.mkdir(parents=True)
+    (game / "run").write_text("x")
+    (game / "run").chmod(0o755)
+    (archive / "node.db").write_text("x")
+    (archive / "node.db").chmod(0o644)
+    backup_module._make_private(archive, {"door_installs": {"version": 1}})
+    assert (game / "run").stat().st_mode & 0o777 == 0o755
+    assert (archive / "node.db").stat().st_mode & 0o777 == 0o600
+    assert archive.stat().st_mode & 0o777 == 0o700
