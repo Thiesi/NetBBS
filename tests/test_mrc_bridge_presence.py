@@ -10,6 +10,9 @@ the loopback fake hub, reusing `tests/test_mrc_bridge.py`'s fixtures.
 from __future__ import annotations
 
 import asyncio
+import threading
+
+import pytest
 
 from netbbs.chat.channels import get_channel_by_name
 from netbbs.chat.hub import ChatHub, ParticipantId
@@ -201,6 +204,82 @@ def test_the_callers_nick_color_is_read_once_and_worn_on_the_wire(db, lane, lobb
             assert chat.body == "|08<|12alice|08>|16|07 hi"
             assert asked == ["alice"]
         finally:
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("held_up", ["color", "optin", "lastseen"])
+def test_a_tick_while_a_caller_enters_keeps_what_was_read_for_them(db, lane, lobby, alice, held_up):
+    """The keepalive tick drops the Profile choices of everyone announced
+    nowhere, and a caller on their way in is not announced yet."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        set_mrc_room(db, lobby, "lobby")
+        hub = ChatHub()
+        reading, go_on = threading.Event(), threading.Event()
+
+        def load(name, value):
+            def read(db_, username):
+                if name == held_up:
+                    reading.set()
+                    assert go_on.wait(30)
+                return value
+            return read
+
+        bridge = await _connected_bridge(
+            db, lane, hub, fake, keepalive_interval_seconds=3600, load_nick_color=load("color", 12),
+            load_private_optin=load("optin", True), load_lastseen=load("lastseen", True),
+        )
+        try:
+            hub.join(lobby.name, ParticipantId("alice", 1))
+            entering = asyncio.create_task(bridge.local_join(lobby, "alice"))
+            await asyncio.to_thread(reading.wait, 30)
+            bridge._prune_caller_caches()
+            go_on.set()
+            await entering
+            recorded = record_message(db, lobby, kind="message", author_label="alice", author_fingerprint=None, body="one")
+            await bridge.local_message(lobby, recorded)
+            assert (await fake.wait_for(lambda p: p.body.endswith(" one"))).body.startswith("|08<|12alice")
+            assert bridge._private_optin["alice"] is True
+            assert bridge._lastseen_recorded["alice"] is True
+        finally:
+            go_on.set()
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
+def test_a_caller_announced_meanwhile_is_not_told_the_channel_is_now_bridged(db, lane, lobby, alice):
+    """Two passes overlap, as a tick does with entering a channel: only one
+    announces the caller, and that one had nothing to tell them."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        set_mrc_room(db, lobby, "lobby")
+        hub = ChatHub()
+        reading, go_on = threading.Event(), threading.Event()
+
+        def color(db_, username):
+            reading.set()
+            assert go_on.wait(30)
+            return 12
+
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600, load_nick_color=color)
+        try:
+            queue = hub.join(lobby.name, ParticipantId("alice", 1))
+            entering = asyncio.create_task(bridge.local_join(lobby, "alice"))
+            await asyncio.to_thread(reading.wait, 30)
+            tick = asyncio.create_task(bridge._reconcile_announced(notify=True))
+            await asyncio.sleep(0)
+            go_on.set()
+            await asyncio.gather(entering, tick)
+            assert queue.empty()
+        finally:
+            go_on.set()
             await bridge.close()
             await fake.close()
     asyncio.run(scenario())

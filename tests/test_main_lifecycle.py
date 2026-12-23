@@ -387,7 +387,8 @@ def test_configured_link_realtime_listener_accepts_a_real_noise_session(tmp_path
             real_identity = load_or_bootstrap_node_identity(config.identity_dir, label=config.node_name)
             dialer_identity = bootstrap_node_identity("realtime-dialer")
 
-            reader, writer = await asyncio.open_connection("127.0.0.1", port(12405))
+            # Telnet starts first, this listener a moment later.
+            reader, writer = await _open_connection_when_ready("127.0.0.1", port(12405))
             try:
                 remote, ciphers = await establish_noise_xx_initiator(reader, writer, dialer_identity)
             finally:
@@ -448,7 +449,7 @@ def test_a_live_realtime_session_is_owned_and_gathered_cleanly_on_node_shutdown(
         try:
             await _open_connection_when_ready("127.0.0.1", port(12420))  # node fully up
 
-            reader, writer = await asyncio.open_connection("127.0.0.1", port(12422))
+            reader, writer = await _open_connection_when_ready("127.0.0.1", port(12422))
             remote, ciphers = await establish_noise_xx_initiator(reader, writer, dialer_identity)
 
             # Prove this is a genuinely live, still-open session (not just

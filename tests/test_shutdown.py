@@ -760,11 +760,10 @@ def test_immediate_shutdown_broadcasts_and_disconnects_without_waiting(tmp_path)
                 timeout=5.0,
             )
 
-            data = await reader.read(4096)
+            # To the end: the connection was actually force-closed, not left
+            # dangling, and the message may come in a later packet.
+            data = await asyncio.wait_for(reader.read(), timeout=5.0)
             assert b"going down now" in data
-
-            # The connection was actually force-closed, not left dangling.
-            assert await reader.read(4096) == b""
 
             await asyncio.wait_for(task, timeout=5.0)
         finally:

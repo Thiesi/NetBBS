@@ -1544,15 +1544,23 @@ class MrcBridge:
         live sessions, never wiped wholesale. A
         failed opt-in read is logged and left unread: the caller shows
         as "not read yet", inbound private lines take the opt-out path,
-        and the next announcement or `send_private` tries again."""
-        if username in self._nick_colors and username in self._private_optin and username in self._lastseen_recorded:
+        and the next announcement or `send_private` tries again.
+
+        A caller on their way in is announced nowhere yet, so a keepalive
+        tick during one of the reads below prunes what is already cached.
+        It is put back after the last read; the caller's announcement
+        follows without another `await`."""
+        caches = (self._nick_colors, self._private_optin, self._lastseen_recorded)
+        if all(username in cache for cache in caches):
             return
+        known = [(cache, cache[username]) for cache in caches if username in cache]
         if username not in self._nick_colors:
             try:
                 color = await self._lane.run(self._load_nick_color, username)
             except Exception:
                 color = protocol.DEFAULT_NICK_COLOR
             self._nick_colors[username] = color
+            known.append((self._nick_colors, color))
         if username not in self._private_optin:
             try:
                 optin = await self._lane.run(self._load_private_optin, username)
@@ -1563,6 +1571,7 @@ class MrcBridge:
                 )
             else:
                 self._private_optin[username] = bool(optin)
+                known.append((self._private_optin, bool(optin)))
         if username not in self._lastseen_recorded:
             try:
                 recorded = await self._lane.run(self._load_lastseen, username)
@@ -1574,6 +1583,8 @@ class MrcBridge:
                     # Read after the caller was announced (the first read
                     # failed): apply it now rather than at their next entry.
                     self._send_lastseen_choice(username, bool(recorded))
+        for cache, value in known:
+            cache.setdefault(username, value)
 
     def _send_lastseen_choice(self, username: str, recorded: bool) -> None:
         settings = self._settings
@@ -1784,18 +1795,19 @@ class MrcBridge:
             if not mapping.active:
                 continue
             usernames = {pid.username for pid in self._hub.participant_ids(mapping.channel.name)}
-            already = self._announced.get(mapping.channel.id, {})
-            newcomers = sorted(username for username in usernames if username not in already)
             announced: list[str] = []
             for username in sorted(usernames):
                 await self._ensure_nick_color(username)
+                # Asked after the read: they may have been announced meanwhile.
+                newcomer = username not in self._announced.get(mapping.channel.id, {})
                 if self._announce(mapping, username):
-                    announced.append(username)
+                    if newcomer:
+                        announced.append(username)
                     self._identity_notified.discard((mapping.channel.id, username))
                 else:
                     await self._notify_identity_held(mapping, username)
-            if notify and newcomers:
-                await self._notify_bridged(mapping, [name for name in newcomers if name in announced])
+            if notify and announced:
+                await self._notify_bridged(mapping, announced)
 
     async def _notify_bridged(
         self, mapping: MrcChannelMapping, usernames: list[str], *, moved_from: str | None = None,

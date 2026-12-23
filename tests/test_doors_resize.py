@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -358,7 +359,11 @@ def test_the_real_voidrunner_survives_the_signal_and_redraws_forty_columns_wide(
     (tmp_path / "door_info.json").write_text(json.dumps(
         {"user_id": 77, "handle": "Tester", "terminal_width": 80, "terminal_height": 24}), encoding="utf-8")
     after = _signal_real_door(VOIDRUNNER_PATH, tmp_path, {"VOIDRUNNER_SAVE_DIR": str(tmp_path)}, b"STATION SERVICES")
-    rows = plain_bytes(after.rsplit(b"\x1b[2J", 1)[-1]).decode("utf-8", "replace").splitlines()
+    # A row may be placed by moving the cursor instead of by a line break.
+    first, *placed = re.split(rb"\x1b\[(\d*);?(\d*)[Hf]", after.rsplit(b"\x1b[2J", 1)[-1])
+    texts = [(1, first), *((int(column or 1), text) for column, text in zip(placed[1::3], placed[2::3]))]
+    rows = [" " * (column - 1 if number == 0 else 0) + row for column, text in texts
+            for number, row in enumerate(plain_bytes(text).decode("utf-8", "replace").splitlines())]
     assert any("Command Deck" in row for row in rows)
     assert max(len(row) for row in rows) <= 40, rows
 
