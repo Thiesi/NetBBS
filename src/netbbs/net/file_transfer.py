@@ -53,6 +53,7 @@ from netbbs.communities import (
     resource_age_gate,
 )
 from netbbs.config import get_max_upload_bytes
+from netbbs.file_refs import past_its_age
 from netbbs.files.areas import FileArea, get_file_area_by_area_id
 from netbbs.files.diz import read_archive_description
 from netbbs.files.entries import FileEntry, get_file, upload_file_from_temp
@@ -459,10 +460,12 @@ def _visible_file(db: Database, grant: TransferGrant, area: FileArea, user: User
         raise TransferError("that file is no longer in this area")
     if entry.status == "pending" and not _may_see_pending(db, entry, user):
         raise TransferError("that file has not been approved yet")
-    if entry.status == "expired" and not _may_recover(db, entry, user):
+    expired = entry.status == "expired" or (entry.status == "approved" and past_its_age(entry, area))
+    if expired and not _may_recover(db, entry, user):
         # Expiry ends a caller's reach (design doc §5.3, issue #639), and
         # a link minted while the file was still listed must not outlive
-        # that any more than an outstanding link outlives a lockout. The
+        # that any more than an outstanding link outlives a lockout -- nor
+        # until somebody opens the area and marks it (issue #1623). The
         # one holder it still serves is the SysOp recovering it from the
         # file area's expired-files screen.
         raise TransferError("that file has expired")

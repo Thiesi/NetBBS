@@ -216,6 +216,22 @@ Migrations are append-only. Never edit an already-shipped migration. The
 database `user_version` is compared with the build's migration set, and a
 database from a newer build must fail startup with a clear error.
 
+A `user_version` read before the write lock is held is only a guess: another
+process may be upgrading the same file (issue #1628). Each migration's script
+therefore checks it again after `BEGIN IMMEDIATE`, through a SQL function that
+raises when it has moved, and the caller carries on from the version it finds.
+The check has to be inside the script, because `executescript()` commits a
+transaction opened before it. Two related SQLite facts:
+- the lock is free for an instant between two migrations, but a waiter polls
+  only every 100 ms or so and can miss every gap, so the 5 s busy timeout can
+  run out during an upgrade made of short migrations;
+- the first switch of a file to WAL fails at once with "database is locked"
+  when two connections try it together, whatever the busy timeout.
+
+To force such an overlap in a test, act from a connection's trace callback:
+SQLite reports `BEGIN IMMEDIATE` before it takes the lock
+(`tests/test_upgrade_race.py`).
+
 A matching `user_version` does not prove the physical schema is intact if
 someone manually changed or rewrote old migrations. There is currently no
 stored schema fingerprint. Treat manual schema changes as unsupported.
@@ -498,15 +514,12 @@ password, application-level keypair, and SSH public-key authorization paths.
 Registration and login share throttling before expensive password hashing.
 
 SSH's own keyboard-interactive registration (`netbbs.net.ssh.
-_NetBBSSSHServer`) is single-shot, unlike Telnet/web's `netbbs.net.
-login_flow._register_new_account`: every *fixable* validation failure
-(password too short, mismatch) ends the whole attempt with "reconnect to
-try again" rather than looping in place. This isn't a missing feature to
-fix -- it follows from the auth-layer's own protocol shape (registration
-happens *during* an auth exchange that must always end by failing, so
-there is no live connection left to retry against) -- but any future
-change assuming SSH registration retries the way Telnet/web's does will
-be wrong. Two distinct text channels exist pre-auth over SSH, not one:
+_NetBBSSSHServer`) happens *during* an auth exchange that must always end
+by failing. A name or password that can be corrected is asked for again
+within that exchange, as Telnet/web's `netbbs.net.login_flow.
+_register_new_account` does, by returning another challenge. Once the
+exchange ends, with an account or without one, there is no connection left,
+so its last words are always "reconnect". Two distinct text channels exist pre-auth over SSH, not one:
 `send_auth_banner` (called from `begin_auth`, before any auth method is
 tried) is the proven mechanism for real multi-line content -- the
 welcome banner itself uses it, though as **plain text, not ANSI**
@@ -2342,7 +2355,9 @@ against the *whole* terminal height, as though nothing were drawn above it. On
 a screen that leads with a panel, the described form then pushes the panel's
 own top row off the terminal. Measure the described grid against the rows the
 panel left, and fall back to the packed action bar when it does not fit --
-descriptions are a nicety, seeing the screen is the point.
+descriptions are a nicety, seeing the screen is the point. `fit_menu` does the
+same for a menu with sections (the main menu, the console landing); a row added
+to one of those screens has to be added to its `used_rows` too.
 
 Two rendering details that are easy to get wrong again: a table's flexible
 column *wraps* under itself rather than being cut (the terminal-text rule is
@@ -5095,7 +5110,12 @@ Invariants that are easy to break:
 - **Between install and restart, the old process runs over new files.**
   Anything imported for the first time in that window is the new code. The
   restart shutdown follows the install immediately for that reason.
-- **pip, the version check and the record are one uncancellable unit.**
+- **The configuration check runs old code against the new version.**
+  `update_apply.config_check_command` calls `netbbs.net.nodeconfig.load_config`
+  and `ConfigError` in the version just installed. Every later release must keep
+  both names and `load_config(argv)`, or console updates to it stop before the
+  restart.
+- **pip, the version and configuration checks and the record are one uncancellable unit.**
   `_run_to_completion` keeps them running when the SysOp's session is
   cancelled (Who, a shutdown's `disconnect_all`), because pip killed
   mid-replacement, or a missing record after it, leaves a changed
