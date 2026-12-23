@@ -121,10 +121,11 @@ def test_connects_handshakes_and_announces_site_info(db, lane, lobby):
             status = bridge.status()
             assert status.connected and status.attempts == 1 and status.last_error is None
             assert status.bridged_channels == 1 and status.site_name == "My Board"
+            await bridge.close()
+            await fake.wait_for(lambda p: p.body.startswith("SHUTDOWN"))
         finally:
             await bridge.close()
             await fake.close()
-        assert fake.packets(body_prefix="SHUTDOWN")
     asyncio.run(scenario())
 
 
@@ -454,7 +455,7 @@ def test_disabled_bridge_starts_nothing_and_reload_enables_it(db, lane, lobby, a
             save_mrc_settings(db, MrcSettings(**{**load_mrc_settings(db).__dict__, "enabled": False}))
             await bridge.reload_settings()
             assert bridge.state is MrcState.DISABLED
-            assert fake.packets(body_prefix="SHUTDOWN")
+            await fake.wait_for(lambda p: p.body.startswith("SHUTDOWN"))
         finally:
             await bridge.close()
             await fake.close()

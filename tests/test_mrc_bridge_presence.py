@@ -499,6 +499,7 @@ def test_a_new_mapping_is_told_even_if_the_link_drops_meanwhile(db, lane, lobby,
             profile.go_on.set()
             await mapping
             told = [strip_ansi(str(await asyncio.wait_for(queue.get(), timeout=10))) for queue in queues]
+            await fake.wait_for(lambda p: p.body.startswith("NEWROOM:") and p.from_user == "alice")
             await fake.caught_up()
             assert sum("now bridged to MRC room" in text for text in told) == 1, told
             assert sum("Your MRC identity is already in" in text for text in told) == channels - 1, told

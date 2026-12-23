@@ -103,6 +103,8 @@ def test_mrc_subcommands_ask_the_hub_and_show_the_reply_to_the_asker_only(db, la
                 )
             )
             await rig.fake.wait_for(lambda p: p.body == "NEWROOM::lobby" and p.from_user == "alice")
+            now = rig.bridge._clock()
+            rig.bridge._clock = lambda: now  # a slow host must not refill the allowance
             session.inputs.put_nowait("/mrc rooms")
             await rig.fake.wait_for(lambda p: p.body == "LIST" and p.from_user == "alice")
             session.inputs.put_nowait("/mrc bbses phenom")
@@ -115,13 +117,14 @@ def test_mrc_subcommands_ask_the_hub_and_show_the_reply_to_the_asker_only(db, la
             assert await eventually(
                 lambda: "(not sent to MRC: you're sending faster than MRC allows)" in _text(session)
             )
-            await asyncio.sleep(1.1)
+            now += 1.1
             session.inputs.put_nowait("/mrc send TOPICS")
             await rig.fake.wait_for(lambda p: p.body == "TOPICS")
             session.inputs.put_nowait("/mrc rooms extra")
             session.inputs.put_nowait("/mrc bogus")
             session.inputs.put_nowait("/mrc ctcp bob")
-            await asyncio.sleep(0.3)
+            assert await eventually(lambda: _text(session).count("Usage: /mrc") == 3)
+            assert await eventually(lambda: " CONNECTED reply line 2 phenom" in _text(session).splitlines())
             session.inputs.put_nowait("/quit")
             await asyncio.wait_for(task, timeout=4)
             text = _text(session)
