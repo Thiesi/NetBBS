@@ -80,7 +80,7 @@ with a grace period between expiration and deletion. Local pruning never
 becomes a network-wide deletion instruction.
 
 A revision ages from the latest `created_at` among its own and those of the
-revisions it follows (issues #793, #1631). If the first one can't be read, none
+revisions it follows, held ones included (issues #793, #1631). If the first one can't be read, none
 of the post's revisions expires. This applies to every revision: edits, withdrawals and
 moderator edits.
 - **Why not its own alone:** a revision carried over the Link is stamped by its

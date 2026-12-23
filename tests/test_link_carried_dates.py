@@ -424,6 +424,68 @@ def test_withdrawn_text_never_comes_back_because_the_withdrawal_expired(db, syso
     assert search_posts(db, sysop, "secret") == []
 
 
+def _set_dates(db, *days_ago):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for number, days in enumerate(days_ago, start=1):
+        db.connection.execute(
+            "UPDATE posts SET created_at = ? WHERE id = ?", ((now - datetime.timedelta(days=days)).isoformat(), number)
+        )
+    db.connection.commit()
+
+
+def test_a_held_edit_approved_after_a_withdrawal_does_not_bring_the_text_back(db, sysop):
+    board = create_board(db, "general", creator=sysop, max_post_age_days=MAX_AGE_DAYS)
+    post = create_post(db, board, sysop, "secret", "secret first")
+    edit_post(db, post, board=board, edited_by=sysop, subject="secret", body="secret edited")
+    tombstone_post(db, get_post(db, post.post_id), board=board, tombstoned_by=sysop)
+    db.connection.execute("UPDATE posts SET status = 'pending' WHERE id = 2")
+    _set_dates(db, 100, 10, 90)
+
+    list_posts_page(db, board, requesting_user=sysop, limit=5)
+    db.connection.execute("UPDATE posts SET status = 'approved' WHERE id = 2")
+    db.connection.commit()
+
+    shown = list_posts_page(db, board, requesting_user=sysop, limit=5).posts
+    assert [post.tombstoned_at is not None for post in shown] == [True]
+
+
+def test_opening_a_board_reads_a_much_edited_post_once(db, sysop):
+    """Every edit used to read all edits before it: four times the work for
+    twice the edits. The database is held up meanwhile."""
+    board = create_board(db, "general", creator=sysop, max_post_age_days=MAX_AGE_DAYS)
+    post = create_post(db, board, sysop, "log", "x")
+    columns = [row[1] for row in db.connection.execute("PRAGMA table_info(posts)")][1:]
+    steps = []
+
+    def work_with(edits):
+        for number in range(edits):
+            db.connection.execute(
+                f"INSERT INTO posts ({', '.join(columns)}) SELECT "
+                + ", ".join("?" if column == "post_id" else column for column in columns) + " FROM posts WHERE id = 1",
+                (f"edit {len(steps)} {number}",),
+            )
+        db.connection.commit()
+        steps.append(0)
+
+        def count():
+            steps[-1] += 1
+
+        db.connection.set_progress_handler(count, 100)
+        try:
+            list_posts_page(db, board, requesting_user=sysop, limit=5)
+            count_listed_posts(db, board)
+            list_boards(db, order_by="volume")
+            list_boards(db, order_by="activity")
+        finally:
+            db.connection.set_progress_handler(None, 0)
+
+    work_with(400)
+    work_with(400)
+
+    assert get_post(db, post.post_id).post_id == post.post_id
+    assert steps[1] < 3 * steps[0]
+
+
 # -- what is shown -----------------------------------------------------------
 
 

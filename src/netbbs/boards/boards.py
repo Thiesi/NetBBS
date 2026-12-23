@@ -317,9 +317,8 @@ def list_boards(db: Database, *, order_by: str = "sysop") -> list[Board]:
     state -- this function has no sweep of its own to run (a listing
     function silently mutating rows as a side effect would be a
     surprising, easy-to-miss write path), so effective expiry is instead
-    computed inline: `<the later of the revision's and its post's original
-    created_at, as a julianday> >= julianday(now) - max_post_age_days`
-    (issue #793) is the same "not yet past its age limit" test the
+    computed inline: `<the revision's age> >= julianday(now) -
+    max_post_age_days` (`aged_revisions_sql`) is the same "not yet past its age limit" test the
     sweep itself applies, just expressed as a read-only predicate rather
     than a write. Deliberately excludes the grace period
     (`netbbs.config.get_expiry_grace_period_days`) -- that only governs
@@ -361,13 +360,13 @@ def list_boards(db: Database, *, order_by: str = "sysop") -> list[Board]:
             FROM boards b
             LEFT JOIN posts p ON p.board_id = b.id AND p.post_id = p.root_post_id
                 AND EXISTS (
-                    SELECT 1 FROM posts v
-                    WHERE v.root_post_id = p.root_post_id AND v.board_id = p.board_id
-                          AND v.status = 'approved'
+                    SELECT 1
+                    FROM {aged_revisions_sql("root_post_id = p.root_post_id AND +board_id = p.board_id")} v
+                    WHERE v.status = 'approved'
                           AND (
                                 v.exempt_from_expiry = 1
                                 OR b.max_post_age_days IS NULL
-                                OR COALESCE({revision_age_sql('v')} >= julianday(?) - b.max_post_age_days, 1)
+                                OR COALESCE(v.age >= julianday(?) - b.max_post_age_days, 1)
                           )
                 )
             GROUP BY b.id
@@ -386,7 +385,12 @@ def list_boards(db: Database, *, order_by: str = "sysop") -> list[Board]:
                 AND (
                       p.exempt_from_expiry = 1
                       OR b.max_post_age_days IS NULL
-                      OR COALESCE({revision_age_sql('p')} >= julianday(?) - b.max_post_age_days, 1)
+                      OR p.id IN (
+                          SELECT v.id FROM {aged_revisions_sql(
+                              "board_id IN (SELECT id FROM boards WHERE max_post_age_days IS NOT NULL)")} v
+                          JOIN boards limited ON limited.id = v.board_id
+                          WHERE COALESCE(v.age >= julianday(?) - limited.max_post_age_days, 1)
+                      )
                 )
             GROUP BY b.id
             ORDER BY b.pinned DESC, last_activity DESC
@@ -397,20 +401,35 @@ def list_boards(db: Database, *, order_by: str = "sysop") -> list[Board]:
     return [_row_to_board(row) for row in rows if row["link_hidden_at"] is None]
 
 
-def revision_age_sql(alias: str) -> str:
-    """The julian day the `posts` row `alias` ages from: the latest date among
-    its own and those of the revisions it follows (issue #793), so it never
-    expires before one of them and brings that text back. `julianday` compares
-    instants, so a row stored with an offset before issue #1631 expires on
-    time too. Null when the post's first date can't be read, and then none of
-    its revisions expires: a caller's `COALESCE(... >= ..., 1)` says so."""
+def aged_revisions_sql(where: str) -> str:
+    """The `posts` rows matching `where`, as a subquery that adds `age`: the
+    julian day a revision ages from. It is the latest date among its own and
+    those of the revisions it follows (issue #793), held ones included, so it
+    never expires before one of them and brings that text back. `where` must
+    take all revisions of a post or none. Most posts have none, so only edited
+    ones are read in order.
+
+    `julianday` compares instants, so a row stored with an offset before issue
+    #1631 expires on time too. The age is null when the post's first date can't
+    be read, and then none of its revisions expires: a caller's
+    `COALESCE(age >= ..., 1)` says so."""
+    columns = "id, root_post_id, board_id, status, exempt_from_expiry"
     return f"""(
-        SELECT CASE WHEN julianday(origin.created_at) IS NOT NULL THEN (
-            SELECT MAX(julianday(earlier.created_at)) FROM posts earlier
-            WHERE earlier.root_post_id = origin.post_id AND earlier.id <= {alias}.id
-                  AND (earlier.status IN ('approved', 'expired') OR earlier.id = {alias}.id)
-        ) END
-        FROM posts origin WHERE origin.post_id = {alias}.root_post_id
+        SELECT {columns}, julianday(created_at) AS age FROM posts
+        WHERE {where} AND post_id = root_post_id
+        UNION ALL
+        SELECT {columns}, CASE WHEN first_age IS NOT NULL THEN latest_age END
+        FROM (
+            SELECT {columns}, post_id,
+                   MAX(CASE WHEN post_id = root_post_id THEN julianday(created_at) END)
+                       OVER (PARTITION BY root_post_id) AS first_age,
+                   MAX(julianday(created_at)) OVER (PARTITION BY root_post_id ORDER BY id) AS latest_age
+            FROM posts
+            WHERE {where} AND root_post_id IN (
+                SELECT root_post_id FROM posts WHERE {where} AND post_id != root_post_id
+            )
+        )
+        WHERE post_id != root_post_id
     )"""
 
 
