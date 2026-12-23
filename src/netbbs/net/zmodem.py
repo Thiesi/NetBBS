@@ -38,7 +38,7 @@ client could complete a transfer with it:
   it can't turn into keystrokes on the next screen.
 - **Cancelling.** Five CAN (Ctrl-X) bytes in a row from the caller
   cancel a transfer, and a transfer NetBBS gives up on sends the
-  terminal the usual CAN×10, BS×10 so its side stops too.
+  terminal `*`, CAN×10, BS×11 so its side stops too.
 
 **Still deliberately scoped down:**
 
@@ -176,10 +176,12 @@ _MAX_ERRORS = 10
 _DRAIN_QUIET = 0.5
 _DRAIN_LIMIT = 5.0
 
-# What lrzsz sends to make the other side give up: ten CANs, then ten
+# What lrzsz sends to make the other side give up: ten CANs, then
 # backspaces to erase whatever a terminal that doesn't speak Zmodem
-# printed for them.
-_ABORT_SEQUENCE = bytes([CAN] * 10 + [BS] * 10)
+# printed for them. The ZPAD in front is for a `sz` that has just read a
+# second ZRINIT: it throws everything away up to the next ZPAD, and so
+# missed the CANs and waited a minute (issue #1667).
+_ABORT_SEQUENCE = bytes([ZPAD] + [CAN] * 10 + [BS] * 11)
 
 # GitHub issue #34: none of the bulk-data reception path below had any
 # bound at all -- a peer could stream indefinitely, send one enormous
@@ -202,6 +204,10 @@ _ABORT_SEQUENCE = bytes([CAN] * 10 + [BS] * 10)
 #   advertised size was wrong or absent).
 _MAX_SUBPACKET_BYTES = 32 * 1024
 _BULK_IDLE_TIMEOUT = 30.0
+
+# Bytes read before everyone else on the node gets a turn (issue #1663). On a
+# fast line up to 128 KB are buffered at once, and reading those doesn't yield.
+_BYTES_PER_TURN = 256
 
 
 class ZmodemError(Exception):
@@ -327,6 +333,10 @@ async def _read_raw_byte(session: Session) -> int:
     pending = getattr(session, "_zmodem_pushback", None)
     if pending:
         return pending.pop()
+    # A read of a byte that is already buffered doesn't yield by itself.
+    session._zmodem_reads = reads = getattr(session, "_zmodem_reads", 0) + 1
+    if reads % _BYTES_PER_TURN == 0:
+        await asyncio.sleep(0)
     while True:
         b = await session.read_byte()
         if b is not None:
@@ -343,19 +353,45 @@ def _push_back(session: Session, b: int) -> None:
     pending.append(b)
 
 
-async def _read_bulk_raw_byte(session: Session) -> int:
+@contextlib.asynccontextmanager
+async def _bulk_reader():
     """
-    `_read_raw_byte`, bounded by `_BULK_IDLE_TIMEOUT` (GitHub issue #34,
-    reopened) — the one primitive every byte read during the
+    Yields a `_read_raw_byte` bounded by `_BULK_IDLE_TIMEOUT` (GitHub issue
+    #34, reopened) — the one primitive every byte read during the
     bulk-transfer phase (`_read_subpacket`) must go through, not just
     the first byte of each loop iteration, so a peer can't stall
     indefinitely after a lone `ZDLE` or between a terminator and its
     CRC bytes.
+
+    One timer watches the whole block. When it goes off and a byte came
+    meanwhile, it is set again from that byte. A timer per byte took most of
+    an upload's time (issue #1663).
     """
+    loop = asyncio.get_running_loop()
+    idle_timeout = _BULK_IDLE_TIMEOUT
+    last_byte = loop.time()
+
+    async def read(session: Session) -> int:
+        nonlocal last_byte
+        b = await _read_raw_byte(session)
+        last_byte = loop.time()
+        return b
+
+    def check() -> None:
+        nonlocal timer
+        if loop.time() < last_byte + idle_timeout:
+            timer = loop.call_at(last_byte + idle_timeout, check)
+        else:
+            limit.reschedule(loop.time())
+
+    timer = loop.call_at(last_byte + idle_timeout, check)
     try:
-        return await asyncio.wait_for(_read_raw_byte(session), timeout=_BULK_IDLE_TIMEOUT)
-    except asyncio.TimeoutError as exc:
+        async with asyncio.timeout(None) as limit:
+            yield read
+    except TimeoutError as exc:
         raise ZmodemError("transfer stalled — no data received in time") from exc
+    finally:
+        timer.cancel()
 
 
 async def _read_zdle_byte(session: Session, *, read_raw=_read_raw_byte) -> int:
@@ -373,7 +409,7 @@ async def _read_zdle_byte(session: Session, *, read_raw=_read_raw_byte) -> int:
     to use for both bytes read here — defaults to the untimed
     `_read_raw_byte`, correct for header reads (already bounded as a
     whole by `_next_header`'s timeout). `_read_subpacket` instead passes
-    `_read_bulk_raw_byte`, so its own CRC-byte reads get the same
+    its `_bulk_reader`, so its own CRC-byte reads get the same
     per-byte idle bound as every other byte in the bulk-transfer phase.
     """
     skipped = 0
@@ -477,13 +513,13 @@ async def _skip_hex_line_end(session: Session) -> None:
     ZSINIT). A byte that isn't the expected CR or LF is handed back, so a
     sender that leaves them out loses nothing. The data must follow
     anyway, so these reads carry the bulk idle bound, not a short one."""
-    b = await _read_bulk_raw_byte(session)
-    if b & 0x7F != 0x0D:
-        _push_back(session, b)
-        return
-    b = await _read_bulk_raw_byte(session)
-    if b & 0x7F != 0x0A:
-        _push_back(session, b)
+    async with _bulk_reader() as read_raw:
+        b = await read_raw(session)
+        if b & 0x7F == 0x0D:
+            b = await read_raw(session)
+            if b & 0x7F == 0x0A:
+                return
+    _push_back(session, b)
 
 
 async def _read_header(session: Session) -> tuple[int, int]:
@@ -595,11 +631,16 @@ async def _read_subpacket(session: Session, *, crc32: bool = False) -> tuple[byt
     byte arriving within `_BULK_IDLE_TIMEOUT` of the previous one
     anywhere in this function (GitHub issue #34, reopened). `crc32`
     follows the header that opened the frame."""
+    async with _bulk_reader() as read_raw:
+        return await _read_subpacket_bytes(session, read_raw, crc32=crc32)
+
+
+async def _read_subpacket_bytes(session: Session, read_raw, *, crc32: bool) -> tuple[bytes, int]:
     data = bytearray()
     terminator = None
     skipped = 0
     while terminator is None:
-        b = await _read_bulk_raw_byte(session)
+        b = await read_raw(session)
         if b in _FLOW_CONTROL:
             # Skipped bytes count against the same cap as data: otherwise
             # a peer streaming only XON/XOFF would never trip it.
@@ -616,7 +657,7 @@ async def _read_subpacket(session: Session, *, crc32: bool = False) -> tuple[byt
                 )
             data.append(b)
             continue
-        b2 = await _read_bulk_raw_byte(session)
+        b2 = await read_raw(session)
         if b2 == ZDLE:
             raise ZmodemCancelled("transfer cancelled by peer")
         if b2 in _TERMINATORS:
@@ -632,12 +673,12 @@ async def _read_subpacket(session: Session, *, crc32: bool = False) -> tuple[byt
     if crc32:
         received = bytearray()
         for _ in range(4):
-            received.append(await _read_zdle_byte(session, read_raw=_read_bulk_raw_byte))
+            received.append(await _read_zdle_byte(session, read_raw=read_raw))
         if _crc32(covered) != int.from_bytes(received, "little"):
             raise _CrcError("data subpacket CRC mismatch")
     else:
-        crc_hi = await _read_zdle_byte(session, read_raw=_read_bulk_raw_byte)
-        crc_lo = await _read_zdle_byte(session, read_raw=_read_bulk_raw_byte)
+        crc_hi = await _read_zdle_byte(session, read_raw=read_raw)
+        crc_lo = await _read_zdle_byte(session, read_raw=read_raw)
         if _crc16(covered) != (crc_hi << 8) | crc_lo:
             raise _CrcError("data subpacket CRC mismatch")
     return bytes(data), terminator
