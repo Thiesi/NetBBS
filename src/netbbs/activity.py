@@ -63,11 +63,10 @@ from netbbs.boards.boards import Board
 from netbbs.boards.posts import (
     Post,
     count_visible_roots,
-    frozen_author_of,
+    current_version,
     iter_visible_roots,
     sweep_expired_posts,
     visible_crosspost_copies,
-    visible_post,
 )
 from netbbs.chat.channels import Channel
 from netbbs.chat.scrollback import ChannelMessage
@@ -542,8 +541,8 @@ def unread_replies_to(db: Database, user: User) -> list[Post]:
             opened[board_id] = set() if cursor is None else _opened_ids(db, user, board_id)
         floor = floors[board_id]
         if floor is None or (reply["id"] > floor and reply["id"] not in opened[board_id]):
-            post = visible_post(db, reply["post_id"])
-            if post is not None and post.tombstoned_at is None:
+            post = current_version(db, reply)
+            if post.tombstoned_at is None:
                 unread.append(post)
     return unread
 
