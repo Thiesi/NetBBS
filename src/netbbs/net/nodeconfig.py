@@ -28,9 +28,14 @@ Two things this module intentionally does *not* try to do:
 from __future__ import annotations
 
 import argparse
+import difflib
 import ipaddress
+import json
 import math
+import re
 import tomllib
+from types import NoneType
+from typing import Any, get_args, get_origin, get_type_hints
 from urllib.parse import urlparse
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -562,20 +567,16 @@ class NodeConfig:
             "unauthenticated_idle_timeout_seconds": t.unauthenticated_idle_timeout_seconds,
         }
         for name, value in _require_positive.items():
-            if value <= 0:
-                raise ConfigError(f"throttle.{name} must be greater than 0, got {value}")
+            # Finite as well, as in `validate_link`: TOML accepts `inf`/`nan`.
+            if value <= 0 or not math.isfinite(value):
+                raise ConfigError(f"throttle.{name} must be a finite number greater than 0, got {value}")
 
-        if self.shutdown.graceful_delay_seconds <= 0:
-            raise ConfigError(
-                "shutdown.graceful_delay_seconds must be greater than 0, got "
-                f"{self.shutdown.graceful_delay_seconds}"
-            )
-
-        if self.shutdown.background_task_drain_seconds <= 0:
-            raise ConfigError(
-                "shutdown.background_task_drain_seconds must be greater than 0, got "
-                f"{self.shutdown.background_task_drain_seconds}"
-            )
+        for name, value in {
+            "graceful_delay_seconds": self.shutdown.graceful_delay_seconds,
+            "background_task_drain_seconds": self.shutdown.background_task_drain_seconds,
+        }.items():
+            if value <= 0 or not math.isfinite(value):
+                raise ConfigError(f"shutdown.{name} must be a finite number greater than 0, got {value}")
 
         if not self.telnet.enabled and not self.ssh.enabled and not self.web.enabled:
             raise ConfigError(
@@ -860,39 +861,140 @@ def _load_toml(path: Path) -> dict:
         raise ConfigError(f"config file {path} is not valid TOML: {exc}") from exc
 
 
-def _transport_from_toml(data: dict, name: str, current: TransportConfig) -> TransportConfig:
-    table = data.get(name, {})
-    if not isinstance(table, dict):
-        raise ConfigError(f"[{name}] in the config file must be a table")
-    known = {"enabled", "host", "port", "public_url"} | ({"trusted_proxies"} if name == "web" else set())
-    unknown = set(table) - known
-    if unknown:
-        raise ConfigError(f"[{name}] has unknown setting(s): {', '.join(sorted(unknown))}")
-    public_url = table.get("public_url", current.public_url)
-    if public_url is not None and not isinstance(public_url, str):
-        raise ConfigError(f"[{name}] public_url must be a string, got {type(public_url).__name__}")
-    trusted_proxies = current.trusted_proxies
+def _settings_of(config_class: type) -> dict[str, type]:
+    """Every field of a config dataclass with the kind of value it takes:
+    `bool`, `int`, `float`, `str`, or `list` (of strings)."""
+    settings = {}
+    for name, hint in get_type_hints(config_class).items():
+        if NoneType in get_args(hint):  # `int | None`: TOML has no null, so only the int can be written
+            [hint] = [option for option in get_args(hint) if option is not NoneType]
+        settings[name] = list if get_origin(hint) in (list, tuple) else hint
+    return settings
+
+
+_TRANSPORT_SETTINGS = {
+    name: kind for name, kind in _settings_of(TransportConfig).items() if name != "trusted_proxies"
+}
+
+#: Every section the config file may have, and every setting in it (issue
+#: #1630). Whatever is not listed here is refused, never ignored.
+_SECTIONS: dict[str, dict[str, type]] = {
+    "database": {"path": str},
+    "node": {"identity_dir": str, "name": str},
+    "telnet": _TRANSPORT_SETTINGS,
+    "ssh": _TRANSPORT_SETTINGS,
+    "web": _settings_of(TransportConfig),
+    "link": _settings_of(LinkConfig),
+    "throttle": _settings_of(ThrottleConfig),
+    "shutdown": _settings_of(ShutdownConfig),
+    "managed_dns": _settings_of(ManagedDnsConfig),
+}
+
+_EXPECTED = {
+    bool: "true or false, without quotes",
+    int: "a whole number, without quotes",
+    float: "a number, without quotes",
+    str: "a string (text in quotes)",
+    list: "a list of strings (each in quotes, all inside square brackets)",
+}
+
+# A blank here is not "unset" but the working directory.
+_PATH_SETTINGS = {"database.path", "node.identity_dir"}
+
+_SECRET_NAME = re.compile(r"tok|pass|pw|secret|cred", re.IGNORECASE)
+
+
+def _fits(value: object, kind: type) -> bool:
+    if kind is bool or isinstance(value, bool):
+        return kind is bool and isinstance(value, bool)
+    if kind in (int, float) and isinstance(value, int):
+        return -(2**63) <= value < 2**63  # TOML's own range; `float()` overflows far beyond it
+    if kind is list:
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+    return isinstance(value, kind)
+
+
+def _shown(section: str, key: str, value: object) -> str:
+    """`value` as an error message may quote it: the way the file spells it,
+    or a placeholder where it could be a secret. That covers a misspelled
+    `admin_token` as well, and a URL with a password in it."""
+    if isinstance(value, dict):
+        return "a section"
+    if isinstance(value, list) and any(isinstance(item, (dict, list)) for item in value):
+        return "a list of sections or lists"
+    text = json.dumps(value, ensure_ascii=False, default=str)
+    unknown = key not in _SECTIONS.get(section, {})
+    if _SECRET_NAME.search(key) or "@" in text or (section == "managed_dns" and unknown):
+        return "(value not shown)"
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+def _did_you_mean(name: str, known: dict[str, Any], otherwise: str, form: str = "{}") -> str:
+    close = difflib.get_close_matches(name, known, n=1)
+    if close:
+        return f"did you mean {form.format(close[0])}?"
+    return f"{otherwise} {', '.join(form.format(item) for item in known)}"
+
+
+def _checked_sections(data: dict) -> dict[str, dict[str, Any]]:
+    """Every section of a parsed config file, with each setting known and of
+    the right type (issue #1630). The one place these are checked: a mistake
+    in any section is refused the same way, and all of them are reported at
+    once, so correcting a file does not take one start per mistake."""
+    problems: list[str] = []
+    for name, value in data.items():
+        if name in _SECTIONS:
+            continue
+        # `[[name]]` parses to a list of sections, and is as much a header.
+        if isinstance(value, dict) or (isinstance(value, list) and value and isinstance(value[0], dict)):
+            hint = _did_you_mean(name, _SECTIONS, "the sections are", "[{}]")
+            problems.append(f"unknown section [{name}]; {hint}")
+        else:
+            problems.append(
+                f"{name} = {_shown('', name, value)} is not in any section; "
+                "put it below the [section] line it belongs to"
+            )
+
+    sections: dict[str, dict[str, Any]] = {}
+    for section, settings in _SECTIONS.items():
+        table = data.get(section, {})
+        checked = sections[section] = {}
+        if not isinstance(table, dict):
+            problems.append(f"[{section}] must be one section of settings, got {_shown('', section, table)}")
+            continue
+        for key, value in table.items():
+            kind = settings.get(key)
+            if kind is None:
+                hint = _did_you_mean(key, settings, "this section takes")
+                problems.append(f"[{section}] {key} = {_shown(section, key, value)} is an unknown setting; {hint}")
+            elif not _fits(value, kind):
+                problems.append(
+                    f"[{section}] {key} must be {_EXPECTED[kind]}, got {_shown(section, key, value)}"
+                )
+            elif f"{section}.{key}" in _PATH_SETTINGS and not value.strip():
+                problems.append(f"[{section}] {key} must name a path, got {_shown(section, key, value)}")
+            else:
+                checked[key] = float(value) if kind is float else value
+    if problems:
+        raise ConfigError("; ".join(problems))
+    return sections
+
+
+def _transport_from_toml(table: dict[str, Any], name: str, current: TransportConfig) -> TransportConfig:
+    overrides = dict(table)
+    if "public_url" in table:
+        overrides["public_url"] = table["public_url"].strip().rstrip("/") or None
     if "trusted_proxies" in table:
-        trusted_proxies = _trusted_proxies_from_toml(table["trusted_proxies"], name)
-    return TransportConfig(
-        enabled=bool(table.get("enabled", current.enabled)),
-        host=str(table.get("host", current.host)),
-        port=int(table.get("port", current.port)),
-        public_url=str(public_url).strip().rstrip("/") if public_url else None,
-        trusted_proxies=trusted_proxies,
-    )
+        overrides["trusted_proxies"] = _trusted_proxies_from_toml(table["trusted_proxies"], name)
+    return replace(current, **overrides)
 
 
-def _trusted_proxies_from_toml(value: object, name: str) -> tuple[str, ...]:
+def _trusted_proxies_from_toml(value: list[str], name: str) -> tuple[str, ...]:
     """`[web] trusted_proxies`: a list of IP addresses or networks, each
     normalized (`127.0.0.1` -> `127.0.0.1/32`). A hostname is refused rather
     than resolved: what is trusted must not change with DNS."""
-    if not isinstance(value, list):
-        raise ConfigError(f"[{name}] trusted_proxies must be a list of IP addresses or networks")
     result = []
     for item in value:
-        if not isinstance(item, str):
-            raise ConfigError(f"[{name}] trusted_proxies entries must be strings, got {item!r}")
         try:
             result.append(str(ipaddress.ip_network(item.strip(), strict=False)))
         except ValueError as exc:
@@ -902,177 +1004,45 @@ def _trusted_proxies_from_toml(value: object, name: str) -> tuple[str, ...]:
     return tuple(result)
 
 
-def _throttle_from_toml(data: dict, current: ThrottleConfig) -> ThrottleConfig:
-    table = data.get("throttle", {})
-    if not isinstance(table, dict):
-        raise ConfigError("[throttle] in the config file must be a table")
-    overrides = {key: table[key] for key in table if key in ThrottleConfig.__dataclass_fields__}
-    unknown = set(table) - set(overrides)
-    if unknown:
-        raise ConfigError(f"[throttle] has unknown setting(s): {', '.join(sorted(unknown))}")
-    return replace(current, **overrides)
-
-
-def _shutdown_from_toml(data: dict, current: ShutdownConfig) -> ShutdownConfig:
-    table = data.get("shutdown", {})
-    if not isinstance(table, dict):
-        raise ConfigError("[shutdown] in the config file must be a table")
-    overrides = {key: table[key] for key in table if key in ShutdownConfig.__dataclass_fields__}
-    unknown = set(table) - set(overrides)
-    if unknown:
-        raise ConfigError(f"[shutdown] has unknown setting(s): {', '.join(sorted(unknown))}")
-    return replace(current, **overrides)
-
-
-def _managed_dns_from_toml(data: dict, current: ManagedDnsConfig) -> ManagedDnsConfig:
-    table = data.get("managed_dns", {})
-    if not isinstance(table, dict):
-        raise ConfigError("[managed_dns] in the config file must be a table")
-    unknown = set(table) - set(ManagedDnsConfig.__dataclass_fields__)
-    if unknown:
-        raise ConfigError(f"[managed_dns] has unknown setting(s): {', '.join(sorted(unknown))}")
-    service_url = table.get("service_url", current.service_url)
-    if service_url is not None and not isinstance(service_url, str):
-        raise ConfigError(
-            f"[managed_dns] service_url must be a string, got {type(service_url).__name__}"
-        )
-    admin_token = table.get("admin_token", current.admin_token)
-    if admin_token is not None and not isinstance(admin_token, str):
-        raise ConfigError(
-            f"[managed_dns] admin_token must be a string, got {type(admin_token).__name__}"
-        )
-    # Stripped and de-slashed exactly as `public_url` is, and for the
-    # same reason: `netbbs.managed_dns.client` appends `/register` and
+def _managed_dns_from_toml(table: dict[str, Any], current: ManagedDnsConfig) -> ManagedDnsConfig:
+    # `service_url` is stripped and de-slashed exactly as `public_url` is, and
+    # for the same reason: `netbbs.managed_dns.client` appends `/register` and
     # friends to this, so a trailing slash would dial `//register`.
-    return replace(
-        current,
-        service_url=str(service_url).strip().rstrip("/") if service_url else None,
-        # Stripped, and blank means unset -- the service treats a blank
-        # token the same way, so the two can never disagree about
-        # whether an administrative surface exists.
-        admin_token=str(admin_token).strip() or None if admin_token else None,
-    )
-
-
-def _node_from_toml(data: dict, config: NodeConfig) -> tuple[Path, str]:
-    table = data.get("node", {})
-    if not isinstance(table, dict):
-        raise ConfigError("[node] in the config file must be a table")
-    unknown = set(table) - {"identity_dir", "name"}
-    if unknown:
-        raise ConfigError(f"[node] has unknown setting(s): {', '.join(sorted(unknown))}")
-    identity_dir = Path(table["identity_dir"]) if "identity_dir" in table else config.identity_dir
-    node_name = str(table["name"]) if "name" in table else config.node_name
-    return identity_dir, node_name
-
-
-def _link_from_toml(data: dict, current: LinkConfig) -> LinkConfig:
-    table = data.get("link", {})
-    if not isinstance(table, dict):
-        raise ConfigError("[link] in the config file must be a table")
-    unknown = set(table) - set(LinkConfig.__dataclass_fields__)
-    if unknown:
-        raise ConfigError(f"[link] has unknown setting(s): {', '.join(sorted(unknown))}")
-    seeds = table.get("seeds", current.seeds)
-    if not isinstance(seeds, list) or not all(isinstance(item, str) for item in seeds):
-        raise ConfigError("link.seeds must be a list of strings")
-    enabled = table.get("enabled", current.enabled)
-    if enabled is not None and not isinstance(enabled, bool):
-        raise ConfigError(f"link.enabled must be true or false, got {enabled!r}")
-    return LinkConfig(
-        enabled=enabled,
-        host=str(table.get("host", current.host)),
-        port=int(table.get("port", current.port)),
-        outgoing_only=bool(table.get("outgoing_only", current.outgoing_only)),
-        advertised_host=table.get("advertised_host", current.advertised_host),
-        advertised_port=table.get("advertised_port", current.advertised_port),
-        realtime_port=table.get("realtime_port", current.realtime_port),
-        realtime_advertised_port=table.get("realtime_advertised_port", current.realtime_advertised_port),
-        seeds=list(seeds),
-        sync_interval_seconds=float(table.get("sync_interval_seconds", current.sync_interval_seconds)),
-        relay_serving_enabled=bool(table.get("relay_serving_enabled", current.relay_serving_enabled)),
-        max_relay_clients=int(table.get("max_relay_clients", current.max_relay_clients)),
-        max_peers=int(table.get("max_peers", current.max_peers)),
-        max_carried_boards=int(table.get("max_carried_boards", current.max_carried_boards)),
-        max_carried_channels=int(table.get("max_carried_channels", current.max_carried_channels)),
-        max_carried_file_areas=int(table.get("max_carried_file_areas", current.max_carried_file_areas)),
-        max_remote_files_per_area=int(
-            table.get("max_remote_files_per_area", current.max_remote_files_per_area)
-        ),
-        max_concurrent_file_transfers_per_peer=int(
-            table.get(
-                "max_concurrent_file_transfers_per_peer", current.max_concurrent_file_transfers_per_peer
-            )
-        ),
-        request_rate_capacity=float(table.get("request_rate_capacity", current.request_rate_capacity)),
-        request_rate_refill_per_minute=float(
-            table.get("request_rate_refill_per_minute", current.request_rate_refill_per_minute)
-        ),
-        request_rate_max_tracked_sources=int(
-            table.get("request_rate_max_tracked_sources", current.request_rate_max_tracked_sources)
-        ),
-        diagnostic_log_max_age_days=int(
-            table.get("diagnostic_log_max_age_days", current.diagnostic_log_max_age_days)
-        ),
-        diagnostic_log_max_rows=int(table.get("diagnostic_log_max_rows", current.diagnostic_log_max_rows)),
-        live_relay_max_concurrent_pairs=int(
-            table.get("live_relay_max_concurrent_pairs", current.live_relay_max_concurrent_pairs)
-        ),
-        live_relay_max_pending_rendezvous=int(
-            table.get("live_relay_max_pending_rendezvous", current.live_relay_max_pending_rendezvous)
-        ),
-        live_relay_rendezvous_timeout_seconds=float(
-            table.get("live_relay_rendezvous_timeout_seconds", current.live_relay_rendezvous_timeout_seconds)
-        ),
-        live_relay_idle_timeout_seconds=float(
-            table.get("live_relay_idle_timeout_seconds", current.live_relay_idle_timeout_seconds)
-        ),
-        live_relay_max_bytes_per_second=int(
-            table.get("live_relay_max_bytes_per_second", current.live_relay_max_bytes_per_second)
-        ),
-    )
+    # `admin_token` is stripped, and blank means unset -- the service treats a
+    # blank token the same way, so the two can never disagree about whether an
+    # administrative surface exists.
+    overrides = dict(table)
+    if "service_url" in table:
+        overrides["service_url"] = table["service_url"].strip().rstrip("/") or None
+    if "admin_token" in table:
+        overrides["admin_token"] = table["admin_token"].strip() or None
+    return replace(current, **overrides)
 
 
 def _apply_toml(config: NodeConfig, data: dict) -> NodeConfig:
-    known_tables = {
-        "database", "node", "telnet", "ssh", "web", "link", "throttle", "shutdown", "managed_dns",
-    }
-    unknown = set(data) - known_tables
-    if unknown:
-        raise ConfigError(f"config file has unknown section(s): {', '.join(sorted(unknown))}")
-
-    db_table = data.get("database", {})
-    if not isinstance(db_table, dict):
-        raise ConfigError("[database] in the config file must be a table")
-    db_path = Path(db_table["path"]) if "path" in db_table else config.db_path
-
-    identity_dir, node_name = _node_from_toml(data, config)
-
+    sections = _checked_sections(data)
     explicit = set(config.explicit_keys)
     for section in ("link", "throttle", "shutdown"):
-        table = data.get(section, {})
-        if isinstance(table, dict):
-            explicit.update(f"{section}.{key}" for key in table)
+        explicit.update(f"{section}.{key}" for key in sections[section])
     sources = dict(config.setting_sources)
-    for section in known_tables:
-        table = data.get(section, {})
-        if isinstance(table, dict):
-            sources.update({f"{section}.{key}": "config file" for key in table})
+    for section, table in sections.items():
+        sources.update({f"{section}.{key}": "config file" for key in table})
 
+    node = sections["node"]
     return NodeConfig(
         explicit_keys=frozenset(explicit),
         setting_sources=sources,
         config_file=config.config_file,
-        db_path=db_path,
-        identity_dir=identity_dir,
-        node_name=node_name,
-        telnet=_transport_from_toml(data, "telnet", config.telnet),
-        ssh=_transport_from_toml(data, "ssh", config.ssh),
-        web=_transport_from_toml(data, "web", config.web),
-        link=_link_from_toml(data, config.link),
-        throttle=_throttle_from_toml(data, config.throttle),
-        shutdown=_shutdown_from_toml(data, config.shutdown),
-        managed_dns=_managed_dns_from_toml(data, config.managed_dns),
+        db_path=Path(sections["database"].get("path", config.db_path)),
+        identity_dir=Path(node.get("identity_dir", config.identity_dir)),
+        node_name=node.get("name", config.node_name),
+        telnet=_transport_from_toml(sections["telnet"], "telnet", config.telnet),
+        ssh=_transport_from_toml(sections["ssh"], "ssh", config.ssh),
+        web=_transport_from_toml(sections["web"], "web", config.web),
+        link=replace(config.link, **sections["link"]),
+        throttle=replace(config.throttle, **sections["throttle"]),
+        shutdown=replace(config.shutdown, **sections["shutdown"]),
+        managed_dns=_managed_dns_from_toml(sections["managed_dns"], config.managed_dns),
     )
 
 

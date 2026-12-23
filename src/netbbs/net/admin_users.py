@@ -2406,7 +2406,7 @@ async def _user_detail_screen(
                             f"{target.username!r} is now {'disabled' if target.disabled_at is not None else 'active'}.",
                         )
                         if target.disabled_at is not None:
-                            await _revoke_live_sessions(session, node_controls, target, actor)
+                            await _revoke_live_sessions(session, lane, node_controls, target, actor)
                 blocked = await _redraw()
             elif choice in ("n", "w"):
                 await _edit_account_detail(session, lane, actor, target, choice, run_read=_edit_in_place(choice))
@@ -2486,7 +2486,7 @@ async def _user_detail_screen(
                             _announce_line(session, colored(str(exc), fg_color=MUTED_COLOR))
                         else:
                             _announce_line(session, f"{target.username!r} is now blocked from logging in.")
-                            await _revoke_live_sessions(session, node_controls, target, actor)
+                            await _revoke_live_sessions(session, lane, node_controls, target, actor)
                 blocked = await _redraw()
             elif choice == "h":
                 await _user_history_screen(session, lane, actor, target)
@@ -2700,7 +2700,7 @@ async def _delete_user_confirm(
         _announce_line(session, colored(str(exc), fg_color=MUTED_COLOR))
         return False
     _announce_line(session, f"{target.username!r} deleted.")
-    await _revoke_live_sessions(session, node_controls, target, actor)
+    await _revoke_live_sessions(session, lane, node_controls, target, actor)
     return True
 
 

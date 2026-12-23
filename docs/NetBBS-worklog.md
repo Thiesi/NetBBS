@@ -514,15 +514,12 @@ password, application-level keypair, and SSH public-key authorization paths.
 Registration and login share throttling before expensive password hashing.
 
 SSH's own keyboard-interactive registration (`netbbs.net.ssh.
-_NetBBSSSHServer`) is single-shot, unlike Telnet/web's `netbbs.net.
-login_flow._register_new_account`: every *fixable* validation failure
-(password too short, mismatch) ends the whole attempt with "reconnect to
-try again" rather than looping in place. This isn't a missing feature to
-fix -- it follows from the auth-layer's own protocol shape (registration
-happens *during* an auth exchange that must always end by failing, so
-there is no live connection left to retry against) -- but any future
-change assuming SSH registration retries the way Telnet/web's does will
-be wrong. Two distinct text channels exist pre-auth over SSH, not one:
+_NetBBSSSHServer`) happens *during* an auth exchange that must always end
+by failing. A name or password that can be corrected is asked for again
+within that exchange, as Telnet/web's `netbbs.net.login_flow.
+_register_new_account` does, by returning another challenge. Once the
+exchange ends, with an account or without one, there is no connection left,
+so its last words are always "reconnect". Two distinct text channels exist pre-auth over SSH, not one:
 `send_auth_banner` (called from `begin_auth`, before any auth method is
 tried) is the proven mechanism for real multi-line content -- the
 welcome banner itself uses it, though as **plain text, not ANSI**
@@ -5110,7 +5107,12 @@ Invariants that are easy to break:
 - **Between install and restart, the old process runs over new files.**
   Anything imported for the first time in that window is the new code. The
   restart shutdown follows the install immediately for that reason.
-- **pip, the version check and the record are one uncancellable unit.**
+- **The configuration check runs old code against the new version.**
+  `update_apply.config_check_command` calls `netbbs.net.nodeconfig.load_config`
+  and `ConfigError` in the version just installed. Every later release must keep
+  both names and `load_config(argv)`, or console updates to it stop before the
+  restart.
+- **pip, the version and configuration checks and the record are one uncancellable unit.**
   `_run_to_completion` keeps them running when the SysOp's session is
   cancelled (Who, a shutdown's `disconnect_all`), because pip killed
   mid-replacement, or a missing record after it, leaves a changed

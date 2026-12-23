@@ -20,7 +20,7 @@ import sqlite3
 import pytest
 
 from netbbs.admin.__main__ import _bootstrap_first_sysop, _resolve_actor, main, run_admin_session
-from netbbs.auth.users import SYSOP_LEVEL, create_user, list_users
+from netbbs.auth.users import SYSOP_LEVEL, authenticate_password, create_user, list_users
 from netbbs.moderation.log import list_actions_for_target_user
 from netbbs.storage.database import Database
 from netbbs.storage.execution import DatabaseLane
@@ -50,14 +50,25 @@ def test_bootstrap_creates_the_first_sysop(db, lane):
     # "n": declines reliable-node participation (issue #219) and then the
     # managed-DNS opt-in prompt (issue #201) on the first-run screen, which
     # fires right after account creation.
-    session = FakeSession(["sysop", "p", "hunter2", "hunter2", "n", "n"])
+    session = FakeSession(["sysop", "p", "hunter2pw", "hunter2pw", "n", "n"])
     user = asyncio.run(_bootstrap_first_sysop(session, lane))
     assert user.username == "sysop"
     assert user.user_level == SYSOP_LEVEL
 
 
+def test_the_first_sysops_password_meets_the_callers_minimum(db, lane):
+    """Issue #1640: a slip asks again, and Enter goes back to the choice."""
+    session = FakeSession(
+        ["sysop", "p", "short", "hunter2pw", "differs", "", "p", "hunter2pw", "hunter2pw", "n", "n"])
+    user = asyncio.run(_bootstrap_first_sysop(session, lane))
+    text = _written_text(session)
+    assert text.count("Password must be at least 8 characters.") == 1
+    assert text.count("Passwords did not match.") == 1
+    assert authenticate_password(db, "sysop", "hunter2pw").id == user.id
+
+
 def test_bootstrap_self_attributes_the_audit_entry(db, lane):
-    session = FakeSession(["sysop", "p", "hunter2", "hunter2", "n", "n"])
+    session = FakeSession(["sysop", "p", "hunter2pw", "hunter2pw", "n", "n"])
     user = asyncio.run(_bootstrap_first_sysop(session, lane))
     entries = list_actions_for_target_user(db, user.id)
     bootstrap_entries = [e for e in entries if e.action == "bootstrap_create_sysop"]
@@ -66,13 +77,13 @@ def test_bootstrap_self_attributes_the_audit_entry(db, lane):
 
 
 def test_resolve_actor_bootstraps_when_no_sysop_exists(db, lane):
-    session = FakeSession(["sysop", "p", "hunter2", "hunter2", "n", "n"])
+    session = FakeSession(["sysop", "p", "hunter2pw", "hunter2pw", "n", "n"])
     actor = asyncio.run(_resolve_actor(session, lane, None))
     assert actor.username == "sysop"
 
 
 def test_run_admin_session_bootstraps_then_opens_the_menu(db):
-    session = FakeSession(["sysop", "p", "hunter2", "hunter2", "n", "n", "b"])
+    session = FakeSession(["sysop", "p", "hunter2pw", "hunter2pw", "n", "n", "b"])
     asyncio.run(run_admin_session(session, db, None))
     assert any(u.username == "sysop" and u.user_level == SYSOP_LEVEL for u in list_users(db))
     assert "Attributed to 'sysop'" in _written_text(session)
@@ -82,7 +93,7 @@ def test_esc_at_the_first_sysops_credential_choice_chooses_nothing(db):
     """Issue #1158: Esc reads as `b`, Back, and this once-only question has
     nothing to go back to. It used to be `[B]oth`, so Esc would have run the
     SysOp through both prompts; now it is refused and the question stays."""
-    session = FakeSession(["sysop", "b", "p", "hunter2", "hunter2", "n", "n", "b"])
+    session = FakeSession(["sysop", "b", "p", "hunter2pw", "hunter2pw", "n", "n", "b"])
     asyncio.run(run_admin_session(session, db, None))
     # Chosen as Both, the "n" answers after the password would have been read
     # as a public key, and the account would not have been made.
@@ -98,7 +109,7 @@ def test_bootstrap_accepting_managed_dns_on_a_node_that_never_started_defers_the
     from netbbs.managed_dns.state import OptIn, get_opt_in, get_registration_deferred
 
     # decline Link, accept managed DNS (no editor can open), [B]ack out of the console
-    session = FakeSession(["sysop", "p", "hunter2", "hunter2", "n", "y", "b"])
+    session = FakeSession(["sysop", "p", "hunter2pw", "hunter2pw", "n", "y", "b"])
     asyncio.run(run_admin_session(session, db, None))
 
     text = " ".join(_visible(_written_text(session)).split())
@@ -155,7 +166,7 @@ def test_the_deferred_registration_from_the_tool_is_attributed_to_its_sysop(db, 
 
 
 def test_bootstrap_rejects_an_unknown_credential_choice_and_retries(db, lane):
-    session = FakeSession(["sysop", "z", "p", "hunter2", "hunter2", "n", "n"])
+    session = FakeSession(["sysop", "z", "p", "hunter2pw", "hunter2pw", "n", "n"])
     user = asyncio.run(_bootstrap_first_sysop(session, lane))
     assert user.username == "sysop"
     assert "Public key" not in _written_text(session)  # never asked for a key on the password path
@@ -165,7 +176,7 @@ def test_bootstrap_both_requires_both_credentials(db, lane):
     """Codex review on #292: [T]wo (formerly [B]oth) with only a password accepted (blank
     key) starts the choice over instead of creating a password-only
     account."""
-    session = FakeSession(["sysop", "t", "hunter2", "hunter2", "", "p", "hunter2", "hunter2", "n", "n"])
+    session = FakeSession(["sysop", "t", "hunter2pw", "hunter2pw", "", "p", "hunter2pw", "hunter2pw", "n", "n"])
     user = asyncio.run(_bootstrap_first_sysop(session, lane))
     assert user.username == "sysop"
     assert "Both were selected, but only one was accepted." in _written_text(session)

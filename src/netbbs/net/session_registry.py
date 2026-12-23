@@ -26,6 +26,10 @@ from netbbs.auth.users import SYSOP_LEVEL
 from netbbs.net.session import Session, SessionClosedError
 from netbbs.timeutil import utc_now_iso
 
+# How long a client that has stopped reading may hold up its own
+# disconnection while it is told why (issue #29).
+NOTICE_TIMEOUT_SECONDS = 1.0
+
 
 @dataclass
 class _Entry:
@@ -404,7 +408,9 @@ class ActiveSessionRegistry:
             if entry.username == username
         ]
 
-    async def disconnect_username(self, username: str, *, exclude_session: Session | None = None) -> int:
+    async def disconnect_username(
+        self, username: str, *, exclude_session: Session | None = None, notice: str | None = None
+    ) -> int:
         """
         Forcibly end every currently registered session authenticated
         as `username` (GitHub issue #29) -- the immediate, in-process
@@ -422,11 +428,20 @@ class ActiveSessionRegistry:
         ends it, at the next safe checkpoint, rather than this method
         pretending it safely can).
 
+        `notice` is shown to each first (issue #1641). A client that has
+        stopped reading gets `NOTICE_TIMEOUT_SECONDS`, all of them at once,
+        and is then disconnected without it.
+
         Returns how many sessions were actually disconnected.
         """
         targets = [
             session for session in self.sessions_for_username(username) if session != exclude_session
         ]
+        if notice is not None:
+            await asyncio.gather(
+                *(asyncio.wait_for(self.notify_one(session, notice), NOTICE_TIMEOUT_SECONDS) for session in targets),
+                return_exceptions=True,
+            )
         for session in targets:
             await self.disconnect_one(session)
         return len(targets)

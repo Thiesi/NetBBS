@@ -58,7 +58,7 @@ from netbbs.communities import (
     resource_age_gate,
 )
 from netbbs.config import get_node_display_name, get_qwk_bbs_id, get_qwk_packet_messages
-from netbbs.file_refs import body_with_link_text
+from netbbs.file_refs import body_with_link_text, body_with_opened_refs, mail_refs
 from netbbs.guest import guest_is_eligible
 from netbbs.link.boards import is_board_closed, is_board_linked, posting_refusal, queue_board_post_if_linked
 from netbbs.link.node_profiles import present_link_author_label
@@ -296,14 +296,13 @@ def _author_name(db: Database, board: Board, post: Post) -> str:
 
 
 def packet_post_text(db: Database, board: Board, post: Post) -> str:
-    """A post's text as a packet carries it: as a reader with colour off
-    sees it, with its file references as text lines. QWKnet (#1482) sends
-    posts the same way."""
-    text = plain_post_body(post.body) if board.allow_color else post_body_text(post.body)
-    return body_with_link_text(db, text, shown_post_refs(db, post))
+    """A post's text as a QWK network's packet carries it (#1482): as a reader
+    with colour off sees it, with its file references as text lines."""
+    return body_with_link_text(db, _plain_text(board, post), shown_post_refs(db, post))
 
 
-_post_text = packet_post_text
+def _plain_text(board: Board, post: Post) -> str:
+    return plain_post_body(post.body) if board.allow_color else post_body_text(post.body)
 
 
 def _row_id(db: Database, post_id: str | None) -> int | None:
@@ -382,7 +381,7 @@ def build_caller_packet(db: Database, user: User, *, include_sent: bool) -> Buil
             if ("mail", letter.id) in sent and not include_sent:
                 skipped += 1
                 continue
-            if not take("mail", letter.id, _mail_message(db, letter, user_name), str(letter.id)):
+            if not take("mail", letter.id, _mail_message(db, letter, user), str(letter.id)):
                 break
             mail_count += 1
 
@@ -464,15 +463,15 @@ def _flags(db: Database, user: User, board: Board) -> str:
     return flags
 
 
-def _mail_message(db: Database, letter: MailMessage, user_name: str) -> PacketMessage:
+def _mail_message(db: Database, letter: MailMessage, user: User) -> PacketMessage:
     return PacketMessage(
         conference=MAIL_CONFERENCE,
         number=letter.id,
         when=_local_time(db, letter.created_at),
-        to=user_name,
+        to=_user_label(user),
         sender=sanitize_text(sender_display_label(db, letter)),
         subject=sanitize_text(letter.subject),
-        body=plain_post_body(letter.body),
+        body=body_with_opened_refs(db, user, plain_post_body(letter.body), mail_refs(db, letter.id)),
         private=True,
         personal=True,
     )
@@ -495,7 +494,7 @@ def _post_message(db: Database, board: Board, post: Post, number: int, user: Use
         to=to,
         sender=_author_name(db, board, post),
         subject=sanitize_text(post.subject),
-        body=_post_text(db, board, post),
+        body=body_with_opened_refs(db, user, _plain_text(board, post), shown_post_refs(db, post)),
         reference=reference,
         personal=personal,
     )
