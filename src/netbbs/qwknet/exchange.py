@@ -56,18 +56,17 @@ import json
 import logging
 import re
 import sqlite3
-import zipfile
-import zlib
 from dataclasses import dataclass, field
 
 from netbbs import __version__
+from netbbs.archives import UNREADABLE_ARCHIVE
 from netbbs.auth.renames import get_recipient_by_name
 from netbbs.auth.users import AuthError, User, is_usable_sysop, list_users
 from netbbs.boards import Board
 from netbbs.boards.limits import MAX_BODY_BYTES
 from netbbs.boards.posts import Post, PostError, create_labelled_post, visible_post
 from netbbs.config import get_node_display_name
-from netbbs.qwk.format import QwkFormatError, split_kludges
+from netbbs.qwk.format import split_kludges
 from netbbs.qwk.packet import Conference, PacketInfo, PacketMessage, build_packet, read_packet
 from netbbs.qwk.rep import OutgoingReply, RepLimits, build_rep, parse_rep
 from netbbs.qwknet.networks import (
@@ -237,13 +236,16 @@ def _written_at(db: Database, message: Incoming) -> str:
                 moment = naive.replace(tzinfo=tz)
             else:
                 moment = naive.replace(tzinfo=get_node_timezone(db))
-        except ValueError:
+        except (ValueError, OverflowError):
             moment = None
     if moment is None and message.when is not None:
         moment = message.when.replace(tzinfo=get_node_timezone(db))
-    if moment is None or moment > now:
+    try:
+        if moment is None or moment > now:
+            return utc_now_iso()
+        return utc_iso(moment.astimezone(datetime.timezone.utc))
+    except (OverflowError, ValueError):  # year 1 or 9999, moved out of range by its offset
         return utc_now_iso()
-    return utc_iso(moment.astimezone(datetime.timezone.utc))
 
 
 def _first_sysop(db: Database) -> User | None:
@@ -277,17 +279,37 @@ def _remember_without_commit(db: Database, network_id: int, key: str) -> None:
 
 def toss_message(
     db: Database, network: QwknetNetwork, message: Incoming, *, node: QwknetNode | None, result: TossResult,
+    held_id: int | None = None,
 ) -> None:
     """Toss one message from the hub (`node` None) or from `node`; see the
     module docstring. Never raises for the message itself: what can't be
-    stored is held."""
+    stored is held. `held_id` names the held row the message comes from: it
+    goes once the message is tossed, and otherwise stays with the new
+    reason."""
     source = node.qwk_id if node is not None else network.hub_id
     try:
         _toss(db, network, message, node=node, source=source, result=result)
     except _Hold as exc:
         db.connection.rollback()
-        hold_message(db, network.id, source, message, str(exc))
-        result.held += 1
+        _hold(db, network, source, message, str(exc), held_id, result)
+    except Exception as exc:  # noqa: BLE001 -- the packet's other messages must still be read (issue #1621)
+        db.connection.rollback()
+        _logger.exception("QWKnet %s: a message from %s could not be tossed", network.name, source)
+        _hold(db, network, source, message, f"could not be read: {exc}", held_id, result)
+    else:
+        if held_id is not None:
+            db.connection.execute("DELETE FROM qwknet_held WHERE id = ?", (held_id,))
+            db.connection.commit()
+
+
+def _hold(db: Database, network: QwknetNetwork, source: str, message: Incoming, reason: str, held_id: int | None,
+          result: TossResult) -> None:
+    if held_id is None:
+        hold_message(db, network.id, source, message, reason)
+    else:
+        db.connection.execute("UPDATE qwknet_held SET reason = ? WHERE id = ?", (reason[:300], held_id))
+        db.connection.commit()
+    result.held += 1
 
 
 def _toss(db: Database, network: QwknetNetwork, message: Incoming, *, node: QwknetNode | None, source: str,
@@ -409,8 +431,9 @@ def toss_hub_packet(db: Database, network: QwknetNetwork, data: bytes) -> TossRe
     result = TossResult()
     try:
         packet = read_packet(data)
-    except (QwkFormatError, zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, RuntimeError,
-            EOFError, OSError, zlib.error) as exc:
+    except Exception as exc:  # noqa: BLE001 -- held whole, whatever is wrong with it (issue #1621)
+        if not isinstance(exc, UNREADABLE_ARCHIVE):
+            _logger.exception("QWKnet %s: the packet from %s could not be read", network.name, network.hub_id)
         result.held_packet = f"unreadable: {exc}"
         hold_packet(db, network.id, network.hub_id, data, result.held_packet)
         return result
@@ -512,7 +535,7 @@ def delete_held(db: Database, network_id: int, conference: int | None, *, commit
 
 def retoss_conference(db: Database, network: QwknetNetwork, conference: int) -> TossResult:
     """Toss a conference's held messages again, oldest first, once the SysOp
-    has mapped it. A message still unmapped comes straight back."""
+    has mapped it. One that still can't be stored stays held."""
     from netbbs.qwknet.networks import get_node
 
     result = TossResult()
@@ -524,15 +547,13 @@ def retoss_conference(db: Database, network: QwknetNetwork, conference: int) -> 
         "SELECT id, qwk_id FROM qwknet_nodes WHERE network_id = ?", (network.id,))}
     by_id = {row["qwk_id"]: row["id"] for row in nodes.values()}
     for row in rows:
-        db.connection.execute("DELETE FROM qwknet_held WHERE id = ?", (row["id"],))
-        db.connection.commit()
         try:
             message = Incoming.from_json(row["content"])
         except (ValueError, KeyError, TypeError):
             result.problems.append("a held message could not be read back")
             continue
         node = get_node(db, by_id.get(row["source"])) if row["source"] != network.hub_id else None
-        toss_message(db, network, message, node=node, result=result)
+        toss_message(db, network, message, node=node, result=result, held_id=row["id"])
     return result
 
 

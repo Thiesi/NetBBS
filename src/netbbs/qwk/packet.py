@@ -30,6 +30,8 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 
+from netbbs.archives import UNREADABLE_ARCHIVE
+from netbbs.digits import bounded_number
 from netbbs.qwk.format import (
     BLOCK,
     COPYRIGHT_BLOCK,
@@ -55,6 +57,7 @@ _BBS_ID = re.compile(r"^[A-Z0-9]{1,8}$")
 
 #: QWKE allows conference names this long; plain QWK readers cut them.
 MAX_CONFERENCE_NAME = 255
+MAX_CONFERENCE = 0xFFFF  # a message header holds 16 bits
 
 
 def valid_bbs_id(value: str) -> bool:
@@ -274,8 +277,11 @@ def read_member(archive: zipfile.ZipFile, name: str, limit: int) -> bytes | None
         if info.filename.replace("\\", "/").split("/")[-1].upper() == wanted and not info.is_dir():
             if info.file_size > limit:
                 raise QwkFormatError(f"{name} is larger than {limit} bytes")
-            with archive.open(info) as handle:
-                data = handle.read(limit + 1)
+            try:
+                with archive.open(info) as handle:
+                    data = handle.read(limit + 1)
+            except UNREADABLE_ARCHIVE as exc:
+                raise QwkFormatError(f"{name} could not be unpacked: {exc}") from exc
             if len(data) > limit:
                 raise QwkFormatError(f"{name} is larger than {limit} bytes")
             return data
@@ -287,7 +293,7 @@ def open_archive(data: bytes, *, max_bytes: int, max_members: int) -> zipfile.Zi
         raise QwkFormatError(f"the archive is larger than {max_bytes} bytes")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as exc:
+    except UNREADABLE_ARCHIVE as exc:
         raise QwkFormatError("not a ZIP archive") from exc
     if len(archive.infolist()) > max_members:
         raise QwkFormatError(f"the archive holds more than {max_members} files")
@@ -343,25 +349,27 @@ def read_packet(data: bytes) -> ReadPacket:
     if len(lines) < 11:
         raise QwkFormatError("CONTROL.DAT is too short")
     bbs_id = lines[4].split(",", 1)[1].strip() if "," in lines[4] else ""
-    try:
-        count = int(lines[10].strip()) + 1
-    except ValueError as exc:
-        raise QwkFormatError("CONTROL.DAT's conference count is not a number") from exc
-    if not 0 <= count <= 65536 or len(lines) < 11 + 2 * count:
+    # -1 is a list of no conferences.
+    last = -1 if lines[10].strip() == "-1" else bounded_number(lines[10].strip(), MAX_CONFERENCE)
+    if last is None:
+        raise QwkFormatError("CONTROL.DAT's conference count is not a number from 0 to 65535")
+    count = last + 1
+    if len(lines) < 11 + 2 * count:
         raise QwkFormatError("CONTROL.DAT's conference list is cut short")
     flags: dict[int, str] = {}
     toreader = read_member(archive, "TOREADER.EXT", MAX_SMALL_MEMBER_BYTES)
     if toreader is not None:
         for line in from_cp437(toreader).splitlines():
             parts = line.split()
-            if len(parts) == 3 and parts[0].upper() == "AREA" and parts[1].isdigit():
-                flags[int(parts[1])] = parts[2]
+            if len(parts) == 3 and parts[0].upper() == "AREA":
+                area = bounded_number(parts[1], MAX_CONFERENCE)
+                if area is not None:
+                    flags[area] = parts[2]
     conferences = []
     for i in range(count):
-        number_text = lines[11 + 2 * i].strip()
-        if not number_text.isdigit():
-            raise QwkFormatError("CONTROL.DAT names a conference without a number")
-        number = int(number_text)
+        number = bounded_number(lines[11 + 2 * i].strip(), MAX_CONFERENCE)
+        if number is None:
+            raise QwkFormatError("CONTROL.DAT names a conference without a number from 0 to 65535")
         conferences.append(Conference(number, lines[12 + 2 * i].strip(), flags.get(number, "a")))
     headers_dat = read_member(archive, "HEADERS.DAT", MAX_HEADERS_DAT_BYTES)
     all_headers = parse_headers_dat(headers_dat) if headers_dat is not None else {}

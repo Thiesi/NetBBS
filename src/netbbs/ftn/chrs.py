@@ -22,6 +22,8 @@ from __future__ import annotations
 import codecs
 from dataclasses import dataclass
 
+from netbbs.digits import bounded_number
+
 DEFAULT_CHARSET = "cp437"
 
 
@@ -79,8 +81,8 @@ def codec_for_kludge(value: str | None, *, codepage: str | None = None, default:
     if not value:
         return default
     identifier = value.split()[0].upper()
-    if identifier == "IBMPC" and codepage and codepage.strip().isdigit():
-        candidate = f"cp{int(codepage.strip())}"
+    if identifier == "IBMPC" and codepage and (page := bounded_number(codepage.strip(), 0xFFFF)) is not None:
+        candidate = f"cp{page}"
         if _is_codec(candidate):
             return candidate
     return _IDENTIFIERS.get(identifier, default)

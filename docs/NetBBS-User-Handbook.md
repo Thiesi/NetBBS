@@ -131,11 +131,16 @@ things in different places. A few keys mean the same on every screen:
 | **Find** (<kbd>/</kbd>) | Search your own mail and the posts, files and retained chat on this node (below) |
 | <kbd>E</kbd> **E-mail** | Read and send persistent NetBBS mail, from the level the SysOp chose; not offered to the guest account |
 | <kbd>W</kbd> **Who's online** | See callers and available ways to contact them |
+| <kbd>D</kbd> **Directory** | Look up other callers and their public profiles |
+| <kbd>H</kbd> **History** | Your own recent sessions |
 | <kbd>R</kbd> **Recent callers** | Who called lately, and the newest lines on the oneliner wall (below) |
 | <kbd>P</kbd> **Profile** | Change your public profile and personal preferences |
 | **Approvals** (<kbd>A</kbd>) | Posts and uploads waiting for your decision, if the SysOp made you a moderator |
 | <kbd>S</kbd> **Staff** | Your staff console, if the SysOp gave you staff permissions |
 | <kbd>O</kbd> **Operators** | Who runs this node: the SysOps, staff and moderators, when each was last on, and who is away |
+| <kbd>I</kbd> **Invitations** | Invitations to members-only chat channels waiting for your answer |
+| <kbd>V</kbd> **Verify** | Verify a caller's identity, if the SysOp gave you that permission |
+| <kbd>L</kbd> **Logoff** | End your call |
 
 Some choices appear only when they have something to show or you have
 permission to use them.
@@ -594,6 +599,27 @@ Choose a chat channel to join the conversation. Type a line and press
 | `/nick name` | Set a chat alias; a bare `/nick` clears it |
 | `/dm user` | Invite someone online to a private direct chat; `user@TheirBBS` for someone on a linked BBS |
 | `/bell` | Show when chat rings your bell; `/bell off`, `/bell private` or `/bell mentions` sets it |
+| `/me action` | Say what you do: `/me waves` shows as `* alice waves` |
+| `/finger user` | Show someone's public profile |
+| `/whois user` | The same, with whether they are online or away and in which channels |
+| `/follow` | Follow this channel, so **New scan** lists it first; again to stop |
+| `/timestamps` | Show or hide the time before each line |
+| `/clear` | Clear your own screen |
+
+These are for whoever runs a channel. You can use one only if the SysOp gave
+you that permission; a channel may also let its members invite.
+
+| Command | Use |
+| --- | --- |
+| `/kick user reason` | Put someone out of the channel now |
+| `/mute user 1h reason` | Silence someone for a time, or until `/unmute user` |
+| `/ban user 1d reason` | Keep someone out for a time, or until `/unban user` |
+| `/topic text` | Set the channel's topic; a bare `/topic` clears it |
+| `/invite user` | Invite someone to a members-only channel |
+| `/uninvite user` | Withdraw an invitation they have not answered |
+| `/members` | List the members of a members-only channel |
+| `/grantaccess user` | Make someone a member without an invitation |
+| `/revokeaccess user` | End a membership, and put them out if they are inside |
 
 > [!TIP]
 > <kbd>PgUp</kbd> scrolls back through the conversation, a page at a time, and

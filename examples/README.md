@@ -19,18 +19,16 @@ it with your service manager. NetBBS itself is not distributed through PyPI or
 pkgsrc. Follow the handbook's exact release-wheel installation commands.
 
 The Linux unit restarts on failure, and on exit status 75, which a node uses
-after installing a release from **Settings → Update** so that it comes back as
+after installing a release from **Settings ▸ Update** so that it comes back as
 the new version. NetBSD rc.d starts, stops, and reports status but does not
 continuously supervise/restart a crashed node, so an install there stops after
 the install step and you restart the service yourself. The NetBSD account
 needs a Bourne-compatible login shell for the supplied `su` launch.
 Confirm both service status and a real login after installation.
 
-The NetBSD script sets `HOME` to its configured state directory. A backup
-started from another account or environment may therefore find a different
-Voidrunner save directory. Use the handbook's explicit
-`--voidrunner-save-dir` example and inspect coverage
-([issue #555](https://github.com/Thiesi/NetBBS/issues/555)).
+The bundled games keep their data beside the node database, so a backup
+started from another account finds it too. If you moved Voidrunner's careers
+with `VOIDRUNNER_SAVE_DIR`, the node records where, and a backup reads that.
 On Linux, extend the unit's writable-path allowance if games/state live outside
 the default directory.
 
@@ -39,15 +37,15 @@ the default directory.
 Welcome, masthead, logoff, registration, and resource-screen presets are installed
 package data under `netbbs.net.banner_presets`. Choose the corresponding
 **Settings** screen and **Gallery**, preview a preset, then apply it.
-Use the screen's Edit action to customize it. There is no need to copy examples
+Use the screen's **Open editor** to change it. There is no need to copy examples
 out of this repository into a wheel installation.
 
 ## Doors
 
-The installed Gallery contains **Retro Trivia**, **Voidrunner**, and **War Dialer**.
-Open **SysOp → Content → Doors → Gallery**, choose a game, review the registration
-draft, and Save. Callers can reach the registered door through Jump to or its
-Community.
+The installed Gallery contains **Retro Trivia**, **Voidrunner**, **War Dialer**,
+and **Lunar Lander**. Open **Content ▸ Doors ▸ Gallery** in the SysOp console, choose a game, review the registration
+draft, and Save. Callers find the registered door under **Games** on the
+main menu, or in its Community.
 
 For third-party applications, see the
 [door setup guide](../docs/NetBBS-door-guide.md) and
@@ -62,8 +60,9 @@ put persistent state outside the disposable launch directory, and document
 the game's own backup and concurrency requirements.
 
 - Retro Trivia creates a fresh question round each launch.
-- Voidrunner retains per-player careers and scores in its configured save root.
+- Voidrunner retains per-player careers and scores beside the node database unless overridden.
 - War Dialer retains a shared world beside the node database unless overridden.
+- Lunar Lander retains each pilot's best landings beside the node database.
 
 Use separate game data for independent BBS nodes, even when they share an OS
 account. The [backup procedure](../docs/NetBBS-SysOp-Handbook.md#state-backup-and-recovery)

@@ -67,6 +67,7 @@ import unicodedata
 import zipfile
 from pathlib import Path
 
+from netbbs.archives import UNREADABLE_ARCHIVE
 from netbbs.files.extract import EXTRACT_CPU_SECONDS, run_extractor
 from netbbs.rendering.sauce import split_sauce
 
@@ -374,7 +375,7 @@ def _read_zip_diz(archive_path: Path) -> bytes | None:
                 with archive.open(info) as member:
                     data = member.read(MAX_DIZ_BYTES + 1)
                 return None if len(data) > MAX_DIZ_BYTES else data
-    except (zipfile.BadZipFile, OSError, RuntimeError, ValueError, EOFError) as exc:
+    except UNREADABLE_ARCHIVE as exc:
         # RuntimeError: an encrypted member. ValueError/EOFError: a
         # truncated or otherwise inconsistent entry. None of these say
         # anything about the upload itself, which is already stored.
