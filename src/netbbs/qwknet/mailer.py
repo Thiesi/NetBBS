@@ -85,11 +85,12 @@ class QwknetMailer:
         for path in self._leftovers:
             details = await asyncio.to_thread(details_of, path)
             network = await self._lane.run(get_network, details["network"]) if details else None
-            if network is not None and network.hub_id != details["hub_id"]:
-                network = None  # the number now belongs to another network (issue #1626)
             if details is not None and network is None:
                 _logger.warning("QWKnet: a packet left in %s belongs to a network that was removed; deleted", path)
             elif network is not None:
+                # The network may have a new hub since, or be another one with
+                # this number: a packet names its hub, and is held if that is
+                # not this network's.
                 result = await self._lane.run(toss_hub_packet, network, await asyncio.to_thread(read_content, path))
                 _logger.warning("QWKnet %s: tossed a packet an earlier run had fetched -- %s", network.name,
                                 result.summary())
@@ -169,7 +170,7 @@ class QwknetMailer:
             # Kept on disk first: an FTP hub counts the packet as
             # delivered once it is fetched (issue #1621).
             directory = await self._lane.run(spool_dir, "qwknet")
-            path = await asyncio.to_thread(keep, directory, {"network": network.id, "hub_id": network.hub_id}, data)
+            path = await asyncio.to_thread(keep, directory, {"network": network.id}, data)
             current = await self._lane.run(get_network, network.id) or network
             summary = (await self._lane.run(toss_hub_packet, current, data)).summary()
             await asyncio.to_thread(settle, path)

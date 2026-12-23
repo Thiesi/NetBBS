@@ -127,23 +127,24 @@ async def toss_received(lane, network: FtnNetwork, result: SessionResult, *, lin
 async def _settling(lane, network, remote: str, items: list[ReceivedFile], total: TossResult):
     """Sort `items` inside this: they leave the inbound spool after it. An
     error nobody foresaw holds them with its reason instead of ending the
-    run, which would take the session's other files along. When even holding
-    fails they stay in the spool for the next start (issue #1621)."""
+    run, which would take the session's other files along. One that can't be
+    held either stays in the spool for the next start (issue #1621)."""
     try:
         yield
     except Exception as exc:  # noqa: BLE001 -- see above
         names = ", ".join(item.name for item in items)
         _logger.exception("FTN %s: %s from %s could not be sorted; holding it", network.name, names, remote)
-        try:
-            await lane.run(_rollback)
-            for item in items:
+        held = []
+        for item in items:
+            try:
+                await lane.run(_rollback)
                 await _hold(lane, network, remote, item, f"could not be sorted: {exc}", total)
-        except Exception:  # noqa: BLE001
-            total.lost += len(items)
-            _logger.exception("FTN %s: %s could not be held either; %s", network.name, names,
-                              "it is tried again at the next start" if all(item.spooled for item in items)
-                              else "it is lost")
-            return
+                held.append(item)
+            except Exception:  # noqa: BLE001
+                total.lost += 1
+                _logger.exception("FTN %s: %s could not be held either; %s", network.name, item.name,
+                                  "it is tried again at the next start" if item.spooled else "it is lost")
+        items = held
     for item in items:
         await asyncio.to_thread(settle, item.spooled)
 
