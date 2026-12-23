@@ -3519,11 +3519,13 @@ sent never goes back to it), nor one whose route names it.
   unless it repeats what its headers say.
 - **CP437, or UTF-8 when it doesn't fit** (#1634). A message whose text,
   subject and names CP437 can carry goes out as CP437, unless a message ID in
-  its `HEADERS.DAT` is not plain ASCII. Any other goes out as UTF-8, its lines ended by LF and `Utf8: true` in `HEADERS.DAT`, which is how
-  Synchronet writes and reads one. With the network's **UTF-8** set to
+  its `HEADERS.DAT` is not plain ASCII. Any other goes out as UTF-8, its lines
+  ended by LF and `Utf8: true` in `HEADERS.DAT`, which is how Synchronet
+  writes and reads one. With the network's **UTF-8** set to
   *never*, characters CP437 lacks become `?`. In a CP437 message a name or
   subject beyond ASCII is left out of `HEADERS.DAT` and carried by the header
-  and its QWKE line, and such a message ID is left out: Synchronet would otherwise read the text as UTF-8 too.
+  and its QWKE line, and such a message ID is left out: Synchronet would
+  otherwise read the text as UTF-8 too.
 - **To a node**, in its packet `<OURID>.QWK`: the conferences it carries
   (QWKE flags `aOE`), up to its packet size (2,000 messages by default,
   50-10,000) and 16 MiB of text, each message numbered by its local row id.
