@@ -785,12 +785,15 @@ two-way exchange explicit without relying on discovery scheduling.
    `node-a` or `node-b` and run `python -m netbbs --config netbbs.toml`.
    The full-peer warning is expected for these loopback configurations.
 3. Connect to each Telnet port and open **Operations ▸ Link status**. Confirm the
-   peer identities. Record the fingerprints before testing restart.
+   peer identities, then **Establish** the other node under **Peers** on both
+   sides: until then nothing is exchanged. Record the fingerprints before
+   testing restart.
 4. On A, create a board through **Content ▸ Message boards**, then use its
    **Link this board** action. Review and save the settings shown by the
    current editor. Post a new message after promotion.
-5. On B, inspect/carry the linked resource as needed and browse the materialized
-   post. Confirm author identity and body, not merely an incremented event count.
+5. On B, inspect/carry the linked resource as needed, approve the post in the
+   board's **Queue** (an author new to B needs approval), and browse it.
+   Confirm author identity and body, not merely an incremented event count.
    Posts created before promotion remain local.
 6. Send mail from A to the account on B, using B's full fingerprint as the node
    address to avoid naming ambiguity. Read the delivered mail on B and inspect
@@ -799,11 +802,10 @@ two-way exchange explicit without relying on discovery scheduling.
    with B offline during a post, then verify catch-up after B returns.
 
 The existing [quickstart smoke script](../scripts/link_quickstart_smoke_test.py)
-covers this class of flow with real node processes and a scripted terminal
-client. It still imports stdlib `telnetlib`, so run it with Python 3.11/3.12;
-Python 3.13+ removed that module. The normal node is not dependent on it.
-Use separate free ports and inspect its actual assertions before treating a
-scripted run as evidence for a changed UI.
+walks this flow with two real node processes and a scripted Telnet caller, in
+about half a minute. It picks free ports, keeps its nodes from reaching anything
+but loopback, and removes everything it made. Inspect its actual assertions
+before treating a run as evidence for a changed UI.
 
 ## Contributing to NetBBS
 
@@ -988,6 +990,7 @@ For the full suite, use `python -m pytest -n auto --dist worksteal`, then
 Before a release, also run
 `python -m pytest -n auto --dist worksteal --clock-offset-days 365`: it moves
 the calendar a year ahead and finds tests that will expire.
+Run `python scripts/link_quickstart_smoke_test.py` then as well.
 A PR needs its targeted tests; the full check runs once before each release
 (see `AGENTS.md`). On Windows, `-p no:cacheprovider --basetemp=.test-tmp/pytest`
 can avoid sandbox/temp permission problems. Use that one name: each run replaces
