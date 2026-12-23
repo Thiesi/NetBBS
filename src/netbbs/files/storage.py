@@ -13,6 +13,11 @@ pattern -- e.g. git's own object store) -- `<root>/<aa>/<aabbccdd...>`. A
 useful side effect, not the primary motivation: two uploads with
 identical bytes share one stored blob regardless of filename, area, or
 uploader, since the storage path is derived purely from content.
+
+A file appears at that path whole or not at all (issue #1619): it is written
+under `.incoming` and renamed. A node older than that rule may have left a
+half-written file behind, so one already there is only trusted once its size
+matches.
 """
 
 from __future__ import annotations
@@ -47,9 +52,8 @@ def store_bytes(db: Database, data: bytes) -> tuple[str, Path]:
     Write `data` to content-addressed storage, returning its sha256 and
     the path it was written to.
 
-    A no-op write when identical content is already stored (the target
-    path already existing implies the same bytes, since the path is
-    derived from their hash) -- see module docstring.
+    Writes nothing when identical content is already stored -- see
+    `_reuse_stored_file`.
 
     For a caller that already has the complete content as one in-memory
     `bytes` object (dev scripts, most tests). A caller receiving content
@@ -60,10 +64,51 @@ def store_bytes(db: Database, data: bytes) -> tuple[str, Path]:
     """
     sha256 = compute_sha256(data)
     path = storage_path_for(db, sha256)
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    if not _reuse_stored_file(path, len(data)):
+        temp_path = new_incoming_temp_path(db)
+        try:
+            temp_path.write_bytes(data)
+            # On disk before the rename and before the caller's database row:
+            # a received network file is dropped from its spool after this.
+            with temp_path.open("r+b") as handle:
+                os.fsync(handle.fileno())
+            path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(temp_path, path)
+        except BaseException:
+            temp_path.unlink(missing_ok=True)
+            raise
+        sync_directory(path.parent)
     return sha256, path
+
+
+def _reuse_stored_file(path: Path, size: int) -> bool:
+    """Whether the content is already stored whole, so that `path` can be
+    used as it is.
+
+    Its modification time is renewed, because clean-up (`netbbs.files.gc`)
+    spares recent files: one that lay unused for months would otherwise be
+    deleted before its new database row exists. A file that can't be renewed
+    (just deleted, or owned by another account) is not reused; the caller
+    puts a fresh copy in its place.
+    """
+    try:
+        if path.stat().st_size != size:
+            return False
+        os.utime(path)
+    except OSError:
+        return False
+    return True
+
+
+def sync_directory(directory: Path) -> None:
+    """Make a rename into `directory` durable. Windows can't open a directory."""
+    if os.name == "nt":
+        return
+    handle = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    finally:
+        os.close(handle)
 
 
 def _incoming_dir(db: Database) -> Path:
@@ -105,16 +150,14 @@ def move_temp_file_into_storage(db: Database, temp_path: Path, sha256: str) -> P
     streaming caller already computed it incrementally while writing,
     so only a placement step remains.
 
-    A no-op move (the temp file is discarded, the existing stored
-    content kept as-is) when identical content is already stored, same
-    "content hash already implies identical bytes" reasoning
-    `store_bytes` uses. `Path.replace()`, not a copy, for the actual
+    The temp file is discarded when identical content is already stored
+    (`_reuse_stored_file`). `Path.replace()`, not a copy, for the actual
     placement -- an atomic, same-filesystem rename (guaranteed by
     `new_incoming_temp_path` staging under this same `storage_root`),
     not a second full read-and-write of the content.
     """
     path = storage_path_for(db, sha256)
-    if path.exists():
+    if _reuse_stored_file(path, temp_path.stat().st_size):
         temp_path.unlink(missing_ok=True)
         return path
     path.parent.mkdir(parents=True, exist_ok=True)

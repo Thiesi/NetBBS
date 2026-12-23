@@ -36,14 +36,21 @@ Use the service's interpreter and actual paths; all paths below are placeholders
 python -m netbbs.backup create --db /path/to/netbbs.db --identity-dir /path/to/identity --voidrunner-save-dir /path/to/voidrunner --to /path/to/fresh-backup
 ```
 
-The destination must not exist. Inspect the coverage output and `manifest.json`:
+The destination must not exist. Then verify the archive, on the recovery machine
+if you copied it there:
 
-- the database snapshot, identity files, SSH host key, and configured banners;
-- the uploaded content tree and representative file bytes;
-- Voidrunner career, previous checkpoint, recovery, and score files when present;
-- each War Dialer world's key, source path, ownership, and checksum;
-- each door's outbound receipts, and the count of entries left in place;
-- optional door installations if you enabled that capture.
+```sh
+python -m netbbs.backup verify --from /path/to/fresh-backup
+```
+
+It checks the database, every checksum and game component, the node identity,
+and the content of every listed file. It can't know what *should* have been
+captured, so compare the coverage output of `create` with what you run:
+
+- Voidrunner careers and each War Dialer world, with its key and source path;
+- door outbound receipts, and the count of entries left in place;
+- optional door installations if you enabled that capture, which carry no
+  checksums.
 
 A backup with no game component does not recover that game's external data.
 Third-party installation copies are not quiesced automatically and are not
@@ -74,10 +81,12 @@ Attempt restoration and verify that the target state is unchanged. Use hashes
 and read-only inspection rather than trusting the error message alone.
 Do not edit your only valid backup.
 
-Optional components and required manifested files are different cases. An archive
-that never contained a component cannot restore it. Removing an entire optional
-tree is not always diagnosed like corrupting a present file; inspect coverage
-and verify actual files during the successful restore.
+`verify` must name the damage in each of these copies as well. One case differs:
+delete a file from the archive's `files/` tree. `verify` fails and names it, but
+a restore goes ahead and warns, because the rest of the node is still worth
+having.
+
+An archive that never contained a component cannot restore it.
 
 ## 3. Restore a complete archive
 

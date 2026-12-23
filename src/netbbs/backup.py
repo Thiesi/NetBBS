@@ -76,7 +76,10 @@ reference was already on disk before that snapshot was even taken.
 Copying blobs afterward is guaranteed to include all of them, plus
 possibly a few newer, still-unreferenced ones from uploads that landed
 in between (harmless -- an orphaned blob `netbbs.files.gc` could still
-reclaim, never a dangling reference). Reversing the order would risk
+reclaim, never a dangling reference). The two exceptions, a file deleted
+on the node while the backup runs and one already missing or damaged on
+the disk, are told apart and recorded (`_check_stored_files`, issue
+#1620). Reversing the order would risk
 the opposite, genuinely broken case: a DB snapshot referencing a blob
 the copy hadn't reached yet.
 
@@ -121,6 +124,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -137,6 +142,7 @@ from netbbs.managed_dns.credential import (
 )
 from netbbs.operational_history import record_operational_run
 from netbbs.rendering.reflow import print_wrapped, terminal_wrapped
+from netbbs.rendering.sanitize import sanitize_text
 from netbbs.selfupdate import snapshot_database
 from netbbs.storage.database import Database
 from netbbs.storage.migrations import MIGRATIONS
@@ -407,6 +413,97 @@ def _capture_inbound_spools(storage_root: Path, files_destination: Path) -> None
             (files_destination / name / item.name).write_bytes(content)
 
 
+def _copy_stored_file(source: Path, target: Path) -> str | None:
+    """Copy one file and return the sha256 of what was read, or None when the
+    file is gone: a running node deletes files at any moment."""
+    digest = hashlib.sha256()
+    try:
+        with source.open("rb") as reader, target.open("wb") as writer:
+            for chunk in iter(lambda: reader.read(1024 * 1024), b""):
+                digest.update(chunk)
+                writer.write(chunk)
+        with contextlib.suppress(FileNotFoundError):  # read whole, then deleted
+            shutil.copystat(source, target)
+    except OSError as exc:
+        if os.path.exists(source):
+            raise BackupError(f"could not copy {source}: {exc.strerror or exc}") from exc
+        target.unlink(missing_ok=True)
+        return None
+    return digest.hexdigest()
+
+
+def _capture_stored_files(storage_root: Path, destination: Path) -> None:
+    """Copy the file storage, leaving out stored files whose content does not
+    match their name: a restore refuses an archive that holds one, and one
+    damaged file must not make the whole backup useless.
+    `_check_stored_files` reports it."""
+    def copy(source: str, target: str) -> None:
+        captured = _copy_stored_file(Path(source), Path(target))
+        name = os.path.basename(target)
+        if captured is not None and _is_content_addressed_name(name) and captured != name:
+            os.unlink(target)
+
+    shutil.copytree(
+        storage_root, destination, dirs_exist_ok=True, copy_function=copy,
+        ignore=shutil.ignore_patterns(".incoming", *_INBOUND_SPOOLS),
+    )
+
+
+@dataclass(frozen=True)
+class _FileEntry:
+    """One entry of a file area, as a database snapshot lists it."""
+
+    filename: str
+    area: str
+    size: int
+    sha256: str
+
+    def __str__(self) -> str:
+        return f'"{sanitize_text(self.filename)}" in file area "{sanitize_text(self.area)}"'
+
+    def path_in(self, files_root: Path) -> Path:
+        return files_root / self.sha256[:2] / self.sha256
+
+
+def _file_entries(snapshot: Path) -> list[_FileEntry]:
+    with contextlib.closing(_open_snapshot(snapshot)) as connection:
+        if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='files'").fetchone():
+            return []  # older than file areas
+        return [_FileEntry(*row) for row in connection.execute(
+            "SELECT f.filename, coalesce(a.name, '?'), f.size_bytes, f.sha256 "
+            "FROM files f LEFT JOIN file_areas a ON a.id = f.area_id ORDER BY f.id")]
+
+
+def _check_stored_files(db_path: Path, snapshot: Path, files_root: Path) -> dict:
+    """What the manifest says about files the database lists and the backup
+    lacks: `problems`, missing or damaged on this node's disk, and
+    `deleted_meanwhile`, content the node gave up while the backup ran.
+
+    The live database is asked before the disk is looked at again. An entry
+    it still has got its content before it got its row, so content still
+    absent then is a fault."""
+    absent = [entry for entry in _file_entries(snapshot) if not entry.path_in(files_root).is_file()]
+    if not absent:
+        return {"problems": [], "deleted_meanwhile": []}
+    with contextlib.closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as live:
+        still_listed = {row[0] for row in live.execute("SELECT DISTINCT sha256 FROM files")}
+    problems, deleted = [], set()
+    for entry in absent:
+        if entry.sha256 not in still_listed:
+            deleted.add(entry.sha256)
+            continue
+        source, target = entry.path_in(_storage_root_for(db_path)), entry.path_in(files_root)
+        if os.path.exists(source):
+            target.parent.mkdir(parents=True, exist_ok=True)
+        captured = _copy_stored_file(source, target)
+        if captured == entry.sha256:
+            continue
+        target.unlink(missing_ok=True)
+        problems.append({"file": entry.filename, "area": entry.area, "sha256": entry.sha256,
+                         "state": "missing" if captured is None else "damaged"})
+    return {"problems": problems, "deleted_meanwhile": sorted(deleted)}
+
+
 def _is_content_addressed_name(name: str) -> bool:
     """Whether `name` looks like one of `netbbs.files.storage`'s own
     sha256 blob filenames -- the identical shape `netbbs.files.gc.
@@ -435,9 +532,18 @@ def _managed_dns_credential_generation(db_path: Path) -> tuple[bytes | None, ...
     ))
 
 
-def _managed_dns_config_generation(db_path: Path) -> tuple[tuple[str, str], ...]:
+def _open_snapshot(path: Path) -> sqlite3.Connection:
+    """Open a finished database copy that nobody writes to.
+
+    A snapshot keeps the live database's WAL mode, and even a read-only
+    connection to such a file leaves `-wal` and `-shm` files beside it.
+    `immutable` says there is nothing to coordinate with, so none are made.
+    Never use it on a live database."""
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+
+
+def _managed_dns_config_generation(connection: sqlite3.Connection) -> tuple[tuple[str, str], ...]:
     """The managed-DNS configuration stored in one SQLite generation."""
-    connection = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         return tuple(connection.execute(
             "SELECT key, value FROM node_config WHERE key GLOB 'managed_dns_*' ORDER BY key"
@@ -467,8 +573,9 @@ def _snapshot_database_and_managed_dns_credentials(
         staged_snapshot.unlink(missing_ok=True)
         snapshot_database(db_path, staged_snapshot)
         captured_credentials = _managed_dns_credential_generation(db_path)
-        snapshot_config = _managed_dns_config_generation(staged_snapshot)
-        live_config = _managed_dns_config_generation(db_path)
+        snapshot_config = _managed_dns_config_generation(_open_snapshot(staged_snapshot))
+        live_config = _managed_dns_config_generation(
+            sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True))
         after_credentials = _managed_dns_credential_generation(db_path)
         if (
             before_credentials == captured_credentials == after_credentials
@@ -818,7 +925,11 @@ def door_data_left_behind(db_path: Path) -> bool:
 
 
 def _war_dialer_owner(node: Path) -> str | None:
-    with contextlib.closing(sqlite3.connect(node.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+    return _war_dialer_owner_in(sqlite3.connect(node.resolve().as_uri() + "?mode=ro", uri=True))
+
+
+def _war_dialer_owner_in(connection: sqlite3.Connection) -> str | None:
+    with contextlib.closing(connection) as conn:
         row = conn.execute("SELECT value FROM node_config WHERE key='war_dialer_owner'").fetchone()
         return row[0] if row else None
 
@@ -884,7 +995,7 @@ def _validate_war_dialer_component(source: Path, manifest: dict) -> None:
             or not isinstance(metadata.get("worlds"), list) or not 1 <= len(metadata["worlds"]) <= _WAR_DIALER_MAX_WORLDS
             or not root.is_dir() or root.is_symlink()):
         raise BackupError("Invalid War Dialer coverage manifest.")
-    owner = _war_dialer_owner(source / _database_filename_from_manifest(manifest))
+    owner = _war_dialer_owner_in(_open_snapshot(source / _database_filename_from_manifest(manifest)))
     if metadata.get("owner") != owner or owner is None:
         raise BackupError("War Dialer component owner does not match the node database snapshot.")
     expected = set()
@@ -1340,9 +1451,9 @@ def _discard_incomplete_backup(destination: Path, exc: BaseException) -> None:
 
     No prior backup is ever removed here: `create_backup` refuses a
     destination that already exists, so this only ever discards what this run
-    made. A rejected session, an unreadable file or a failed self-check must
-    leave the path free, or the retry the operator is about to make cannot use
-    it either.
+    made. Whatever stopped it (a rejected session, an unreadable file, a full
+    disk) must leave the path free, or the retry the operator is about to make
+    cannot use it either.
     """
     try:
         shutil.rmtree(destination)
@@ -1381,6 +1492,9 @@ def create_backup(*, db_path: Path, identity_dir: Path, destination: Path,
     (`netbbs.files.storage`'s own layout), so restore verifies it by
     recomputing and comparing against the filename, not against
     anything recorded here.
+
+    A stored file the database lists but the disk no longer has whole does
+    not stop the backup; `stored_file_warnings` names it afterwards.
 
     `trigger` is `"manual"` or `"scheduled"` (issue #727). A scheduled run
     leaves its backup-history row to the scheduler, which records one
@@ -1435,83 +1549,75 @@ def create_backup(*, db_path: Path, identity_dir: Path, destination: Path,
         # Also before the snapshot: a received file leaves its spool once the
         # database holds what it brought, so it is in one of the two.
         _capture_inbound_spools(_storage_root_for(db_path), destination / _FILES_DIRNAME)
-    except BaseException as exc:
-        _discard_incomplete_backup(destination, exc)
-        raise
-    if ((game_metadata is not None and database_filename.casefold() == _VOIDRUNNER_DIRNAME)
-            or (war_metadata is not None and database_filename.casefold() == _WAR_DIALER_DIRNAME)
-            or (lunar_metadata is not None and database_filename.casefold() == _LUNAR_LANDER_DIRNAME)
-            or (door_metadata is not None and database_filename.casefold() == _DOOR_INSTALLS_DIRNAME)
-            or (receipt_metadata is not None and database_filename.casefold() == _DOOR_OUTBOUND_DIRNAME)
-            or (bot_metadata is not None and database_filename.casefold() == _BOT_STATE_DIRNAME)):
-        # The live custom filename remains valid. Only its archive name changes;
-        # the manifest and explicit restore --db already separate those paths.
-        database_filename = _LEGACY_DB_FILENAME
-    _snapshot_database_and_managed_dns_credentials(db_path, destination, database_filename)
-    checksums[database_filename] = _sha256_of_file(destination / database_filename)
-    for credential_path in (
-        _managed_dns_credential_path_for(db_path),
-        _managed_dns_previous_credential_path_for(db_path),
-        _managed_dns_transition_credential_path_for(db_path),
-    ):
-        captured_path = destination / credential_path.name
-        if captured_path.exists():
-            checksums[captured_path.name] = _sha256_of_file(captured_path)
+        if ((game_metadata is not None and database_filename.casefold() == _VOIDRUNNER_DIRNAME)
+                or (war_metadata is not None and database_filename.casefold() == _WAR_DIALER_DIRNAME)
+                or (lunar_metadata is not None and database_filename.casefold() == _LUNAR_LANDER_DIRNAME)
+                or (door_metadata is not None and database_filename.casefold() == _DOOR_INSTALLS_DIRNAME)
+                or (receipt_metadata is not None and database_filename.casefold() == _DOOR_OUTBOUND_DIRNAME)
+                or (bot_metadata is not None and database_filename.casefold() == _BOT_STATE_DIRNAME)):
+            # The live custom filename remains valid. Only its archive name changes;
+            # the manifest and explicit restore --db already separate those paths.
+            database_filename = _LEGACY_DB_FILENAME
+        _snapshot_database_and_managed_dns_credentials(db_path, destination, database_filename)
+        checksums[database_filename] = _sha256_of_file(destination / database_filename)
+        for credential_path in (
+            _managed_dns_credential_path_for(db_path),
+            _managed_dns_previous_credential_path_for(db_path),
+            _managed_dns_transition_credential_path_for(db_path),
+        ):
+            captured_path = destination / credential_path.name
+            if captured_path.exists():
+                checksums[captured_path.name] = _sha256_of_file(captured_path)
 
-    storage_root = _storage_root_for(db_path)
-    if storage_root.is_dir():
-        shutil.copytree(
-            storage_root, destination / _FILES_DIRNAME, dirs_exist_ok=True,
-            ignore=shutil.ignore_patterns(".incoming", *_INBOUND_SPOOLS),
-        )
+        storage_root = _storage_root_for(db_path)
+        if storage_root.is_dir():
+            _capture_stored_files(storage_root, destination / _FILES_DIRNAME)
+        stored_files = _check_stored_files(db_path, destination / database_filename, destination / _FILES_DIRNAME)
 
-    if identity_dir.is_dir():
-        shutil.copytree(identity_dir, destination / _IDENTITY_DIRNAME)
-        identity_copy = destination / _IDENTITY_DIRNAME
-        # Recursive since issue #624: retired signing keys live in a
-        # subdirectory, and losing one loses mail sealed to it.
-        for entry in sorted(identity_copy.rglob("*")):
-            if entry.is_file():
-                relative = entry.relative_to(identity_copy).as_posix()
-                checksums[f"{_IDENTITY_DIRNAME}/{relative}"] = _sha256_of_file(entry)
+        if identity_dir.is_dir():
+            shutil.copytree(identity_dir, destination / _IDENTITY_DIRNAME)
+            identity_copy = destination / _IDENTITY_DIRNAME
+            # Recursive since issue #624: retired signing keys live in a
+            # subdirectory, and losing one loses mail sealed to it.
+            for entry in sorted(identity_copy.rglob("*")):
+                if entry.is_file():
+                    relative = entry.relative_to(identity_copy).as_posix()
+                    checksums[f"{_IDENTITY_DIRNAME}/{relative}"] = _sha256_of_file(entry)
 
-    for extra_path in _extra_artifact_paths(db_path):
-        if extra_path.exists():
-            shutil.copy2(extra_path, destination / extra_path.name)
-            checksums[extra_path.name] = _sha256_of_file(destination / extra_path.name)
+        for extra_path in _extra_artifact_paths(db_path):
+            if extra_path.exists():
+                shutil.copy2(extra_path, destination / extra_path.name)
+                checksums[extra_path.name] = _sha256_of_file(destination / extra_path.name)
 
-    manifest = {
-        "created_at": utc_now_iso(),
-        "netbbs_version": __version__,
-        "db_user_version": _read_user_version(db_path),
-        "database_filename": database_filename,
-        "source_db_path": str(db_path),
-        "source_identity_dir": str(identity_dir),
-        "checksums": checksums,
-        "voidrunner": game_metadata,
-        # Where this run *looked*, and whether the node told it where to
-        # look -- recorded whether or not anything was found (Codex
-        # review). A backup is live-safe, so the node may start while one
-        # is running: a caller that re-resolves the location afterwards
-        # can be told the service path by a database that recorded it
-        # half a second ago, and report "no saves at" a directory nothing
-        # ever opened. The capture-time answer is the only one that
-        # describes this archive, so it travels with it.
-        "voidrunner_source": {
-            "directory": str(game_source),
-            "provenance": game_source_provenance,
-        },
-        "war_dialer": war_metadata,
-        "lunar_lander": lunar_metadata,
-        "door_installs": door_metadata,
-        "door_outbound": receipt_metadata,
-        "bot_state": bot_metadata,
-    }
-    try:
-        # Checked against what was actually written, and inside the same
-        # cleanup this function's capture phase uses: a self-check that fails
-        # leaves no destination behind, or the next run cannot even retry at
-        # the same path.
+        manifest = {
+            "created_at": utc_now_iso(),
+            "netbbs_version": __version__,
+            "db_user_version": _read_user_version(db_path),
+            "database_filename": database_filename,
+            "source_db_path": str(db_path),
+            "source_identity_dir": str(identity_dir),
+            "checksums": checksums,
+            "voidrunner": game_metadata,
+            # Where this run *looked*, and whether the node told it where to
+            # look -- recorded whether or not anything was found (Codex
+            # review). A backup is live-safe, so the node may start while one
+            # is running: a caller that re-resolves the location afterwards
+            # can be told the service path by a database that recorded it
+            # half a second ago, and report "no saves at" a directory nothing
+            # ever opened. The capture-time answer is the only one that
+            # describes this archive, so it travels with it.
+            "voidrunner_source": {
+                "directory": str(game_source),
+                "provenance": game_source_provenance,
+            },
+            "war_dialer": war_metadata,
+            "lunar_lander": lunar_metadata,
+            "door_installs": door_metadata,
+            "door_outbound": receipt_metadata,
+            "bot_state": bot_metadata,
+            "stored_files": stored_files,
+        }
+        # Checked against what was actually written.
         _validate_war_dialer_component(destination, manifest)
         _validate_lunar_lander_component(destination, manifest)
         _validate_door_outbound_component(destination, manifest)
@@ -1523,6 +1629,40 @@ def create_backup(*, db_path: Path, identity_dir: Path, destination: Path,
 
     _record_backup_state(db_path, destination, trigger=trigger)
     return destination
+
+
+def _stored_file_problems(destination: Path) -> list[dict]:
+    """The missing and damaged files a backup's manifest records; none when
+    the manifest can't be read or predates the record (issue #1620)."""
+    try:
+        return list(json.loads((destination / _MANIFEST_FILENAME).read_text())["stored_files"]["problems"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def stored_file_warnings(destination: Path, *, limit: int | None = None) -> list[str]:
+    """What to tell the SysOp about files the backup just made at
+    `destination` could not include: a summary, then at most `limit` files by
+    name. Empty when it has them all."""
+    problems = _stored_file_problems(destination)
+    if not problems:
+        return []
+    one = len(problems) == 1
+    lines = [f"{len(problems)} stored file{' is' if one else 's are'} missing or damaged on this node's disk. "
+             f"The backup is without {'its' if one else 'their'} content."]
+    shown = problems if limit is None else problems[:limit]
+    lines.extend(f'"{sanitize_text(item["file"])}" in file area "{sanitize_text(item["area"])}": {item["state"]}'
+                 for item in shown)
+    if len(shown) < len(problems):
+        lines.append(f"...and {len(problems) - len(shown)} more: "
+                     f"python -m netbbs.backup verify --from {destination}")
+    return lines
+
+
+def backup_outcome(destination: Path) -> str:
+    """How the finished backup at `destination` went, for the backup history."""
+    count = len(_stored_file_problems(destination))
+    return "succeeded" + (f"; {count} stored file{'' if count == 1 else 's'} missing or damaged" if count else "")
 
 
 def _read_user_version(db_path: Path) -> int:
@@ -1554,7 +1694,7 @@ def _record_backup_state(db_path: Path, destination: Path, *, trigger: str = "ma
                     ),
                 )
             if trigger == "manual":
-                record_operational_run(db, "backup", "succeeded", detail=str(destination))
+                record_operational_run(db, "backup", backup_outcome(destination), detail=str(destination))
         finally:
             db.close()
     except Exception:
@@ -1588,64 +1728,81 @@ def _validate_backup_source(source: Path, *, allow_migrate: bool) -> dict:
     build check (mirroring `Database._apply_migrations`'s own guard,
     without needing a full open to make it) always run.
     """
+    manifest = _read_manifest(source)
+    for problem in _backup_problems(source, manifest):
+        raise BackupError(problem)
+    if allow_migrate:
+        try:
+            Database(source / _database_filename_from_manifest(manifest)).close()
+        except Exception as exc:
+            raise BackupError(f"database snapshot could not be opened: {exc}") from exc
+    for path, actual_hash in _damaged_stored_files(source / _FILES_DIRNAME):
+        raise BackupError(
+            f"blob {path} does not match its own content hash (expected {path.name}, "
+            f"got {actual_hash}) -- backup is corrupt"
+        )
+    return manifest
+
+
+def _read_manifest(source: Path) -> dict:
     manifest_path = source / _MANIFEST_FILENAME
     if not manifest_path.exists():
         raise BackupError(f"not a backup directory (no {_MANIFEST_FILENAME}): {source}")
     try:
         manifest = json.loads(manifest_path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise BackupError(f"could not read manifest at {manifest_path}: {exc}") from exc
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("checksums", {}), dict):
+        raise BackupError(f"could not read manifest at {manifest_path}: not a backup manifest")
+    _database_filename_from_manifest(manifest)
+    return manifest
 
-    database_filename = _database_filename_from_manifest(manifest)
-    _validate_voidrunner_component(source, manifest)
-    db_snapshot = source / database_filename
+
+def _backup_problems(source: Path, manifest: dict) -> Iterator[str]:
+    """Everything outside the stored files that makes a restore refuse this
+    backup. A restore stops at the first; `verify_backup` lists them all.
+    Changes nothing in `source`."""
+    db_snapshot = source / _database_filename_from_manifest(manifest)
     if not db_snapshot.exists():
-        raise BackupError(f"backup is missing its database snapshot: {db_snapshot}")
-    _validate_war_dialer_component(source, manifest)
-    _validate_lunar_lander_component(source, manifest)
-    _validate_door_outbound_component(source, manifest)
-    _validate_bot_state_component(source, manifest)
+        yield f"backup is missing its database snapshot: {db_snapshot}"
+    for validate in (_validate_voidrunner_component, _validate_war_dialer_component,
+                     _validate_lunar_lander_component, _validate_door_outbound_component,
+                     _validate_bot_state_component):
+        try:
+            validate(source, manifest)
+        except (BackupError, OSError, sqlite3.Error) as exc:
+            yield str(exc)
 
     for relative_name, expected_hash in manifest.get("checksums", {}).items():
         candidate = source / relative_name
         if not candidate.exists():
-            raise BackupError(f"backup is missing {relative_name!r}, listed in its own manifest")
-        actual_hash = _sha256_of_file(candidate)
+            yield f"backup is missing {relative_name!r}, listed in its own manifest"
+            continue
+        try:
+            actual_hash = _sha256_of_file(candidate)
+        except OSError as exc:
+            yield f"{relative_name!r} cannot be read: {exc.strerror or exc}"
+            continue
         if actual_hash != expected_hash:
-            raise BackupError(
+            yield (
                 f"checksum mismatch for {relative_name!r}: backup is corrupt or was modified "
                 f"(expected {expected_hash}, got {actual_hash})"
             )
 
-    connection = sqlite3.connect(str(db_snapshot))
-    try:
-        integrity = connection.execute("PRAGMA integrity_check").fetchone()
-        if integrity is None or integrity[0] != "ok":
-            raise BackupError(f"database snapshot failed PRAGMA integrity_check: {integrity}")
-        schema_version = connection.execute("PRAGMA user_version").fetchone()[0]
-    finally:
-        connection.close()
-    if schema_version > len(MIGRATIONS):
-        raise BackupError(
-            f"database snapshot's schema version ({schema_version}) is newer than this NetBBS "
-            f"build supports ({len(MIGRATIONS)}) -- restore it with a matching or newer build"
-        )
-    if allow_migrate:
+    if db_snapshot.exists():
         try:
-            Database(db_snapshot).close()
-        except Exception as exc:
-            raise BackupError(f"database snapshot could not be opened: {exc}") from exc
-
-    files_dir = source / _FILES_DIRNAME
-    if files_dir.is_dir():
-        for path in files_dir.rglob("*"):
-            if not path.is_file() or not _is_content_addressed_name(path.name):
-                continue
-            actual_hash = _sha256_of_file(path)
-            if actual_hash != path.name:
-                raise BackupError(
-                    f"blob {path} does not match its own content hash (expected {path.name}, "
-                    f"got {actual_hash}) -- backup is corrupt"
+            with contextlib.closing(_open_snapshot(db_snapshot)) as connection:
+                integrity = connection.execute("PRAGMA integrity_check").fetchone()
+                schema_version = connection.execute("PRAGMA user_version").fetchone()[0]
+        except sqlite3.Error as exc:
+            yield f"database snapshot cannot be read: {exc}"
+        else:
+            if integrity is None or integrity[0] != "ok":
+                yield f"database snapshot failed PRAGMA integrity_check: {integrity}"
+            if schema_version > len(MIGRATIONS):
+                yield (
+                    f"database snapshot's schema version ({schema_version}) is newer than this NetBBS "
+                    f"build supports ({len(MIGRATIONS)}) -- restore it with a matching or newer build"
                 )
 
     identity_in_backup = source / _IDENTITY_DIRNAME
@@ -1653,9 +1810,79 @@ def _validate_backup_source(source: Path, *, allow_migrate: bool) -> dict:
         try:
             NodeIdentity.load(identity_in_backup)
         except NodeIdentityError as exc:
-            raise BackupError(f"backed-up node identity does not load cleanly: {exc}") from exc
+            yield f"backed-up node identity does not load cleanly: {exc}"
 
-    return manifest
+
+def _damaged_stored_files(files_root: Path) -> Iterator[tuple[Path, str]]:
+    """Each stored file whose content is not what its name says, with the
+    hash it has instead."""
+    for path in sorted(files_root.rglob("*")):
+        if not _is_content_addressed_name(path.name) or not path.is_file():
+            continue
+        try:
+            actual_hash = _sha256_of_file(path)
+        except OSError as exc:
+            actual_hash = f"nothing readable: {exc.strerror or exc}"
+        if actual_hash != path.name:
+            yield path, actual_hash
+
+
+@dataclass(frozen=True)
+class BackupCheck:
+    """What `verify_backup` found. `deleted_meanwhile` counts files that
+    were deleted on the node while the backup was made: listed by its
+    database, but no fault."""
+
+    problems: list[str]
+    files_listed: int
+    deleted_meanwhile: int
+
+
+def verify_backup(source: Path) -> BackupCheck:
+    """Check a whole backup and list everything wrong with it (issue #1620):
+    all a restore checks, and that every file the database lists is there,
+    whole and unaltered. Changes nothing in `source`. Raises `BackupError`
+    when `source` is no backup at all."""
+    manifest = _read_manifest(source)
+    problems = list(_backup_problems(source, manifest))
+    files_root = source / _FILES_DIRNAME
+    damaged = {path for path, _actual in _damaged_stored_files(files_root)}
+    unnamed = set(damaged)
+
+    snapshot = source / _database_filename_from_manifest(manifest)
+    entries = []
+    if snapshot.exists():
+        try:
+            entries = _file_entries(snapshot)
+        except sqlite3.Error as exc:
+            problems.append(f"the list of stored files cannot be read from the database: {exc}")
+    recorded = manifest.get("stored_files")
+    recorded = recorded.get("deleted_meanwhile") if isinstance(recorded, dict) else None
+    excused = {item for item in recorded if isinstance(item, str)} if isinstance(recorded, list) else set()
+    deleted_meanwhile = 0
+    for entry in entries:
+        path = entry.path_in(files_root)
+        where = path.relative_to(source).as_posix()
+        if path in damaged:
+            unnamed.discard(path)
+            size = path.stat().st_size
+            detail = f"{size} bytes instead of {entry.size}" if size != entry.size else "its content was altered"
+            problems.append(f"{entry} is damaged: {detail} ({where})")
+        elif not path.is_file():
+            if entry.sha256 in excused:
+                deleted_meanwhile += 1
+            else:
+                problems.append(f"{entry} is missing ({where})")
+    problems.extend(f"a stored file that no file area lists is damaged ({path.relative_to(source).as_posix()})"
+                    for path in sorted(unnamed))
+    return BackupCheck(problems, len(entries), deleted_meanwhile)
+
+
+def _entries_without_content(source: Path) -> list[_FileEntry]:
+    """The files a backup's database lists and the backup does not hold: a
+    node restored from it lists them, and nobody can download them."""
+    snapshot = source / _database_filename_from_manifest(_read_manifest(source))
+    return [entry for entry in _file_entries(snapshot) if not entry.path_in(source / _FILES_DIRNAME).is_file()]
 
 
 def _require_not_in_use(db_path: Path) -> None:
@@ -1866,6 +2093,8 @@ def _restore_switch_plan(
                           _LUNAR_LANDER_DIRNAME, _DOOR_OUTBOUND_DIRNAME, _BOT_STATE_DIRNAME,
                           database_filename):
             continue
+        if entry.name.endswith((".managed-dns-snapshot-wal", ".managed-dns-snapshot-shm")):
+            continue  # left in backups made before issue #1620
         if entry.is_file():
             live_path = next(
                 (path for ending, path in by_ending.items() if entry.name.endswith(ending)),
@@ -2275,9 +2504,29 @@ _DEFAULT_DB_PATH = Path("netbbs.db")
 _DEFAULT_IDENTITY_DIR = Path("netbbs_identity")
 
 
+def _verify_command(source: Path) -> None:
+    try:
+        check = verify_backup(source)
+    except (BackupError, OSError) as exc:
+        raise SystemExit(terminal_wrapped(f"verify failed: {exc}", stream=sys.stderr)) from exc
+    for problem in check.problems:
+        print_wrapped(f"- {sanitize_text(problem)}")
+    if check.deleted_meanwhile:
+        one = check.deleted_meanwhile == 1
+        print_wrapped(f"Not a fault: {check.deleted_meanwhile} listed file{' was' if one else 's were'} deleted on the "
+                      f"node while this backup was made, so {'its' if one else 'their'} content is not in it.")
+    if check.problems:
+        count = len(check.problems)
+        raise SystemExit(terminal_wrapped(
+            f"verify failed: {count} problem{'' if count == 1 else 's'} in {source}", stream=sys.stderr))
+    print_wrapped(f"Backup at {source} is good: the database, every checksum, and the content of "
+                  f"{check.files_listed - check.deleted_meanwhile} listed "
+                  f"file{'' if check.files_listed - check.deleted_meanwhile == 1 else 's'}.")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        prog="python -m netbbs.backup", description="Back up or restore a NetBBS node's recoverable state."
+        prog="python -m netbbs.backup", description="Back up, verify or restore a NetBBS node's recoverable state."
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -2307,15 +2556,23 @@ def main(argv: list[str] | None = None) -> None:
                                 help="explicit destination for backed-up Voidrunner careers")
     restore_parser.add_argument("--war-dialer-to", action="append", metavar="KEY=PATH",
                                 help="explicit destination for each War Dialer world key shown by create")
+    verify_parser = subparsers.add_parser(
+        "verify", help="Check that a backup is complete and undamaged. Changes nothing.")
+    verify_parser.add_argument("--from", type=Path, required=True, dest="source",
+                               help="backup directory created by 'create'")
     args = parser.parse_args(argv)
 
-    if args.command == "create":
+    if args.command == "verify":
+        _verify_command(args.source)
+    elif args.command == "create":
         try:
             destination = create_backup(db_path=args.db, identity_dir=args.identity_dir, destination=args.destination,
                                         voidrunner_save_dir=args.voidrunner_save_dir)
-        except BackupError as exc:
+        except (BackupError, OSError, sqlite3.Error) as exc:
             raise SystemExit(terminal_wrapped(f"backup failed: {exc}", stream=sys.stderr)) from exc
         print_wrapped(f"Backup created at {destination}")
+        for index, line in enumerate(stored_file_warnings(destination)):
+            print_wrapped(f"  {line}" if index else f"WARNING: {line}")
         war = json.loads((destination / _MANIFEST_FILENAME).read_text()).get("war_dialer")
         for world in war["worlds"] if war else []:
             print_wrapped(f"War Dialer world {world['key']}: included {world['source_path']}.")
@@ -2398,6 +2655,12 @@ def main(argv: list[str] | None = None) -> None:
         except BackupError as exc:
             raise SystemExit(terminal_wrapped(f"restore failed: {exc}", stream=sys.stderr)) from exc
         print_wrapped(f"Restored {args.source} into {args.db} / {args.identity_dir}")
+        lost = _entries_without_content(args.source)
+        if lost:
+            print_wrapped(f"WARNING: this backup lists {len(lost)} file{'' if len(lost) == 1 else 's'} it has no "
+                          "content for. Nobody can download these from the restored node:")
+            for entry in lost:
+                print_wrapped(f"  {entry}")
         if json.loads((args.source / _MANIFEST_FILENAME).read_text()).get("lunar_lander") is not None:
             from netbbs.doors.runtime import node_lunar_lander_dir
 

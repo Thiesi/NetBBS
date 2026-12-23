@@ -4583,7 +4583,7 @@ up a letter that every new account finds unread in its mailbox.
 | At a glance | |
 | --- | --- |
 | **Where** | **Operations ▸ Full backups** in the SysOp console |
-| **From the shell** | `python -m netbbs.backup create`, `python -m netbbs.backup restore` |
+| **From the shell** | `python -m netbbs.backup create`, `python -m netbbs.backup verify`, `python -m netbbs.backup restore` |
 | **Decide first** | Where backups go, how often, and how you copy them off the machine |
 
 In this chapter: [Know what belongs to the node](#know-what-belongs-to-the-node) ·
@@ -4626,7 +4626,9 @@ account can access.
 2. From a live SysOp console, open **Operations ▸ Full backups** and press
    <kbd>C</kbd> **Create backup now**. It writes a timestamped directory under
    `netbbs_backups/` beside the database, or under the destination you set.
-3. Check the reported path and game coverage.
+3. Check the reported path and game coverage. A warning about missing or
+   damaged files is explained under
+   [Backup warns about stored files](#backup-warns-about-stored-files).
 
 #### Schedule backups
 
@@ -4665,6 +4667,28 @@ sudo -u netbbs /var/lib/netbbs/.venv/bin/python -m netbbs.backup create \
 ```
 
 The destination must not already exist; choose a fresh name for each backup.
+A backup that fails removes what it had written, so you can run it again with
+the same name.
+
+#### Verify a backup
+
+`verify` tells you whether a backup is complete, without restoring it:
+
+```sh
+sudo -u netbbs /var/lib/netbbs/.venv/bin/python -m netbbs.backup verify \
+  --from /var/lib/netbbs/backups/pre-upgrade-20260913
+```
+
+It checks the manifest and its checksums, the database's integrity, the node
+identity, and that every file listed in a file area is there, whole and
+unaltered. It lists everything it finds and exits with a non-zero status if
+anything is wrong, so a script can act on it. It changes nothing in the backup,
+and the node can stay running.
+
+- Run it on the copy you keep on another machine, too. That needs NetBBS
+  installed there, but no node.
+- Copies of [door installations](#other-games-and-door-installations) have no
+  checksums, so `verify` can't check them.
 
 #### Voidrunner careers
 
@@ -4739,8 +4763,8 @@ This is **manual work outside NetBBS**:
   own backups on this machine.
 - Also preserve TOML, service configuration, and any game data outside the
   captured paths.
-- Inspect `manifest.json` and the coverage messages before relying on an
-  archive.
+- Run [`verify`](#verify-a-backup) on the copy and read the coverage messages
+  before relying on an archive.
 
 ### Restore
 
@@ -4922,7 +4946,7 @@ operator action.
 | [Callers and accounts](#callers-and-accounts) | [Caller cannot log in](#caller-cannot-log-in) · [Forgotten password or locked out](#forgotten-password-or-locked-out) · [Caller can read but cannot contribute](#caller-can-read-but-cannot-contribute) |
 | [Connections](#connections) | [SSH import fails on NetBSD](#ssh-import-fails-on-netbsd) · [SSH client cannot connect](#ssh-client-cannot-connect) · [SSH host key was readable by other accounts](#ssh-host-key-was-readable-by-other-accounts) · [Browser terminal or upload fails](#browser-terminal-or-upload-fails) · [No file-transfer link](#no-file-transfer-link) · [Callers or peers cannot reach your address](#callers-or-peers-cannot-reach-your-address) |
 | [Content, Link and games](#content-link-and-games) | [Find misses or lists the wrong content](#find-misses-or-lists-the-wrong-content) · [Peers connect but content is missing](#peers-connect-but-content-is-missing) · [Game is busy, fails, or loses state](#game-is-busy-fails-or-loses-state) |
-| [Keys and backups](#keys-and-backups) | [A node key may have leaked](#a-node-key-may-have-leaked) · [Voidrunner: NOT CAPTURED](#voidrunner-not-captured) · [Voidrunner: no saves at](#voidrunner-no-saves-at) |
+| [Keys and backups](#keys-and-backups) | [A node key may have leaked](#a-node-key-may-have-leaked) · [Voidrunner: NOT CAPTURED](#voidrunner-not-captured) · [Voidrunner: no saves at](#voidrunner-no-saves-at) · [Backup warns about stored files](#backup-warns-about-stored-files) |
 
 ### Starting the node
 
@@ -5074,6 +5098,22 @@ shell's home.
 
 Backup says `Voidrunner: no saves at ...`. The node named that directory
 itself and there is nothing in it -- nobody has played. Nothing to do.
+
+#### Backup warns about stored files
+
+Backup says that stored files are missing or damaged on this node's disk, and
+names them. The rest of the backup is good. The named files are still listed in
+their file areas, but callers can't get their proper content, and a node
+restored from this backup lists them with no content at all.
+
+- **Check:** an older backup may still have them. Run
+  `python -m netbbs.backup verify` on this backup: it shows where each file
+  belongs, as `files/ab/abcd...`. Look for the same path in the older one.
+- **Fix:** copy the file from there to the same place under `netbbs_files/`
+  beside the database, readable by the node's account. Or move the damaged file
+  away, if there is one, and upload the same file again: the old entry then
+  works as well.
+- Files that went missing without anyone deleting them can mean a failing disk.
 
 ### Reading the logs
 
