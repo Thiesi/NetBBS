@@ -288,7 +288,7 @@ def test_no_response_from_peer_times_out(monkeypatch):
             await send_file(sender_session, "x.txt", b"data")
         written = bytes(receiver_session._read_pipe._buffer)
         assert written.startswith(b"rz\r**\x18B00000000000000\r\x8a\x11")
-        assert written.endswith(bytes([0x18] * 10 + [0x08] * 10))
+        assert written.endswith(b"*" + bytes([0x18] * 10 + [0x08] * 11))
 
     asyncio.run(scenario())
 
@@ -423,7 +423,7 @@ def test_stalled_transfer_hits_the_idle_timeout(monkeypatch, tmp_path):
 
 def test_stall_immediately_after_a_lone_zdle_hits_the_idle_timeout(monkeypatch, tmp_path):
     """Regression test for GitHub issue #34 (reopened): before routing
-    every bulk-phase byte through _read_bulk_raw_byte, the byte
+    every bulk-phase byte through one bounded read, the byte
     immediately following ZDLE was read via the untimed
     _read_raw_byte -- a peer sending a bare ZDLE and then withholding
     everything else could stall the receiver forever despite the
@@ -982,3 +982,73 @@ def test_a_hex_header_without_its_cr_lf_loses_no_data():
     header, data, _ = _read_after_hex_header(header_only + _subpacket(b"data"))
     assert header.frame_type == zmodem_module.ZDATA
     assert data == b"data"
+
+
+# -- everyone else during an upload (issue #1663) -------------------------------
+
+
+def test_a_fast_upload_leaves_others_their_turns(tmp_path):
+    """Over a real Telnet connection, with the whole file sent at once: the
+    receive buffer then holds up to 128 KB, and reading it doesn't yield."""
+    from netbbs.net.telnet import TelnetServer
+
+    data = bytes(range(256)) * 800
+    stream = zmodem_module._binary_header(ZFILE) + _subpacket16(b"x.bin\x00%d\x00" % len(data), ZCRCW)
+    stream += zmodem_module._binary_header(ZDATA)
+    for start in range(0, len(data), 1024):
+        last = start + 1024 >= len(data)
+        stream += _subpacket16(data[start:start + 1024], ZCRCE if last else zmodem_module.ZCRCG)
+    stream += zmodem_module._binary_header(ZEOF, len(data)) + zmodem_module._hex_header(zmodem_module.ZFIN) + b"OO"
+
+    async def scenario():
+        read = 0
+        received = asyncio.get_running_loop().create_future()
+
+        async def handler(session):
+            real_read_byte = session.read_byte
+
+            async def counted():
+                nonlocal read
+                read += 1
+                return await real_read_byte()
+
+            session.read_byte = counted
+            received.set_result(await receive_file(session, max_bytes=10_000_000, dest_path=tmp_path / "in"))
+
+        server = TelnetServer(host="127.0.0.1", port=0, session_handler=handler)
+        await server.start()
+        reader, writer = await asyncio.open_connection("127.0.0.1", server._server.sockets[0].getsockname()[1])
+        drain = asyncio.create_task(reader.read(-1))
+        try:
+            writer.write(stream.replace(b"\xff", b"\xff\xff"))
+            longest = seen = 0
+            async with asyncio.timeout(30):
+                while not received.done():
+                    await asyncio.sleep(0)
+                    longest, seen = max(longest, read - seen), read
+            assert received.result().size_bytes == len(data)
+            assert (tmp_path / "in").read_bytes() == data
+            assert longest <= 4 * zmodem_module._BYTES_PER_TURN
+        finally:
+            drain.cancel()
+            writer.close()
+            await server.stop()
+
+    asyncio.run(scenario())
+
+
+def test_a_slow_steady_upload_is_not_stalled(monkeypatch, tmp_path):
+    """The idle limit runs from the last byte, not from the subpacket's start."""
+    monkeypatch.setattr(zmodem_module, "_BULK_IDLE_TIMEOUT", 1.0)
+
+    async def scenario():
+        sender, receiver = _session_pair()
+        packet = asyncio.create_task(zmodem_module._read_subpacket(receiver))
+        started = asyncio.get_running_loop().time()
+        for byte in _subpacket16(b"slowly", ZCRCW):
+            await asyncio.sleep(0.2)
+            await sender.write_raw(bytes([byte]))
+        assert await packet == (b"slowly", ZCRCW)
+        assert asyncio.get_running_loop().time() - started > 1.0
+
+    asyncio.run(scenario())
