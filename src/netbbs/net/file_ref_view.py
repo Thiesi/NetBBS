@@ -21,6 +21,7 @@ from netbbs.file_refs import (
     AVAILABLE,
     GONE,
     MAX_FILE_REFS,
+    NO_ACCESS_TEXT,
     FileRef,
     OpenedRef,
     attachable_files,
@@ -38,11 +39,6 @@ from netbbs.net.session import Session
 from netbbs.rendering import LABEL_COLOR, METADATA_COLOR, MUTED_COLOR, colored, sanitize_text
 from netbbs.rendering.menu import menu_key
 from netbbs.storage.execution import DatabaseLane
-
-#: What a reader who may not read a file's area is shown for it. Neither the
-#: file's name nor the area's: the area is closed to them.
-NO_ACCESS_TEXT = "A file in a file area you can't open"
-
 
 def ref_rows(opened: list[OpenedRef], *, accent: int) -> list[str]:
     """The rows naming `opened` under a letter's (or post's) header: a

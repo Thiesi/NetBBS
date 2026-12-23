@@ -387,6 +387,26 @@ def version_query_command(python: str) -> list[str]:
     return [python, "-c", "import importlib.metadata as m; print(m.version('netbbs'))"]
 
 
+# Runs in the newly installed version, so it may use only names that every
+# later release keeps: `load_config` and `ConfigError`.
+_CONFIG_CHECK = """
+import sys
+from netbbs.net.nodeconfig import ConfigError, load_config
+try:
+    load_config(sys.argv[1:])
+except ConfigError as exc:
+    sys.exit(str(exc))
+"""
+
+
+def config_check_command(python: str, node_arguments: list[str]) -> list[str]:
+    """Ask the installed version whether it accepts the configuration this
+    node was started with (issue #1630): the same config file and the same
+    command-line options. Exit status 0 means yes; otherwise the last line of
+    output says why not."""
+    return [python, "-c", _CONFIG_CHECK, *node_arguments]
+
+
 async def run_bounded(
     command: list[str],
     *,
@@ -425,8 +445,10 @@ async def run_bounded(
         status = await asyncio.wait_for(_drain(), timeout=timeout_seconds)
     except asyncio.TimeoutError:
         await _kill(process)
+        # Not the script behind a `-c`: it is code, and may be several lines.
+        shown = " ".join(command[1:2] if command[1:2] == ["-c"] else command[1:3])
         raise ApplyError(
-            f"{Path(command[0]).name} {' '.join(command[1:3])} did not finish within {int(timeout_seconds)} seconds"
+            f"{Path(command[0]).name} {shown} did not finish within {int(timeout_seconds)} seconds"
         ) from None
     except BaseException:
         await _kill(process)

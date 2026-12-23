@@ -95,7 +95,14 @@ BOT_LABEL_SUFFIX = ".bot"
 # enforces no minimum at all) -- a SysOp vetting each account by hand is
 # a different trust boundary than anyone on the network choosing their
 # own password, so the extra floor only applies to the self-service path.
+# The first SysOp chooses their own too, so it applies there as well
+# (issue #1640). It is checked only when a password is chosen: a shorter one
+# from before keeps working.
 MIN_REGISTRATION_PASSWORD_LENGTH = 8
+PASSWORD_TOO_SHORT = f"Password must be at least {MIN_REGISTRATION_PASSWORD_LENGTH} characters."
+# How often signup asks again for a password that was too short or typed
+# differently the second time. The user name is kept meanwhile.
+REGISTRATION_PASSWORD_TRIES = 5
 
 
 class AuthError(Exception):

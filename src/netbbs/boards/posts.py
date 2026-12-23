@@ -933,6 +933,12 @@ def visible_post(db: Database, post_id: str) -> Post | None:
     return _resolve_current_version(db, root)
 
 
+def current_version(db: Database, root_row: sqlite3.Row) -> Post:
+    """`_resolve_current_version` for a caller that has already read the root
+    rows and decided which may be seen (`netbbs.activity`)."""
+    return _resolve_current_version(db, root_row)
+
+
 def _resolve_current_version(db: Database, root_row: sqlite3.Row) -> Post:
     """Given a root post's raw row, build the `Post` actually shown to
     readers: identity/position fields (id, post_id, created_at, pinned, exempt_from_expiry,

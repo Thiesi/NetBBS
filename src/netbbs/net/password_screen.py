@@ -54,6 +54,7 @@ from __future__ import annotations
 
 from netbbs.auth.users import (
     MIN_REGISTRATION_PASSWORD_LENGTH,
+    PASSWORD_TOO_SHORT,
     AuthError,
     User,
     UserManagementError,
@@ -194,7 +195,7 @@ async def _change_password(
         announce(session, "Cancelled -- nothing changed.", tone="muted")
         return target
     if self_service and len(first) < MIN_REGISTRATION_PASSWORD_LENGTH:
-        announce(session, f"Password must be at least {MIN_REGISTRATION_PASSWORD_LENGTH} characters -- nothing changed.", tone="error")
+        announce(session, f"{PASSWORD_TOO_SHORT.rstrip('.')} -- nothing changed.", tone="error")
         return target
     await write_prompt(session, "Confirm new password: ")
     second = await session.read_line(echo=False)

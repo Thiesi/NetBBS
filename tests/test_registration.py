@@ -26,6 +26,7 @@ import pytest
 
 from netbbs.auth.users import (
     MIN_REGISTRATION_PASSWORD_LENGTH,
+    REGISTRATION_PASSWORD_TRIES,
     AuthError,
     approve_pending_user,
     authenticate_password_async,
@@ -263,9 +264,7 @@ def test_closed_mode_rejects_typing_new_with_a_clear_message_and_no_account(db):
 
 
 def test_registration_rejects_a_too_short_password(db):
-    session = FakeSession(
-        ["new", "alice", "short", "short", "", "", "", ""],
-    )
+    session = FakeSession(["new", "alice"] + ["short"] * REGISTRATION_PASSWORD_TRIES + ["", ""])
 
     asyncio.run(_run_login(session, db, _throttle_config(max_attempts_per_connection=2)))
 
@@ -275,9 +274,7 @@ def test_registration_rejects_a_too_short_password(db):
 
 
 def test_registration_rejects_mismatched_passwords(db):
-    session = FakeSession(
-        ["new", "alice", "hunter2pw", "different-pw", "", "", "", ""],
-    )
+    session = FakeSession(["new", "alice"] + ["hunter2pw", "different-pw"] * REGISTRATION_PASSWORD_TRIES + ["", ""])
 
     asyncio.run(_run_login(session, db, _throttle_config(max_attempts_per_connection=2)))
 
@@ -328,17 +325,19 @@ def test_registration_shows_an_attempt_counter_from_the_first_screen(db):
     assert f"Attempt 1 of {login_flow._REGISTRATION_MAX_ATTEMPTS}" in session.output
 
 
-def test_registration_retries_in_place_after_a_too_short_password_and_can_still_succeed(db):
-    # Attempt 1: too-short password. Attempt 2: succeeds outright.
+def test_a_password_slip_asks_only_for_the_password_again(db):
+    """Issue #1640: a short one is reported before it is typed twice, and
+    neither slip costs the user name or one of the attempts at it."""
     session = FakeSession(
-        ["new", "alice", "short", "short", "alice", "hunter2pw", "hunter2pw", "y"], keys=["l"],
+        ["new", "alice", "short", "hunter2pw", "different-pw", "hunter2pw", "hunter2pw", "y"], keys=["l"],
     )
 
     asyncio.run(_run_login(session, db))
 
-    assert f"at least {MIN_REGISTRATION_PASSWORD_LENGTH} characters" in session.output
-    assert "Let's try again" in session.output
-    assert f"Attempt 2 of {login_flow._REGISTRATION_MAX_ATTEMPTS}" in session.output
+    assert session.output.count(f"at least {MIN_REGISTRATION_PASSWORD_LENGTH} characters") == 1
+    assert session.output.count("did not match") == 1
+    assert session.output.count("Desired username:") == 1
+    assert "Attempt 2" not in session.output
     assert "Welcome, alice" in session.output
     assert get_user_by_username(db, "alice").pending_approval is False
 
@@ -357,19 +356,29 @@ def test_registration_retries_in_place_after_a_username_already_taken(db):
     assert "Welcome, alice" in session.output
 
 
-def test_registration_exhausts_all_attempts_then_returns_to_the_normal_login_prompt(db):
-    max_attempts = login_flow._REGISTRATION_MAX_ATTEMPTS
-    # Every attempt mismatches -- exhausts all `max_attempts` signup
-    # tries, then _login's own outer attempt is spent too, so this
-    # connection is left with none and closes.
-    lines = ["new"]
-    for _ in range(max_attempts):
-        lines += ["alice", "hunter2pw", "different-pw"]
-    session = FakeSession(lines)
+def test_registration_ends_after_too_many_password_slips(db):
+    session = FakeSession(["new", "alice"] + ["hunter2pw", "different-pw"] * REGISTRATION_PASSWORD_TRIES)
 
     asyncio.run(_run_login(session, db, _throttle_config(max_attempts_per_connection=1)))
 
-    assert session.output.count("did not match") == max_attempts
+    assert session.output.count("did not match") == REGISTRATION_PASSWORD_TRIES
+    assert session.output.count("Choose a password again") == REGISTRATION_PASSWORD_TRIES - 1
+    assert session.output.count("Returning you to the login prompt") == 1
+    with pytest.raises(AuthError):
+        get_user_by_username(db, "alice")
+
+
+def test_registration_exhausts_all_attempts_then_returns_to_the_normal_login_prompt(db):
+    max_attempts = login_flow._REGISTRATION_MAX_ATTEMPTS
+    create_user(db, "bob", password="hunter2")
+    # Every name is taken -- exhausts all `max_attempts` signup
+    # tries, then _login's own outer attempt is spent too, so this
+    # connection is left with none and closes.
+    session = FakeSession(["new"] + ["bob"] * max_attempts)
+
+    asyncio.run(_run_login(session, db, _throttle_config(max_attempts_per_connection=1)))
+
+    assert session.output.count("already taken") == max_attempts
     # "Let's try again" only precedes a retry -- shown after attempts 1
     # and 2, not after the final (3rd) failure, which instead gets the
     # issue #156 "returning to login" wording exactly once.
@@ -380,14 +389,16 @@ def test_registration_exhausts_all_attempts_then_returns_to_the_normal_login_pro
 
 
 def test_registration_blank_username_cancels_immediately_even_mid_retry_sequence(db):
-    # Attempt 1 fails (too short); the caller then abandons signup with a
+    # Attempt 1 fails (name taken); the caller then abandons signup with a
     # blank username on attempt 2 rather than continuing to attempt 3 --
     # a blank username is an explicit cancel regardless of which attempt
     # this is, not a fourth fixable mistake to keep retrying.
-    session = FakeSession(["new", "alice", "short", "short", "", "", ""])
+    create_user(db, "bob", password="hunter2")
+    session = FakeSession(["new", "bob", "", "", ""])
 
     asyncio.run(_run_login(session, db, _throttle_config(max_attempts_per_connection=2)))
 
+    assert f"Attempt 2 of {login_flow._REGISTRATION_MAX_ATTEMPTS}" in session.output
     assert f"Attempt 3 of {login_flow._REGISTRATION_MAX_ATTEMPTS}" not in session.output
     with pytest.raises(AuthError):
         get_user_by_username(db, "alice")
@@ -477,7 +488,7 @@ def test_after_banner_not_shown_on_a_fixable_validation_failure(db):
 
     new_account_banner_after_path(db).write_bytes(b"YOU ARE IN")
     set_new_account_banner_after_enabled(db, True)
-    session = FakeSession(["new", "alice", "short", "short", "", "", ""])
+    session = FakeSession(["new", "alice"] + ["short"] * REGISTRATION_PASSWORD_TRIES + ["", ""])
 
     asyncio.run(_run_login(session, db, _throttle_config(max_attempts_per_connection=2)))
 

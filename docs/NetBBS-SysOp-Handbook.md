@@ -255,7 +255,7 @@ sudo -u netbbs /var/lib/netbbs/.venv/bin/python -m netbbs.admin --db /var/lib/ne
 ```
 
 The interactive admin console asks for the first account and its password
-and/or public key. Use this supported bootstrap tool; `create_test_user.py`
+(at least eight characters) and/or public key. Use this supported bootstrap tool; `create_test_user.py`
 is a development helper. SysOp accounts have level **255**.
 
 > [!IMPORTANT]
@@ -321,6 +321,34 @@ using the installed interpreter for all supported switches.
 > [!IMPORTANT]
 > A TOML file is read only when supplied with `--config`; placing
 > `netbbs.toml` in the working directory is not enough.
+
+#### Mistakes in the TOML file
+
+NetBBS does not guess what a mistake was meant to be. It refuses to start, and
+its log lists every wrong setting at once with its section, the value it found
+and what belongs there:
+
+```
+configuration error: [database] paht = "/var/lib/netbbs/netbbs.db" is an unknown setting; did you mean path?; [telnet] enabled must be true or false, without quotes, got "false"
+```
+
+This holds for every section:
+
+- **Unknown names are refused,** both sections and settings.
+- **Numbers, `true` and `false` stand without quotes.** Texts, such as paths,
+  addresses and names, stand in quotes.
+- **Whole numbers stay whole:** a port or a count takes `8080`, not `8080.0`.
+- **Secrets are not repeated:** the message says `(value not shown)` for
+  `admin_token` and anything that looks like a password.
+
+To check a file without starting the node, use the installed interpreter:
+
+```sh
+sudo -u netbbs /var/lib/netbbs/.venv/bin/python -c "from netbbs.net.nodeconfig import load_config; load_config(['--config', '/etc/netbbs/netbbs.toml'])"
+```
+
+It prints nothing when the file is fine. Otherwise the last line says what to
+correct.
 
 #### Operating limits from the console
 
@@ -1007,6 +1035,10 @@ login as its only way in.
 access. Deleting one, under **Users ▸ Delete user**, is permanent and
 requires the account's exact name. Existing
 content retains its recorded author label.
+
+If the caller is online, they read that you disabled, blocked or deleted the
+account, and are disconnected. Logging in to a disabled or deleted account
+later only says "Login failed".
 
 Mail and a disabled or pending account:
 
@@ -4800,6 +4832,11 @@ The steps run in order, and a failure stops the rest and says why:
    - a system Python (not a virtual environment);
    - a development checkout;
    - an environment the service account cannot write.
+
+   The new version then checks this node's TOML file and command-line options.
+   If it does not accept them, the node is not restarted and keeps running the
+   old version, and the screen says what to correct. Correct it on the host,
+   then restart the service.
 4. Restart, or not, as <kbd>R</kbd> **Restart after install** says:
 
    | Setting | Effect |
@@ -4835,7 +4872,9 @@ This route is **manual, on the host**, and always available:
 3. Stop NetBBS through its service manager.
 4. Install the selected GitHub-release wheel into the same virtual environment,
    using the same extras as before.
-5. Start the service and verify a real login, content, file transfer, and
+5. [Check your TOML file](#mistakes-in-the-toml-file) with the new version,
+   which may refuse a mistake the old one let pass.
+6. Start the service and verify a real login, content, file transfer, and
    games.
 
 Startup applies required database migrations. An older build refuses a

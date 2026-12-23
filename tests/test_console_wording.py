@@ -54,10 +54,10 @@ def _openssh_line(raw: bytes, comment: str = "kai@laptop") -> str:
 
 
 def test_choosing_password_is_not_asked_whether_to_skip_it(db, lane):
-    session = FakeSession(["margo", "p", "hunter2", "hunter2", "n", "n"])
+    session = FakeSession(["margo", "p", "hunter2pw", "hunter2pw", "n", "n"])
     asyncio.run(_bootstrap_first_sysop(session, lane))
     text = _visible(_written_text(session))
-    assert "Password: " in text
+    assert "Password (min 8 characters, Enter to go back): " in text
     assert "skip" not in text
 
 
