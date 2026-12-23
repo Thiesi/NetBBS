@@ -395,6 +395,9 @@ def test_operations_are_a_coherent_top_level_console_area(db, lane, sysop):
 def test_operations_console_wraps_actions_on_a_narrow_terminal(db, lane, sysop):
     session = FakeSession(["b"])
     session.terminal_width = 40
+    # At 24 rows the section headings give way to the screen's own (issue
+    # #1639); this is about the width.
+    session.terminal_height = 30
 
     _run(session, lane, sysop)
 
@@ -9447,11 +9450,16 @@ def test_menu_shows_notice_when_a_telemetry_panel_forces_descriptions_off(db, la
     from netbbs.net.menu_description_preference import set_menu_description_level
     set_menu_description_level(db, sysop, "detailed")
 
+    # At 24 rows Operations has room for one-line descriptions (issue #840), and
+    # only the landing page's own note was ever found here: 18 rows is where its
+    # panel does force them off, so look at its screen alone.
     session = FakeSession(["o", "b", "b"])
     session.terminal_width = 40
-    session.terminal_height = 24
+    session.terminal_height = 18
     _run(session, lane, sysop)
     text = _visible(_written_text(session))
+    text = text[text.index("Observe the running node"):]
+    text = text[:text.index("Choice: ")]
     # Word-wrapped at this width, same as menu_grid's own equivalent
     # notice would be -- check both halves landed rather than the full
     # sentence as one unbroken substring.

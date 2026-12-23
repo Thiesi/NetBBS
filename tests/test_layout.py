@@ -12,6 +12,7 @@ from netbbs.rendering import (
     badge,
     clear_screen,
     empty_state,
+    fit_menu,
     menu_grid,
     menu_key,
     screen_title,
@@ -569,3 +570,42 @@ def test_telemetry_gauge_tones():
     assert "9/10" in h_good
     assert "2/10" in h_poor
 
+
+# -- fit_menu (issue #1639) ----------------------------------------------------
+
+_FIT_SECTIONS = [
+    ("One", [MenuEntry(menu_key(key, f"-entry {key}"), brief=f"What {key} does") for key in "ABCDEF"]),
+    ("Two", [MenuEntry(menu_key(key, f"-entry {key}"), brief=f"What {key} does") for key in "GHIJ"]),
+]
+
+
+def test_a_menu_that_fits_is_what_menu_grid_draws():
+    fitted = fit_menu(_FIT_SECTIONS, width=80, height=24, used_rows=4, description_level="brief")
+    assert fitted.spaced
+    assert fitted.text == menu_grid(_FIT_SECTIONS, width=80, description_level="brief")
+
+
+@pytest.mark.parametrize("width", [40, 80, 132])
+@pytest.mark.parametrize("level", ["off", "brief", "detailed"])
+def test_a_shorter_terminal_never_gets_a_taller_menu(width, level):
+    """Descriptions go first, then blank rows, then headings; and whatever is
+    chosen fits, until the smallest form there is."""
+    smallest = None
+    previous = None
+    for height in range(60, 0, -1):
+        fitted = fit_menu(_FIT_SECTIONS, width=width, height=height, used_rows=4, description_level=level)
+        rows = 4 + fitted.text.count("\r\n") + 1 + fitted.spaced
+        text = visible(fitted.text)
+        assert all(f"[{key}]-entry {key}" in text for key in "ABCDEFGHIJ")
+        if rows > height:
+            smallest = smallest or fitted
+            assert fitted == smallest
+        assert previous is None or rows <= previous
+        previous = rows
+        if "What A" in text:
+            assert fitted.spaced, "blank rows went before the descriptions did"
+    assert smallest is not None
+
+
+def test_no_sections_is_an_empty_menu():
+    assert fit_menu([], width=80, height=1, used_rows=9, description_level="brief").text == ""
