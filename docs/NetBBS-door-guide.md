@@ -10,8 +10,8 @@ NetBBS supplies integration and four bundled games: Retro Trivia, Voidrunner,
 War Dialer and Lunar Lander. Third-party games and their execution environments are installed
 by the SysOp. **MANUAL — outside NetBBS** identifies work on the host or in another
 program. NetBBS does not download games, obtain licenses, or install emulators.
-A single script of your own can be sent from inside NetBBS with **Content → Doors
-→ Upload** and then registered with **From disk**; installations with runtimes,
+A single script of your own can be sent from inside NetBBS with **Content ▸ Doors
+▸ Upload** and then registered with **From disk**; installations with runtimes,
 several files or their own directory layout still go onto the host directly.
 
 ## Find the procedure you need
@@ -36,7 +36,7 @@ several files or their own directory layout still go onto the host directly.
 | Game | State and operating concern |
 | --- | --- |
 | Retro Trivia | Fresh question round each launch; no persistent career to migrate |
-| Voidrunner | Per-player career files and scores; one session per pilot; save root depends on the service environment |
+| Voidrunner | Per-player career files and scores; one session per pilot; kept beside the node database unless changed |
 | War Dialer | Shared SQLite world owned by one node; concurrent play; maintenance required for administrative season/reset operations |
 | Lunar Lander | Real-time flight; per-node SQLite pilot records, best landing per mission; needs an 80x24 terminal |
 
@@ -175,11 +175,11 @@ delete the world, or copy only a live database file as a recovery shortcut.
 
 ### SysOp status, maintenance and competition controls
 
-In the SysOp console, open the War Dialer door under **Content → Doors** and
-choose **[W]orld**. The screen shows the world this door plays (the same path
+In the SysOp console, open the War Dialer door under **Content ▸ Doors** and
+choose <kbd>W</kbd> **World**. The screen shows the world this door plays (the same path
 the launcher and the backup use), its schema, node namespace, maintenance state,
 stored season, row counts and ten recent operations, and switches maintenance
-on and off. Only a door that launches War Dialer offers **[W]orld**; with several
+on and off. Only a door that launches War Dialer offers **World**; with several
 War Dialer doors, each shows its own world. A world nobody has played yet does
 not exist, and the screen says so rather than creating it.
 
@@ -201,11 +201,11 @@ normally: door-session history records an ordinary exit, not a crash, so the
 crashes listed there are real ones.
 No operator command starts, stops or redeploys the BBS service for you.
 
-**Season advance or reset in the console.** On the **[W]orld** screen of a live
-node, **[N]ext season** starts the next numbered season and **Reset [c]ompetition**
+**Season advance or reset in the console.** On the **World** screen of a live
+node, <kbd>N</kbd> **Next season** starts the next numbered season and <kbd>C</kbd> **Competition reset**
 also clears receipts. Both need maintenance on first, then ask for a reason
 (1-240 characters, recorded in the world's audit) and the exact world filename.
-A complete node backup is taken in the backup destination (**Operations → Backup**,
+A complete node backup is taken in the backup destination (**Operations ▸ Full backups**,
 `netbbs_backups/` beside the database unless changed) and verified before anything
 changes; the result line names it. The node keeps
 running: maintenance keeps callers out, and a caller still inside the world
@@ -445,8 +445,9 @@ the journal or retained generations merely to bypass a failed restore.
 
 Backups predating this component restore the node without touching external game
 data. Restore a separately retained, matching game backup manually in that case.
-Copy completed backups off-machine and manage retention separately; NetBBS does
-not configure a scheduler, remote storage, or automatic deletion.
+Copy completed backups off-machine. A schedule
+and how many backups to keep are set under **Operations ▸ Full backups**; the
+copy to another machine stays yours to arrange.
 
 ## Lunar Lander pilot records
 
@@ -680,7 +681,7 @@ the emulator, game and NetBBS itself must not run as root.
 
 ## Register and test inside NetBBS
 
-1. Open **SysOp → Doors**, register a door using the existing draft editor,
+1. Open **Content ▸ Doors** in the SysOp console, register a door using the existing draft editor,
    and initially set its minimum play level to SysOp (255).
 2. Open that door's **Compatibility** screen. Select a setup template or
    import an edited repository JSON file. Templates live in
@@ -994,7 +995,7 @@ files, banners, and the bundled games' worlds — and leaves each door's
 installation directory to you, because that directory is an operator-owned
 game installation which can be far larger than everything else combined.
 
-**SysOp → Operations → Backup → [D]oor installations** turns that off or on
+**Operations ▸ Full backups ▸ Door installations** turns that off or on
 for this node. With it on, every registered door's installation directory is
 copied into each backup. Understand what changes before enabling it:
 
@@ -1100,11 +1101,9 @@ responsibility without disturbing the posting name or the allowlist.
 A door's post on a Linked board reaches that board's peers like any other
 post, which is usually the point of automating it. Two things follow:
 
-- **Retracting it is a redaction, not an erasure.** Use `[T]ombstone` on the
-  post — that is the action that reaches the peers. Peers keep a redacted
-  placeholder where the post was; they do not forget it happened. Plain
-  `[D]elete` removes the post here only, and refuses outright once anything
-  replies to it.
+- **Retracting it is a redaction, not an erasure.** Use <kbd>T</kbd> **Take down**
+  on the post, which also reaches the peers. They keep a redacted placeholder
+  where the post was; they do not forget it happened.
 - Peers see the posting name as an ordinary author from your node. The `.door`
   suffix is a convention a reader can recognise, not something a remote node
   verifies.
@@ -1883,8 +1882,8 @@ Unset `NETBBS_TEST_FOSSIL` to skip the optional licensed driver check.
 Without dosbox-x/nasm the DOS tests skip; a skipped test is not certification.
 The test environment also needs NetBBS's `dev` extra (including the SSH/web
 dependencies): install it manually with `.venv/bin/python -m pip install -e '.[dev]'`
-in a development checkout. Follow the operator guide's NetBSD SSH build
-prerequisites first. The browser JavaScript fixture needs an operator-installed
+in a development checkout. Install the [NetBSD build
+prerequisites](NetBBS-SysOp-Handbook.md#installing-netbbs) first. The browser JavaScript fixture needs an operator-installed
 Node.js (`sudo pkgin install nodejs` on NetBSD, `sudo apt-get install nodejs`
 on Debian); without it that fixture skips. Node.js and NASM are test tools,
 not NetBBS door-runtime requirements.
