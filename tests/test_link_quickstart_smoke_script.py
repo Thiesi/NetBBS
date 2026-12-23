@@ -122,6 +122,28 @@ def test_a_refused_attempt_fails_the_run_and_a_declined_child_does_not(tmp_path)
         node.check()
 
 
+def test_a_node_that_cannot_be_killed_does_not_keep_the_other_running(tmp_path):
+    """`stop` reports it. Raising would end the clean-up before the next node."""
+    class Stuck:
+        returncode = None
+
+        def poll(self):
+            return None
+
+        def send_signal(self, _):
+            pass
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout):
+            raise subprocess.TimeoutExpired("node", timeout)
+
+    node = _node(tmp_path)
+    node.process = Stuck()
+    assert node.stop() is False
+
+
 def test_caller_answers_telnet_negotiation_split_anywhere():
     stream = b"Hi\xff\xfd\x1f\xff\xfb\x01\xff\xfa\x18\x01\xff\xf0\xff\xff!"
     answers = b"\xff\xfb\x1f\xff\xfa\x1f\x00\x64\x00\x32\xff\xf0\xff\xfd\x01\xff\xfa\x18\x00xterm-256color\xff\xf0"

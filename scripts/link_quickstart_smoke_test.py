@@ -379,8 +379,9 @@ class Node:
             return False
         finally:
             if process.poll() is None:
-                process.kill()
-                process.wait(20)
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):  # the other node is to be stopped too
+                    process.kill()
+                    process.wait(20)
 
     def rows(self, sql: str, *args: object) -> list[tuple]:
         with contextlib.closing(sqlite3.connect(f"{self.db.as_uri()}?mode=ro", uri=True, timeout=10)) as db:
