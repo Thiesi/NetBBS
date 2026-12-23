@@ -5696,6 +5696,131 @@ MIGRATIONS = [
     ),
     Migration(
         description=(
+            "Issue #1626: clears numbers whose item is already gone. `ftn_networks.attach_area_id`, "
+            "`ftn_attach_waits.mail_id` (0 is no letter) and `moderator_grants.object_id` have no "
+            "foreign key, and SQLite gives a deleted newest row's number to the next row: left as "
+            "they are, the next file area, letter or board would inherit them. From now on "
+            "deleting an area or a letter clears its number, and a grant is stored only on "
+            "something that exists."
+        ),
+        sql="""
+        UPDATE ftn_networks SET attach_area_id = NULL
+            WHERE attach_area_id IS NOT NULL AND attach_area_id NOT IN (SELECT id FROM file_areas);
+        UPDATE ftn_attach_waits SET mail_id = 0
+            WHERE mail_id != 0 AND mail_id NOT IN (SELECT id FROM mail_messages);
+        DELETE FROM moderator_grants
+            WHERE (object_type = 'board' AND object_id NOT IN (SELECT id FROM boards))
+               OR (object_type = 'file_area' AND object_id NOT IN (SELECT id FROM file_areas))
+               OR (object_type = 'channel' AND object_id NOT IN (SELECT id FROM channels));
+        """,
+    ),
+    Migration(
+        description=(
+            "Issue #1642: a block, channel ban or mute, channel membership or moderator grant "
+            "outlives the account that placed it. The acting person's column was NOT NULL with ON "
+            "DELETE CASCADE, so deleting a SysOp unblocked everyone that SysOp had blocked. It is "
+            "now nullable with ON DELETE SET NULL, and the label beside it keeps the name. The "
+            "trigger writes the label in the deletion itself, from the name held then: every way "
+            "an account is deleted passes it, and a rename needs nothing. `channel_invitations` "
+            "stays as it is: an inviter's pending invitations do go. SQLite cannot change a "
+            "column in place, so each table is rebuilt; none of the four is a foreign-key parent "
+            "and none has a trigger, so DROP TABLE takes nothing along. Ids and indexes are kept."
+        ),
+        sql="""
+        CREATE TABLE blocklist_new (
+            id                  INTEGER PRIMARY KEY,
+            fingerprint         TEXT,
+            -- CASCADE, not SET NULL: the CHECK needs exactly one of the two,
+            -- and with the account gone nothing is left to block.
+            local_user_id       INTEGER REFERENCES users(id) ON DELETE CASCADE,
+            reason              TEXT,
+            blocked_by_user_id  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            blocked_by_label    TEXT,
+            created_at          TEXT NOT NULL,
+            CHECK ((fingerprint IS NOT NULL) != (local_user_id IS NOT NULL))
+        );
+        INSERT INTO blocklist_new (id, fingerprint, local_user_id, reason, blocked_by_user_id, created_at)
+            SELECT id, fingerprint, local_user_id, reason, blocked_by_user_id, created_at FROM blocklist;
+        DROP TABLE blocklist;
+        ALTER TABLE blocklist_new RENAME TO blocklist;
+        CREATE UNIQUE INDEX idx_blocklist_fingerprint
+            ON blocklist(fingerprint) WHERE fingerprint IS NOT NULL;
+        CREATE UNIQUE INDEX idx_blocklist_local_user_id
+            ON blocklist(local_user_id) WHERE local_user_id IS NOT NULL;
+
+        CREATE TABLE channel_restrictions_new (
+            id                   INTEGER PRIMARY KEY,
+            channel_id           INTEGER NOT NULL REFERENCES channels(id),
+            user_id              INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind                 TEXT NOT NULL CHECK (kind IN ('mute', 'ban')),
+            expires_at           TEXT,
+            imposed_by_user_id   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            imposed_by_label     TEXT,
+            reason               TEXT,
+            created_at           TEXT NOT NULL,
+            UNIQUE (channel_id, user_id, kind)
+        );
+        INSERT INTO channel_restrictions_new
+            (id, channel_id, user_id, kind, expires_at, imposed_by_user_id, reason, created_at)
+            SELECT id, channel_id, user_id, kind, expires_at, imposed_by_user_id, reason, created_at
+            FROM channel_restrictions;
+        DROP TABLE channel_restrictions;
+        ALTER TABLE channel_restrictions_new RENAME TO channel_restrictions;
+        CREATE INDEX idx_channel_restrictions_lookup
+            ON channel_restrictions(channel_id, user_id, kind);
+
+        CREATE TABLE channel_members_new (
+            channel_id          INTEGER NOT NULL REFERENCES channels(id),
+            user_id             INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            granted_by_user_id  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            granted_by_label    TEXT,
+            created_at          TEXT NOT NULL,
+            PRIMARY KEY (channel_id, user_id)
+        );
+        INSERT INTO channel_members_new (channel_id, user_id, granted_by_user_id, created_at)
+            SELECT channel_id, user_id, granted_by_user_id, created_at FROM channel_members;
+        DROP TABLE channel_members;
+        ALTER TABLE channel_members_new RENAME TO channel_members;
+
+        CREATE TABLE moderator_grants_new (
+            id                  INTEGER PRIMARY KEY,
+            user_id             INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            object_type         TEXT NOT NULL CHECK (object_type IN ('board', 'file_area', 'channel')),
+            object_id           INTEGER,
+            permissions         INTEGER NOT NULL,
+            granted_by_user_id  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            granted_by_label    TEXT,
+            created_at          TEXT NOT NULL,
+            community_id        INTEGER REFERENCES communities(id)
+        );
+        INSERT INTO moderator_grants_new
+            (id, user_id, object_type, object_id, permissions, granted_by_user_id, created_at, community_id)
+            SELECT id, user_id, object_type, object_id, permissions, granted_by_user_id, created_at, community_id
+            FROM moderator_grants;
+        DROP TABLE moderator_grants;
+        ALTER TABLE moderator_grants_new RENAME TO moderator_grants;
+        CREATE UNIQUE INDEX idx_moderator_grants_per_object
+            ON moderator_grants(user_id, object_type, object_id)
+            WHERE object_id IS NOT NULL;
+        CREATE INDEX idx_moderator_grants_object
+            ON moderator_grants(object_type, object_id);
+        CREATE UNIQUE INDEX idx_moderator_grants_blanket
+            ON moderator_grants(user_id, object_type)
+            WHERE object_id IS NULL AND community_id IS NULL;
+        CREATE UNIQUE INDEX idx_moderator_grants_community_blanket
+            ON moderator_grants(user_id, object_type, community_id)
+            WHERE object_id IS NULL AND community_id IS NOT NULL;
+
+        CREATE TRIGGER users_keep_acting_name BEFORE DELETE ON users BEGIN
+            UPDATE blocklist SET blocked_by_label = OLD.username WHERE blocked_by_user_id = OLD.id;
+            UPDATE channel_restrictions SET imposed_by_label = OLD.username WHERE imposed_by_user_id = OLD.id;
+            UPDATE channel_members SET granted_by_label = OLD.username WHERE granted_by_user_id = OLD.id;
+            UPDATE moderator_grants SET granted_by_label = OLD.username WHERE granted_by_user_id = OLD.id;
+        END;
+        """,
+    ),
+    Migration(
+        description=(
             "Issue #1634: whether a QWK network sends a message CP437 can't carry as UTF-8, "
             "marked so in HEADERS.DAT. On for every network; a SysOp whose hub can't cope "
             "switches it off."

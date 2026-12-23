@@ -296,7 +296,7 @@ def test_only_a_moderating_grant_mentions_the_staff_list(db, lane, sysop, monkey
     create_user(db, "carol", password="hunter2")
 
     async def _one_board(*_args, **_kwargs):
-        return "board", board.id, "board 'Announcements'"
+        return "board", board.id, "board 'Announcements'", board.board_id
 
     monkeypatch.setattr("netbbs.net.admin_boards._pick_moderator_scope", _one_board)
     # User (01): carol (01); On (02): the one board; Preset (04) cycled from full; save.

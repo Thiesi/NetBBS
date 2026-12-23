@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Awaitable, Callable
 
 from netbbs.access_map import LevelContext, level_context
-from netbbs.auth.users import User, get_user_by_id
+from netbbs.auth.users import User, acting_person_label, get_user_by_id
 from netbbs.chat.moderation import (
     ChannelRestriction,
     list_active_channel_restrictions,
@@ -990,39 +990,44 @@ async def _channel_restrictions_screen(session: Session, lane: DatabaseLane, act
     established (see this module's own docstring) for the identical
     reason.
     """
-    def _load(db: Database) -> tuple[list[ChannelRestriction], dict[int, str], str | None, str | None]:
+    def _load(
+        db: Database,
+    ) -> tuple[list[ChannelRestriction], dict[int, str], dict[int, str], str | None, str | None]:
         restrictions = list_active_channel_restrictions(db, channel)
-        user_ids = {r.user_id for r in restrictions} | {r.imposed_by_user_id for r in restrictions}
         usernames: dict[int, str] = {}
-        for user_id in user_ids:
+        for user_id in {r.user_id for r in restrictions}:
             resolved = get_user_by_id(db, user_id)
             usernames[user_id] = resolved.username if resolved is not None else "(deleted account)"
+        imposers = {
+            r.id: sanitize_text(acting_person_label(db, r.imposed_by_user_id, r.imposed_by_label))
+            for r in restrictions
+        }
         display_format, display_timezone = resolve_display_preferences(db)
-        return restrictions, usernames, display_format, display_timezone
+        return restrictions, usernames, imposers, display_format, display_timezone
 
     def _name_of(r: ChannelRestriction, usernames: dict[int, str]) -> str:
         return f"{r.kind} -- {usernames[r.user_id]}"
 
     def _description_of(
-        r: ChannelRestriction, usernames: dict[int, str], display_format: str | None, display_timezone: str | None
+        r: ChannelRestriction, imposers: dict[int, str], display_format: str | None, display_timezone: str | None
     ) -> str:
         if r.expires_at is None:
             expiry = "indefinite"
         else:
             expiry = f"until {format_for_display(r.expires_at, override_format=display_format, override_timezone=display_timezone)}"
-        by = f"by {usernames[r.imposed_by_user_id]}"
+        by = f"by {imposers[r.id]}"
         reason = f" -- {sanitize_text(r.reason)}" if r.reason else ""
         return f"{expiry} ({by}){reason}"
 
     last_stable_id: int | None = None
     while True:
-        restrictions, usernames, display_format, display_timezone = await lane.run(_load)
+        restrictions, usernames, imposers, display_format, display_timezone = await lane.run(_load)
 
         selected = await pick_item(
             session, restrictions,
             name_of=lambda r: _name_of(r, usernames),
             stable_id_of=lambda r: r.id,
-            description_of=lambda r: _description_of(r, usernames, display_format, display_timezone),
+            description_of=lambda r: _description_of(r, imposers, display_format, display_timezone),
             title=f"Restrictions on {channel.name!r}",
             help_about=(
                 'Active mutes and bans in this channel: when each ends, who imposed it and why. Picking '

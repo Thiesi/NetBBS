@@ -20,7 +20,7 @@ from netbbs.boards.boards import create_board
 from netbbs.chat.hub import ChatHub
 from netbbs.chat.mailbox import MessageMailbox
 from netbbs.chat.presence import PresenceRegistry
-from netbbs.mail import mark_read, send_mail, set_kept, unread_count_since
+from netbbs.mail import get_mail, mark_read, send_mail, set_kept, unread_count_since
 from netbbs.net import mail_arrivals, main_menu, scan_and_find
 from netbbs.net.char_input import InputHistory
 from netbbs.net.mail_flow import browse_mail
@@ -52,6 +52,7 @@ def _letter(db, sender, recipient, subject: str, at: str, *, read: bool = False)
     message = send_mail(db, sender, recipient, subject, "text")
     db.connection.execute("UPDATE mail_messages SET created_at = ? WHERE id = ?", (at, message.id))
     db.connection.commit()
+    message = get_mail(db, sender, message.id)
     if read:
         mark_read(db, recipient, message)
     return message

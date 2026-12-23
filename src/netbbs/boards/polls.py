@@ -410,7 +410,9 @@ def _require_may_vote(db: Database, user: User, board: Board) -> None:
 
 
 def _refuse_if_board_unavailable(db: Database, board: Board) -> None:
-    row = db.connection.execute("SELECT * FROM boards WHERE id = ?", (board.id,)).fetchone()
+    row = db.connection.execute(
+        "SELECT * FROM boards WHERE id = ? AND board_id = ?", (board.id, board.board_id)
+    ).fetchone()
     if row is None:
         raise PollError("this message board no longer exists")
     if row["link_hidden_at"] is not None:

@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+from dataclasses import replace
 
 from netbbs.file_refs import MAX_FILE_REFS, mail_refs, ref_for_entry, write_mail_refs_without_commit
 from netbbs.files.areas import _row_to_file_area
@@ -198,6 +199,10 @@ def _settle(db: Database, network: FtnNetwork, wait, remote: str, data: bytes, r
     (`held_id`) leaves it when stored, and otherwise stays there, no longer
     waiting, with the new reason -- so a full store can't lose it. What a
     full store can't keep of a file just received is counted lost."""
+    # A session can hold `network` for long; the area may have been deleted,
+    # and its number given to another, since it was read.
+    current = db.connection.execute("SELECT attach_area_id FROM ftn_networks WHERE id = ?", (network.id,)).fetchone()
+    network = replace(network, attach_area_id=current["attach_area_id"] if current is not None else None)
     name = wait["file_name"]
     if "forward_to" in wait.keys() and wait["forward_to"]:
         reason = _forward(db, network, wait, data, result, held_id=held_id)

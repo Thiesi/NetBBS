@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from netbbs.auth.users import User
 from netbbs.boards.content_id import compute_content_id
 from netbbs.moderation import ChannelPermission, has_permission, record_action
+from netbbs.moderation.log import record_action_without_commit
+from netbbs.row_identity import still_exists
 from netbbs.storage.database import Database
 from netbbs.age_requirement import UNCHANGED, check_age_requirement, row_age_requirement, store_age_requirement
 from netbbs.timeutil import utc_now_iso
@@ -288,7 +290,7 @@ def update_channel(
     if name != channel.name:
         _refuse_reserved_name(name)
     try:
-        db.connection.execute(
+        updated_rows = db.connection.execute(
             """
             UPDATE channels
             SET name = ?, description = ?, min_level = ?, category_id = ?, pinned = ?,
@@ -298,14 +300,18 @@ def update_channel(
                 -- a Link Community's membership list never moves it again.
                 community_placed_locally = CASE WHEN community_id IS ? THEN community_placed_locally ELSE 1 END,
                 community_id = ?
-            WHERE id = ?
+            -- By `channel_id` too: a number may since belong to a newer channel.
+            WHERE id = ? AND channel_id = ?
             """,
             (
                 name, description, min_level, category_id, int(pinned),
                 int(hidden), int(members_only), int(allow_member_invites),
-                min_age, name_requirement, community_id, community_id, channel.id,
+                min_age, name_requirement, community_id, community_id, channel.id, channel.channel_id,
             ),
-        )
+        ).rowcount
+        if not updated_rows:
+            db.connection.rollback()
+            raise ChannelError(f"channel {channel.name!r} no longer exists")
         if age_requirement is not UNCHANGED:
             store_age_requirement(db, "channels", channel.id, age_requirement)
         db.connection.commit()
@@ -331,14 +337,22 @@ def delete_channel(db: Database, channel: Channel, *, deleted_by: User) -> None:
     application-level cleanup, same reasoning as
     `netbbs.boards.boards.delete_board`: no `ON DELETE` behavior in the
     schema (a rebuild to add it risks the same silent-cascade hazard
-    documented there). Logged before deleting, matching
-    `delete_board`/`delete_user`'s own "log first" precedent.
+    documented there). The audit entry is written in the same transaction.
+    A channel already gone raises `ChannelError`, whether or not a newer one
+    has its number.
     """
-    record_action(
-        db, actor=deleted_by, action="delete_channel", object_type="channel", object_id=channel.id,
-        detail=f"deleted channel {channel.name!r} (id {channel.id})",
-    )
-    purge_channel_rows(db, channel)
+    db.connection.execute("BEGIN IMMEDIATE")
+    try:
+        if not still_exists(db, "channel", channel):
+            raise ChannelError(f"channel {channel.name!r} no longer exists")
+        record_action_without_commit(
+            db, actor=deleted_by, action="delete_channel", object_type="channel", object_id=channel.id,
+            detail=f"deleted channel {channel.name!r} (id {channel.id})",
+        )
+        purge_channel_rows(db, channel)
+    except BaseException:
+        db.connection.rollback()
+        raise
 
 
 def purge_channel_rows(db: Database, channel: Channel) -> None:
@@ -382,6 +396,8 @@ def set_topic(db: Database, channel: Channel, topic: str | None, *, set_by: User
     identity and timestamp") -- that table's `actor`/`created_at` columns
     already satisfy this, no separate history table needed.
     """
+    if not still_exists(db, "channel", channel):
+        raise TopicError(f"channel {channel.name!r} no longer exists")
     if not has_permission(
         db, set_by, object_type="channel", object_id=channel.id, permission=ChannelPermission.EDIT
     ):

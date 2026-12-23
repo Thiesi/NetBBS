@@ -84,6 +84,7 @@ from netbbs.mail import (
     MailBlockError,
     MailboxFullError,
     MailError,
+    MailKey,
     MailMessage,
     RECEIPT_HIDDEN,
     RECEIPT_NOT_READ,
@@ -488,6 +489,11 @@ def _set_mail_order(db: Database, user: User, order: str) -> None:
     set_user_preference(db, user, _ORDER_PREFERENCE, order)
 
 
+def _letter_key(message: MailMessage) -> MailKey:
+    """Names this letter and no later one with its number (issue #1626)."""
+    return message.id, message.created_at
+
+
 @dataclass(frozen=True)
 class _MailRow:
     """One message as its list row shows it: plain, sanitized cells."""
@@ -508,9 +514,9 @@ class _MailRow:
     receipt: str | None = None
 
     @property
-    def ids(self) -> list[int]:
+    def keys(self) -> list[MailKey]:
         """The letters this row acts on: every copy it stands for."""
-        return [copy.id for copy in self.copies] if self.copies else [self.message.id]
+        return [_letter_key(copy) for copy in self.copies or (self.message,)]
 
     @property
     def shown_subject(self) -> str:
@@ -1040,12 +1046,15 @@ class _MailboxScreen:
         elif char == "u" and not self.sent and self.highlighted is not None:
             await moved_on()
             row = self.rows[self.highlighted]
-            if row.message.is_read:
-                await self.lane.run(mark_unread, self.user, row.message)
-                announce(session, "Marked unread.", tone="muted")
-            else:
-                await self.lane.run(mark_read, self.user, row.message)
-                announce(session, "Marked read.", tone="muted")
+            try:
+                if row.message.is_read:
+                    await self.lane.run(mark_unread, self.user, row.message)
+                    announce(session, "Marked unread.", tone="muted")
+                else:
+                    await self.lane.run(mark_read, self.user, row.message)
+                    announce(session, "Marked read.", tone="muted")
+            except MailError:
+                announce(session, LETTER_GONE_NOTICE, tone="muted")
             await self._reload()
             await self._render()
         elif char == "o" and self.all_rows:
@@ -1158,7 +1167,7 @@ class _MailboxScreen:
         if not await prompt_yes_no(self.session, question, default=False):
             return
         deleted = await self.lane.run(
-            delete_letters, self.user, [mail_id for row in targets for mail_id in row.ids], sent=self.sent,
+            delete_letters, self.user, [key for row in targets for key in row.keys], sent=self.sent,
         )
         self.marked = set()
         if deleted and any(row.copies for row in targets):
@@ -1179,8 +1188,8 @@ class _MailboxScreen:
         ):
             return
         # The letters the count was of: one read since, elsewhere, stays.
-        ids = [row.message.id for row in self.all_rows if row.message.is_read]
-        deleted = await self.lane.run(delete_letters, self.user, ids, sent=False)
+        keys = [_letter_key(row.message) for row in self.all_rows if row.message.is_read]
+        deleted = await self.lane.run(delete_letters, self.user, keys, sent=False)
         self.marked = set()
         announce(self.session, f"Deleted {_count(deleted, 'read message')}.")
         await self._reload()
@@ -1192,7 +1201,7 @@ class _MailboxScreen:
         targets = self._targets()
         try:
             moved = await self.lane.run(
-                set_kept, self.user, [row.message.id for row in targets], kept=not self.kept,
+                set_kept, self.user, [_letter_key(row.message) for row in targets], kept=not self.kept,
             )
         except KeptFullError as exc:
             # Refused in place (issue #921), marks and all, so the caller
@@ -1861,7 +1870,11 @@ async def _show_inbox_message(
     session: Session, lane: DatabaseLane, user: User, message: MailMessage,
     *, link_context: LinkContext | None = None, transfers: TransferGrants | None = None,
 ) -> None:
-    message = await lane.run(mark_read, user, message)
+    try:
+        message = await lane.run(mark_read, user, message)
+    except MailError:
+        announce(session, LETTER_GONE_NOTICE, tone="muted")
+        return
     # Issue #830: `[G]et file` downloads a file the letter points at.
     refs = await lane.run(_letter_file_refs, message)
     block_target = await lane.run(_block_target, user, message)
@@ -1930,23 +1943,34 @@ async def _show_inbox_message(
         if choice == "k":
             keep = message.kept_at is None
             try:
-                await lane.run(set_kept, user, [message.id], kept=keep)
+                moved = await lane.run(set_kept, user, [_letter_key(message)], kept=keep)
             except KeptFullError as exc:
                 # Refused in place (issue #921): the letter stays open.
                 announce(session, str(exc), tone="error")
                 continue
+            if not moved:
+                announce(session, LETTER_GONE_NOTICE, tone="muted")
+                return
             announce(session, "Moved to Kept." if keep else "Moved back to the Inbox.", tone="muted")
             return
         if choice == "u":
             # Opening a message is what marks it read; this takes that back
             # (issue #810), and the list shows it "new" again.
-            await lane.run(mark_unread, user, message)
+            try:
+                await lane.run(mark_unread, user, message)
+            except MailError:
+                announce(session, LETTER_GONE_NOTICE, tone="muted")
+                return
             announce(session, "Marked unread.", tone="muted")
             return
         if choice == "e":
             if not await prompt_yes_no(session, "Delete this message?", default=False):
                 continue
-            await lane.run(delete_for_recipient, user, message)
+            try:
+                await lane.run(delete_for_recipient, user, message)
+            except MailError:
+                announce(session, LETTER_GONE_NOTICE, tone="muted")
+                return
             announce(session, "Message deleted.")
             return
         if message.from_system:
@@ -2378,7 +2402,11 @@ async def _show_sent_message(
             continue
         if not await prompt_yes_no(session, "Delete this message?", default=False):
             continue
-        await lane.run(delete_for_sender, user, message)
+        try:
+            await lane.run(delete_for_sender, user, message)
+        except MailError:
+            announce(session, LETTER_GONE_NOTICE, tone="muted")
+            return
         announce(session, "Message deleted.")
         return
 
@@ -2455,7 +2483,7 @@ async def _show_sent_group(
         question = f"Delete this message? It goes from Sent for all {len(copies)} recipients."
         if not await prompt_yes_no(session, question, default=False):
             continue
-        await lane.run(delete_letters, user, [copy.id for copy in copies], sent=True)
+        await lane.run(delete_letters, user, [_letter_key(copy) for copy in copies], sent=True)
         announce(session, "Message deleted.")
         return
 

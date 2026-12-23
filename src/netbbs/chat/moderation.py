@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from netbbs.auth.users import SYSOP_LEVEL, User
 from netbbs.chat.channels import Channel
 from netbbs.moderation import ChannelPermission, has_permission, record_action
+from netbbs.row_identity import still_exists
 from netbbs.storage.database import Database
 from netbbs.timeutil import utc_now_iso
 
@@ -82,6 +83,13 @@ def _ensure_target_rank_allows_moderation(actor: User, target: User) -> None:
         raise ChatModerationRankError(
             f"You cannot moderate {target.username!r}: their level is not below yours."
         )
+
+
+def _require_channel_exists(db: Database, channel: Channel) -> None:
+    """A deleted channel's number may be a newer channel's by now, which
+    this action was not meant for (issue #1626)."""
+    if not still_exists(db, "channel", channel):
+        raise ChatModerationError(f"channel {channel.name!r} no longer exists")
 
 
 class DurationError(Exception):
@@ -135,9 +143,12 @@ class ChannelRestriction:
     user_id: int
     kind: str  # "mute" | "ban"
     expires_at: str | None  # None == indefinite
-    imposed_by_user_id: int
+    # None once that account was deleted (issue #1642); the label then
+    # keeps its name, see `netbbs.auth.users.acting_person_label`.
+    imposed_by_user_id: int | None
     reason: str | None
     created_at: str
+    imposed_by_label: str | None = None
 
 
 def mute_user(
@@ -186,6 +197,7 @@ def kick_user(db: Database, channel: Channel, target: User, *, reason: str | Non
     """Requires `kicked_by` to hold `ChannelPermission.MODERATE` on
     `channel`. See module docstring: persists nothing, only the
     permission check and audit trail."""
+    _require_channel_exists(db, channel)
     if not has_permission(
         db, kicked_by, object_type="channel", object_id=channel.id, permission=ChannelPermission.MODERATE
     ):
@@ -250,6 +262,7 @@ def _impose(
     reason: str | None,
     imposed_by: User,
 ) -> ChannelRestriction:
+    _require_channel_exists(db, channel)
     if not has_permission(
         db, imposed_by, object_type="channel", object_id=channel.id, permission=ChannelPermission.MODERATE
     ):
@@ -271,6 +284,7 @@ def _impose(
         ON CONFLICT(channel_id, user_id, kind) DO UPDATE SET
             expires_at = excluded.expires_at,
             imposed_by_user_id = excluded.imposed_by_user_id,
+            imposed_by_label = NULL,
             reason = excluded.reason,
             created_at = excluded.created_at
         """,
@@ -291,6 +305,7 @@ def _impose(
 
 
 def _lift(db: Database, channel: Channel, target: User, *, kind: str, lifted_by: User) -> None:
+    _require_channel_exists(db, channel)
     if not has_permission(
         db, lifted_by, object_type="channel", object_id=channel.id, permission=ChannelPermission.MODERATE
     ):
@@ -355,4 +370,5 @@ def _row_to_restriction(row: sqlite3.Row) -> ChannelRestriction:
         imposed_by_user_id=row["imposed_by_user_id"],
         reason=row["reason"],
         created_at=row["created_at"],
+        imposed_by_label=row["imposed_by_label"],
     )

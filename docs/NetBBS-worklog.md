@@ -216,6 +216,22 @@ Migrations are append-only. Never edit an already-shipped migration. The
 database `user_version` is compared with the build's migration set, and a
 database from a newer build must fail startup with a clear error.
 
+A `user_version` read before the write lock is held is only a guess: another
+process may be upgrading the same file (issue #1628). Each migration's script
+therefore checks it again after `BEGIN IMMEDIATE`, through a SQL function that
+raises when it has moved, and the caller carries on from the version it finds.
+The check has to be inside the script, because `executescript()` commits a
+transaction opened before it. Two related SQLite facts:
+- the lock is free for an instant between two migrations, but a waiter polls
+  only every 100 ms or so and can miss every gap, so the 5 s busy timeout can
+  run out during an upgrade made of short migrations;
+- the first switch of a file to WAL fails at once with "database is locked"
+  when two connections try it together, whatever the busy timeout.
+
+To force such an overlap in a test, act from a connection's trace callback:
+SQLite reports `BEGIN IMMEDIATE` before it takes the lock
+(`tests/test_upgrade_race.py`).
+
 A matching `user_version` does not prove the physical schema is intact if
 someone manually changed or rewrote old migrations. There is currently no
 stored schema fingerprint. Treat manual schema changes as unsupported.
@@ -1138,10 +1154,11 @@ messages.
   must not assume a group has all its copies: a copy deleted on both sides
   is gone while its siblings stay. Sent collapses a group to one row by its
   newest copy (`_load_mail_rows`, `search_mail`), so anything that acts on
-  a Sent row -- delete, mark -- must act on `_MailRow.ids`, every copy.
+  a Sent row -- delete, mark -- must act on `_MailRow.keys`, every copy.
 - A letter is deleted for good only by `netbbs.mail._remove_letters_without_commit`,
   which also removes its `mail_search` entry (issue #824) and its
-  `mail_file_refs` rows (issue #830). `mail_messages` has no AUTOINCREMENT,
+  `mail_file_refs` rows (issue #830), its `qwk_sent` entry and its
+  `ftn_attach_waits` numbers (issue #1626). `mail_messages` has no AUTOINCREMENT,
   so a freed id is reused by the next letter; any new per-letter side table
   must be cleaned there, not by a foreign key: `mail_messages` stays
   unreferenced so that rebuilding it never cascades.
@@ -2338,7 +2355,9 @@ against the *whole* terminal height, as though nothing were drawn above it. On
 a screen that leads with a panel, the described form then pushes the panel's
 own top row off the terminal. Measure the described grid against the rows the
 panel left, and fall back to the packed action bar when it does not fit --
-descriptions are a nicety, seeing the screen is the point.
+descriptions are a nicety, seeing the screen is the point. `fit_menu` does the
+same for a menu with sections (the main menu, the console landing); a row added
+to one of those screens has to be added to its `used_rows` too.
 
 Two rendering details that are easy to get wrong again: a table's flexible
 column *wraps* under itself rather than being cut (the terminal-text rule is
@@ -6026,6 +6045,29 @@ being left for the pair to catch afterwards: the reliable defence is to destroy
 the thing reuse would inherit, and the column match is the backstop for every
 way a row can stop being itself without passing through a delete -- a restore
 from an older backup, or a database edited by hand.
+
+**A row number is not an identity; match the permanent identifier (issue
+#1626).** Posts, files, boards, file areas and channels each have one
+(`post_id`, `file_id`, `board_id`, `area_id`, `channel_id`), made from their
+content and never rewritten. A function handed such an object by a screen
+matches or checks that identifier (`netbbs.row_identity.still_exists`), and a
+write checks it inside its own transaction, since the standalone admin CLI is
+another connection. Letters and Communities have none: they are told apart by
+`(id, created_at)`, with the one-tick limit above. A column that holds a row
+number without a foreign key (`moderator_grants.object_id`,
+`ftn_networks.attach_area_id`, `ftn_attach_waits.mail_id`) must be cleared by
+whatever deletes its target. AUTOINCREMENT was left out: it would mean
+rebuilding tables that are foreign-key parents (see "Table rebuild hazard"),
+and it protects nothing the identifier check does not.
+
+**Who placed a block, ban, mute, membership or grant is nullable (issue
+#1642).** The acting person's `*_by_user_id` is ON DELETE SET NULL, and the
+`*_by_label` beside it is written by the trigger `users_keep_acting_name` in
+the deletion itself, so a rename before it needs no upkeep. Name one through
+`netbbs.auth.users.acting_person_label`. An upsert that sets a new acting
+person must clear the label. A migration that rebuilds `users` has to recreate
+the trigger, and one that rebuilds one of the four tables has to keep the
+columns it writes, or no account can be deleted.
 
 **Testing a redraw-in-place screen: assert against the text *after* the
 triggering keystroke, not `in`/`.index()` over the whole cumulative
