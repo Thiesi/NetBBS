@@ -104,6 +104,10 @@ The restore command does not rewrite service environment settings.
 
 ## 4. Verify the result as a caller and SysOp
 
+First make the original's directories unavailable to the recovery node: rename
+them, or rehearse on another machine. Otherwise a restored node that still read
+from the original would pass every check below.
+
 Start the isolated recovery node and check:
 
 - the same node fingerprint and expected SSH host key;

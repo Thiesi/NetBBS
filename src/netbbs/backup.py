@@ -1804,9 +1804,9 @@ def _restore_switch_plan(
     """`(name, staged_path, live_path)` for every artifact this backup
     actually contains, in the same DB/files/identity/extras order
     `create_backup` captures them (design doc §13.4's own ordering
-    reasoning) -- SSH host key, welcome banner, and forward-compatibly
-    anything a future `create_backup` adds restore generically, keeping
-    their filename, exactly like the pre-issue-#75 restore logic did."""
+    reasoning) -- SSH host key and artwork take the restored database's
+    name, and anything a future `create_backup` adds restores generically,
+    keeping its filename."""
     plan: list[tuple[str, Path, Path]] = [("db", staging_dir / database_filename, db_path)]
 
     staged_files = staging_dir / _FILES_DIRNAME
@@ -1857,13 +1857,20 @@ def _restore_switch_plan(
                      staged_receipts if staged_receipts.is_dir() else None,
                      live_receipts))
 
+    # The host key and artwork carry the name of the database they were
+    # captured beside. The node looks for them under the name it is restored
+    # as, so match on what follows that name (issue #1618).
+    by_ending = {path.name[len(db_path.stem):]: path for path in _extra_artifact_paths(db_path)}
     for entry in sorted(staging_dir.iterdir()):
         if entry.name in (*_RESERVED_BACKUP_ENTRIES, _VOIDRUNNER_DIRNAME, _WAR_DIALER_DIRNAME,
                           _LUNAR_LANDER_DIRNAME, _DOOR_OUTBOUND_DIRNAME, _BOT_STATE_DIRNAME,
                           database_filename):
             continue
         if entry.is_file():
-            live_path = db_path.parent / entry.name
+            live_path = next(
+                (path for ending, path in by_ending.items() if entry.name.endswith(ending)),
+                db_path.parent / entry.name,
+            )
             if entry.name.endswith("_managed_dns_credential"):
                 live_path = _managed_dns_credential_path_for(db_path)
             elif entry.name.endswith("_managed_dns_previous_credential"):
