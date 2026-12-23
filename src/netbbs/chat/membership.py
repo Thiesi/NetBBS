@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 import datetime
 
-from netbbs.auth.users import User, list_users
+from netbbs.auth.users import User, acting_person_label, list_users
 from netbbs.chat.channels import Channel
 from netbbs.config import get_invitation_expiry_days
 from netbbs.moderation import ChannelPermission, has_permission, record_action
@@ -123,9 +123,8 @@ def membership_entries(db: Database, channel: Channel) -> list[MembershipEntry]:
     yet. An invitation to someone who is a member anyway is left out."""
     members = db.connection.execute(
         """
-        SELECT u.id, u.username, g.username AS by_username, m.created_at
+        SELECT u.id, u.username, m.granted_by_user_id, m.granted_by_label, m.created_at
         FROM channel_members m JOIN users u ON u.id = m.user_id
-        JOIN users g ON g.id = m.granted_by_user_id
         WHERE m.channel_id = ? ORDER BY u.username COLLATE NOCASE
         """,
         (channel.id,),
@@ -143,7 +142,12 @@ def membership_entries(db: Database, channel: Channel) -> list[MembershipEntry]:
         (channel.id, utc_now_iso()),
     ).fetchall()
     return [
-        MembershipEntry(row["id"], row["username"], row["by_username"], row["created_at"]) for row in members
+        # A membership outlives the account that gave it (issue #1642).
+        MembershipEntry(
+            row["id"], row["username"],
+            acting_person_label(db, row["granted_by_user_id"], row["granted_by_label"]), row["created_at"],
+        )
+        for row in members
     ] + [
         MembershipEntry(row["id"], row["username"], row["by_username"], row["created_at"], True, row["expires_at"])
         for row in invited

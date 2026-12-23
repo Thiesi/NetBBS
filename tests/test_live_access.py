@@ -344,7 +344,7 @@ def test_a_deleted_board_puts_its_callers_out(db, lane, sysop, alice):
         lambda s: _show_board(s, db, board, alice),
         _pushed(lane, lambda: delete_board(db, board, deleted_by=sysop)),
     )
-    assert "closed by the SysOp" in _notices(session)
+    assert "no longer exists" in _notices(session)
 
 
 # -- the console's own screens push it -----------------------------------------

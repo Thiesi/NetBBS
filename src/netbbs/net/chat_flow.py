@@ -518,13 +518,14 @@ def list_readable_channels_for(db: Database, user: User) -> list[Channel]:
     """The channels `user` can see whose lines they may also read outside
     the channel (issue #1623): those `_authorize_channel_entry` and the ban
     check would let them into now. A members-only channel is listed to
-    everyone at its level, and its lines are for its members. A pending
+    everyone at its level, and its lines are for its members and whoever may
+    manage them (issue #1629). A pending
     invitation doesn't count: it is accepted by entering, not by a search."""
     return [
         channel for channel in _visible_channels_for(db, user)
         if resource_age_gate(db, user, channel) == "pass"
         and meets_name_requirement(db, user, get_effective_name_requirement(db, channel))
-        and (not channel.members_only or is_member(db, channel, user))
+        and may_enter_without_invitation(db, channel, user)
         and _check_ban(db, channel, user) is None
     ]
 

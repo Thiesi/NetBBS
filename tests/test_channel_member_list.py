@@ -12,7 +12,7 @@ import asyncio
 import pytest
 
 from netbbs.access_map import account_level_change
-from netbbs.auth.users import SYSOP_LEVEL, create_user
+from netbbs.auth.users import SYSOP_LEVEL, create_user, delete_user
 from netbbs.chat import (
     ChatHub,
     add_member,
@@ -188,6 +188,17 @@ def test_the_list_shows_members_and_open_invitations(db, lane, sysop, alice, bob
     text = _text(_console(lane, sysop, channel, ["e", "b", "b"]))
     assert "alice" in text and "member since" in text and "added by sysop" in text
     assert "bob" in text and "invited by sysop" in text
+
+
+def test_a_member_added_by_an_account_since_deleted_is_still_listed(db, sysop, alice):
+    second = create_user(db, "kim", password="hunter2", user_level=SYSOP_LEVEL)
+    channel = create_channel(db, "ops", creator=sysop, members_only=True)
+    add_member(db, channel, alice, granted_by=second)
+
+    delete_user(db, second, deleted_by=sysop)
+
+    [entry] = membership_entries(db, channel)
+    assert (entry.username, entry.by_username) == ("alice", "kim (deleted)")
 
 
 def test_an_invitation_to_someone_who_is_a_member_is_not_listed(db, sysop, alice):
