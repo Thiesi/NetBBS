@@ -333,11 +333,12 @@ async def _read_raw_byte(session: Session) -> int:
     pending = getattr(session, "_zmodem_pushback", None)
     if pending:
         return pending.pop()
-    # A read of a byte that is already buffered doesn't yield by itself.
-    session._zmodem_reads = reads = getattr(session, "_zmodem_reads", 0) + 1
-    if reads % _BYTES_PER_TURN == 0:
-        await asyncio.sleep(0)
     while True:
+        # A read of what is already buffered doesn't yield by itself, be it
+        # data or a transport-level action.
+        session._zmodem_reads = reads = getattr(session, "_zmodem_reads", 0) + 1
+        if reads % _BYTES_PER_TURN == 0:
+            await asyncio.sleep(0)
         b = await session.read_byte()
         if b is not None:
             return b
