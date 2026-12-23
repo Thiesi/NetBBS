@@ -1773,6 +1773,8 @@ class MrcBridge:
             self._network_stats_raw = None
 
     async def _notify_identity_held(self, mapping: MrcChannelMapping, username: str) -> None:
+        if not any(username in nicks for channel_id, nicks in self._announced.items() if channel_id != mapping.channel.id):
+            return  # not announced for another reason
         held = self.identity_room_elsewhere(mapping.channel, username)
         if held is None:
             return
@@ -1832,6 +1834,11 @@ class MrcBridge:
             announced: list[str] = []
             for username in sorted(usernames):
                 await self._ensure_nick_color(username)
+                if self._settings is None or self._state is not MrcState.CONNECTED:
+                    # The link went meanwhile. The next connection announces
+                    # everyone, and tells them what `notify` owes them.
+                    self._notify_on_connect = self._notify_on_connect or notify
+                    return
                 if self._announce(mapping, username):
                     announced.append(username)
                     self._identity_notified.discard((mapping.channel.id, username))

@@ -477,6 +477,39 @@ def test_a_line_survives_what_ends_while_its_writer_is_read(db, lane, lobby, ali
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("channels", [1, 2])
+def test_a_new_mapping_is_told_even_if_the_link_drops_meanwhile(db, lane, lobby, alice, sysop, channels):
+    """alice is inside when a channel is mapped, and the link drops while her
+    Profile is read. The next connection owes her the notice."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        hub, profile = ChatHub(), _HeldProfile("optin", 1)
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600, **profile.loaders())
+        try:
+            mapped = [lobby, create_channel(db, "other", creator=sysop)][:channels]
+            queues = [hub.join(channel.name, ParticipantId("alice", at)) for at, channel in enumerate(mapped)]
+            for channel in mapped:
+                set_mrc_room(db, channel, channel.name)
+            mapping = asyncio.create_task(bridge.refresh_channel_mappings())
+            assert await asyncio.to_thread(profile.reading.wait, 30)
+            await fake.drop_clients()
+            await _wait_until(lambda: bridge.state is not MrcState.CONNECTED)
+            profile.go_on.set()
+            await mapping
+            told = [strip_ansi(str(await asyncio.wait_for(queue.get(), timeout=10))) for queue in queues]
+            await fake.caught_up()
+            assert sum("now bridged to MRC room" in text for text in told) == 1, told
+            assert sum("Your MRC identity is already in" in text for text in told) == channels - 1, told
+            assert all(queue.empty() for queue in queues)
+        finally:
+            profile.go_on.set()
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
 def test_a_paused_channel_does_not_keep_a_visit_going(db, lane, lobby, alice, sysop):
     """Nobody is announced from a paused channel, so what is read there would
     outlast the visit."""
