@@ -435,7 +435,8 @@ def test_a_bot_slow_to_start_is_waited_for_not_restarted(db, lane, hub, sysop, c
         runtime.start()
         try:
             await eventually(lambda: bot.id in runtime.running_ids)
-            assert runtime_status(db)[bot.id][0] == "running"
+            # Stored a moment later, through the database lane.
+            await eventually(lambda: runtime_status(db)[bot.id][0] == "running")
         finally:
             await runtime.close()
 
