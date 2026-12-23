@@ -17,6 +17,7 @@ like `.ftn-outbound`, so a backup takes it along.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -51,7 +52,7 @@ def keep(directory: Path, details: dict, data: bytes) -> Path:
     partial = directory / f"{name}.part"
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        used = sum(entry.stat().st_size for entry in os.scandir(directory) if entry.is_file())
+        used = _bytes_in(directory)
         if used + len(data) > MAX_SPOOL_BYTES:
             raise SpoolError(f"{used} bytes of received files are still waiting to be stored")
         with partial.open("wb") as handle:
@@ -68,6 +69,18 @@ def keep(directory: Path, details: dict, data: bytes) -> Path:
     except OSError as exc:
         partial.unlink(missing_ok=True)
         raise SpoolError(f"a received file could not be written: {exc.strerror or exc}") from exc
+
+
+def _bytes_in(directory: Path) -> int:
+    used = 0
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            # Another session settles or keeps files here at the same time, so
+            # one may be gone, or renamed, since it was listed.
+            with contextlib.suppress(FileNotFoundError):
+                if entry.is_file():
+                    used += os.stat(entry.path).st_size
+    return used
 
 
 def settle(path: Path | None) -> None:
