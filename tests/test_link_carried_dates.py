@@ -19,7 +19,14 @@ import pytest
 
 from netbbs.auth.users import create_user
 from netbbs.boards.boards import create_board, get_board_by_id, list_boards
-from netbbs.boards.posts import count_listed_posts, create_post, list_posts_page
+from netbbs.boards.posts import (
+    count_listed_posts,
+    create_post,
+    edit_post,
+    get_post,
+    list_posts_page,
+    tombstone_post,
+)
 from netbbs.config import set_config
 from netbbs.file_refs import AVAILABLE, GONE, open_ref, ref_for_entry
 from netbbs.files.areas import create_file_area
@@ -390,6 +397,31 @@ def test_a_row_whose_date_cannot_be_read_does_not_expire_and_every_count_agrees(
     [listed] = list_files_page(db, area, requesting_user=sysop, limit=5).entries
     assert expired_file_purge_at(db, area, listed) is None
     assert len(search_posts(db, sysop, "odd")) == len(search_files(db, sysop, "game")) == 1
+
+
+@pytest.mark.parametrize(("first", "edited", "withdrawn"), [
+    ("not a date", 100, 90),  # the post never expires, so what withdrew it doesn't either
+    (100, 10, 90),  # stamped by a clock far behind the edit's
+    (100, 10, "not a date"),
+    ("not a date", 10, "not a date"),
+])
+def test_withdrawn_text_never_comes_back_because_the_withdrawal_expired(db, sysop, first, edited, withdrawn):
+    board = create_board(db, "general", creator=sysop, max_post_age_days=MAX_AGE_DAYS)
+    post = create_post(db, board, sysop, "secret", "secret first")
+    edit_post(db, post, board=board, edited_by=sysop, subject="secret", body="secret edited")
+    tombstone_post(db, get_post(db, post.post_id), board=board, tombstoned_by=sysop)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for number, date in enumerate((first, edited, withdrawn), start=1):
+        stored = date if isinstance(date, str) else (now - datetime.timedelta(days=date)).isoformat()
+        db.connection.execute("UPDATE posts SET created_at = ? WHERE id = ?", (stored, number))
+    db.connection.commit()
+
+    shown = list_posts_page(db, board, requesting_user=sysop, limit=5).posts
+
+    assert [post.tombstoned_at is not None for post in shown] == [True]
+    assert "secret" not in shown[0].body
+    assert count_listed_posts(db, board)[0] == 1
+    assert search_posts(db, sysop, "secret") == []
 
 
 # -- what is shown -----------------------------------------------------------

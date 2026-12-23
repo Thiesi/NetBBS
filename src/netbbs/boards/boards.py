@@ -409,16 +409,20 @@ def list_boards(db: Database, *, order_by: str = "sysop") -> list[Board]:
 
 
 def revision_age_sql(alias: str) -> str:
-    """The julian day the `posts` row `alias` ages from: the later of its own
-    date and its post's original one (issue #793). `julianday` compares
+    """The julian day the `posts` row `alias` ages from: the latest date among
+    its own and those of the revisions it follows (issue #793), so it never
+    expires before one of them and brings that text back. `julianday` compares
     instants, so a row stored with an offset before issue #1631 expires on
-    time too. Null when neither date can be read, and then the row never
-    expires: a caller's `COALESCE(... >= ..., 1)` says so."""
-    own = f"julianday({alias}.created_at)"
-    original = (
-        f"(SELECT julianday(origin.created_at) FROM posts origin WHERE origin.post_id = {alias}.root_post_id)"
-    )
-    return f"COALESCE(MAX({own}, {original}), {own}, {original})"
+    time too. Null when the post's first date can't be read, and then none of
+    its revisions expires: a caller's `COALESCE(... >= ..., 1)` says so."""
+    return f"""(
+        SELECT CASE WHEN julianday(origin.created_at) IS NOT NULL THEN (
+            SELECT MAX(julianday(earlier.created_at)) FROM posts earlier
+            WHERE earlier.root_post_id = origin.post_id AND earlier.id <= {alias}.id
+                  AND (earlier.status IN ('approved', 'expired') OR earlier.id = {alias}.id)
+        ) END
+        FROM posts origin WHERE origin.post_id = {alias}.root_post_id
+    )"""
 
 
 def update_board(
