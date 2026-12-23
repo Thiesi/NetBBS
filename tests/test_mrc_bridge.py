@@ -772,7 +772,8 @@ def test_inbound_line_for_a_deleted_channel_drops_the_mapping_not_the_connection
         set_mrc_room(db, lobby, "lobby")
         hub = ChatHub()
         hub.join(lobby.name, ParticipantId("alice", 1))
-        bridge = await _connected_bridge(db, lane, hub, fake)
+        # No tick: it re-reads the mappings, and would notice before the line does.
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600)
         try:
             await fake.wait_for(lambda p: p.body == "NEWROOM::lobby")
             delete_channel(db, lobby, deleted_by=sysop)
