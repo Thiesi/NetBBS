@@ -2345,7 +2345,9 @@ against the *whole* terminal height, as though nothing were drawn above it. On
 a screen that leads with a panel, the described form then pushes the panel's
 own top row off the terminal. Measure the described grid against the rows the
 panel left, and fall back to the packed action bar when it does not fit --
-descriptions are a nicety, seeing the screen is the point.
+descriptions are a nicety, seeing the screen is the point. `fit_menu` does the
+same for a menu with sections (the main menu, the console landing); a row added
+to one of those screens has to be added to its `used_rows` too.
 
 Two rendering details that are easy to get wrong again: a table's flexible
 column *wraps* under itself rather than being cut (the terminal-text rule is
