@@ -12,8 +12,12 @@ draws:
 - a hotkey with its label, `<kbd>L</kbd> **Level**`: a menu entry with
   that key and that label exists.
 
-Prose in the older notation (`→`, `[N]ame`) is not checked; it gains the
-check as each chapter moves to the new one.
+`[N]ame` in older prose is not checked; it gains the check as each chapter
+moves to the new notation. A menu path must be in it already: one written
+with `→` would pass unread (issue #1643).
+
+The Developer Handbook's version numbers and its table of Link routes are
+compared with the code as well.
 """
 
 from __future__ import annotations
@@ -27,7 +31,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src" / "netbbs"
-HANDBOOKS = sorted((ROOT / "docs").glob("NetBBS-*-Handbook.md"))
+HANDBOOKS = [
+    *sorted((ROOT / "docs").glob("NetBBS-*-Handbook.md")),
+    ROOT / "docs" / "NetBBS-door-guide.md",
+    ROOT / "examples" / "README.md",
+]
+DEVELOPER_HANDBOOK = ROOT / "docs" / "NetBBS-Developer-Handbook.md"
 
 _PATH = re.compile(r"\*\*([^*\n]+? ▸ [^*\n]+?)\*\*")
 _KEYED = re.compile(r"<kbd>([^<]+)</kbd> \*\*([^*\n]+)\*\*")
@@ -132,6 +141,28 @@ def test_every_menu_path_names_screens_that_exist(handbook):
         if _norm(step) not in labels
     ]
     assert not unknown, "\n".join(unknown)
+
+
+@pytest.mark.parametrize("handbook", HANDBOOKS, ids=lambda path: path.name)
+def test_no_menu_path_escapes_the_check(handbook):
+    old = [f"{handbook.name}:{number}: **{path}**" for number, paragraph in _joined(handbook)
+           for path in re.findall(r"\*\*(\S[^*]* → [^*]*\S)\*\*", paragraph)]
+    assert not old, "write these with ▸:\n" + "\n".join(old)
+
+
+def test_the_developer_handbook_names_the_current_versions():
+    from netbbs.doors.runtime import DOOR_API_VERSION
+
+    text = " ".join(DEVELOPER_HANDBOOK.read_text(encoding="utf-8").split())
+    assert f"**door API {DOOR_API_VERSION}**" in text
+
+
+def test_the_developer_handbook_lists_every_link_route():
+    source = (SOURCE / "link" / "transport.py").read_text(encoding="utf-8")
+    routes = set(re.findall(r'add_post\(\s*f"\{LINK_PATH_PREFIX\}(/[^"]+)"', source))
+    assert "/hello" in routes and len(routes) > 10
+    table = set(re.findall(r"^\| POST `([^`]+)` \|", DEVELOPER_HANDBOOK.read_text(encoding="utf-8"), re.MULTILINE))
+    assert {route.replace("{{", "{").replace("}}", "}") for route in routes} == table
 
 
 @pytest.mark.parametrize("handbook", HANDBOOKS, ids=lambda path: path.name)
