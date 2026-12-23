@@ -1141,6 +1141,26 @@ def test_no_listener_started_raises_startup_error(tmp_path, monkeypatch):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("broken, said", [
+    (None, "asyncssh is not installed (pip install netbbs[ssh])"),
+    ('Shared object "libssl.so.3" not found', 'asyncssh can\'t be loaded: '
+     'Shared object "libssl.so.3" not found (on NetBSD, set LD_LIBRARY_PATH=/usr/pkg/lib'),
+])
+def test_ssh_that_cannot_be_loaded_says_why(tmp_path, monkeypatch, caplog, broken, said):
+    """Issue #1664: a library path missing on NetBSD read as a missing package."""
+    monkeypatch.delitem(sys.modules, "asyncssh", raising=False)
+    if broken is None:
+        monkeypatch.setitem(sys.modules, "asyncssh", None)
+    else:
+        (tmp_path / "asyncssh.py").write_text(f"raise ImportError({broken!r})", encoding="utf-8")
+        monkeypatch.syspath_prepend(str(tmp_path))
+    config = _config(tmp_path, telnet=TransportConfig(False, "127.0.0.1", 0),
+                     ssh=TransportConfig(True, "127.0.0.1", 0), web=TransportConfig(False, "127.0.0.1", 0))
+    with pytest.raises(StartupError, match="no interactive listener actually started"):
+        asyncio.run(run(config))
+    assert f"SSH is enabled in configuration but {said}" in caplog.text
+
+
 def test_ssh_import_failure_other_than_missing_asyncssh_propagates(tmp_path, monkeypatch):
     """asyncssh present but `netbbs.net.ssh` itself fails to import (e.g. an
     asyncssh/cryptography version mismatch) must surface as a real error,

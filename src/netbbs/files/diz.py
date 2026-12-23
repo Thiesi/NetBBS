@@ -148,12 +148,15 @@ _EXTRACT_CPU_SECONDS = EXTRACT_CPU_SECONDS
 """The sandbox's CPU ceiling (`netbbs.files.extract`), shared with FTN
 bundles."""
 
+_FULL_7ZIP = (("7zz", "e", "-so", "-y", "{archive}", "{member}"), ("7z", "e", "-so", "-y", "{archive}", "{member}"))
+"""`7zz` first: pkgsrc's `7z` reads neither LHA, ARJ nor RAR (issue #1666)."""
+
 _ARCHIVE_TOOLS: dict[str, tuple[tuple[str, ...], ...]] = {
-    ".lzh": (("lha", "pq", "{archive}", "{member}"), ("7z", "e", "-so", "-y", "{archive}", "{member}")),
-    ".lha": (("lha", "pq", "{archive}", "{member}"), ("7z", "e", "-so", "-y", "{archive}", "{member}")),
-    ".arj": (("7z", "e", "-so", "-y", "{archive}", "{member}"),),
+    ".lzh": (("lha", "pq", "{archive}", "{member}"), *_FULL_7ZIP),
+    ".lha": (("lha", "pq", "{archive}", "{member}"), *_FULL_7ZIP),
+    ".arj": _FULL_7ZIP,
     ".rar": (("unrar", "p", "-inul", "-y", "{archive}", "{member}"),
-             ("7z", "e", "-so", "-y", "{archive}", "{member}")),
+             *_FULL_7ZIP),
     ".7z": (("7z", "e", "-so", "-y", "{archive}", "{member}"),
             ("7za", "e", "-so", "-y", "{archive}", "{member}"),
             ("7zz", "e", "-so", "-y", "{archive}", "{member}")),

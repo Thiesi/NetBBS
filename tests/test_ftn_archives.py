@@ -82,6 +82,15 @@ SEVEN_ZIP = _seven_zip()
 needs_7z = pytest.mark.skipif(SEVEN_ZIP is None, reason="no 7-Zip on this machine")
 
 
+def _reads_lha(program: str | None) -> bool:
+    """pkgsrc's p7zip is a 7-Zip without LHA, ARJ and RAR (issue #1666)."""
+    return program is not None and b"Lzh" in subprocess.run([program, "i"], capture_output=True).stdout
+
+
+LHA_7ZIP = next(filter(_reads_lha, (shutil.which("7zz"), SEVEN_ZIP)), None)
+needs_lha_7z = pytest.mark.skipif(LHA_7ZIP is None, reason="no 7-Zip that reads LHA on this machine")
+
+
 def _only(monkeypatch, tools: dict[str, list[str]]) -> None:
     """Make exactly `tools` (command -> argv prefix) the installed ones."""
     monkeypatch.setattr(extract, "_resolve", lambda command: tools.get(command))
@@ -128,9 +137,9 @@ def test_a_7z_bundle_is_unpacked_by_7zip(tmp_path, monkeypatch):
     assert others == [("readme.txt", b"hello")]
 
 
-@needs_7z
+@needs_lha_7z
 def test_an_lha_bundle_is_unpacked_by_7zip_when_lha_is_missing(tmp_path, monkeypatch):
-    _only(monkeypatch, {"7z": [SEVEN_ZIP]})
+    _only(monkeypatch, {"7z": [LHA_7ZIP]})
     packets, others = _open(_lzh([("0000002A.PKT", b"from the hub"), ("FILE_ID.DIZ", b"diz")]))
     assert packets == [("0000002A.PKT", b"from the hub")]
     assert others == [("FILE_ID.DIZ", b"diz")]
@@ -182,7 +191,7 @@ def test_a_traversal_member_name_writes_nothing_outside(tmp_path, monkeypatch):
 
 def test_no_tool_names_what_to_install(monkeypatch):
     _only(monkeypatch, {})
-    with pytest.raises(BundleToolMissing, match=r"lha \(pkgsrc archivers/lha\) or 7z \(pkgsrc archivers/p7zip\)"):
+    with pytest.raises(BundleToolMissing, match=r"lha \(pkgsrc archivers/lha\) or 7zz \(pkgsrc archivers/7-zip\)$"):
         _open(_lzh([("0000002a.pkt", b"x")]))
     with pytest.raises(BundleToolMissing, match=r"nomarch \(pkgsrc archivers/nomarch\)"):
         _open(_arc([("0000002A.PKT", b"x")]))
@@ -259,6 +268,24 @@ def test_the_next_installed_tool_is_tried_when_one_cannot_list(tmp_path, monkeyp
             sys.stdout.write("pkt")
     """)})
     assert _open(_lzh([("0000002a.pkt", b"x")])) == ([("0000002a.pkt", b"pkt")], [])
+
+
+def test_a_7zip_that_cannot_read_lha_is_passed_over_and_explained(tmp_path, monkeypatch):
+    """pkgsrc's p7zip installs `7z` and `7za` without LHA, ARJ and RAR (#1666)."""
+    reduced = _stand_in(tmp_path, "reduced", "import sys; sys.exit(2)")
+    full = _stand_in(tmp_path, "full", """
+        import sys
+        if sys.argv[1] == "l":
+            sys.stdout.write("Path = 0000002a.pkt\\nSize = 3\\nAttributes = A\\n\\n")
+        else:
+            sys.stdout.write("pkt")
+    """)
+    data = _lzh([("0000002a.pkt", b"x")])
+    _only(monkeypatch, {"7z": reduced, "7za": reduced})
+    with pytest.raises(FtnFormatError, match=r"p7zip can't read LHA, 7zz \(archivers/7-zip\) can"):
+        _open(data)
+    _only(monkeypatch, {"7z": reduced, "7za": reduced, "7zz": full})
+    assert _open(data) == ([("0000002a.pkt", b"pkt")], [])
 
 
 def test_unrar_technical_listing_is_read(tmp_path, monkeypatch):
@@ -384,9 +411,9 @@ def _posts(db) -> list[str]:
     return [row["body"] for row in db.connection.execute("SELECT body FROM posts ORDER BY id")]
 
 
-@needs_7z
+@needs_lha_7z
 def test_an_lha_bundle_from_the_hub_is_tossed(db, network, monkeypatch):
-    _only(monkeypatch, {"7z": [SEVEN_ZIP]})
+    _only(monkeypatch, {"7z": [LHA_7ZIP]})
     total = _toss(db, network, [("00020063.we0", _lzh([("0000abcd.pkt", _hub_mail("one", "two"))]))])
     assert total.posts == 2
     assert _posts(db) == ["one", "two"]
@@ -450,11 +477,11 @@ def test_releasing_a_held_file_that_is_no_bundle_keeps_it_held(db, network):
 # -- nodelists in these formats ---------------------------------------------------
 
 
-@needs_7z
+@needs_lha_7z
 def test_a_nodelist_in_an_lha_archive_is_read(monkeypatch):
     from netbbs.ftn.nodelist_feed import unpack
 
-    _only(monkeypatch, {"7z": [SEVEN_ZIP]})
+    _only(monkeypatch, {"7z": [LHA_7ZIP]})
     data = _lzh([("NODELIST.289", b";A list\r\n"), ("README.TXT", b"x")])
     assert unpack(data, "NODELIST") == ("NODELIST.289", b";A list\r\n")
 
