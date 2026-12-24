@@ -336,7 +336,7 @@ darker colours without the extra dimming a terminal adds. Those frames
 are box drawing, not half blocks, so they keep the stills' 1.55 line height.
 
 Lunar Lander's published screenshots come from the `v0.8.1` asset,
-`lunar_lander.py`, the release NetBBS 7.46.0 bundles. `website_capture_lunar_lander.py` keeps every release it
+`lunar_lander.py`, the release NetBBS 7.47.0 bundles. `website_capture_lunar_lander.py` keeps every release it
 can capture in `PINS`, a table of tags and each release's `lunar_lander.py`
 digest from its `SHA256SUMS`, and refuses a source that matches none of them.
 To capture a new release, add its tag and digest there. It draws through the
