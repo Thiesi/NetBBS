@@ -639,7 +639,7 @@ async def _pump_input(session, endpoint):
                 await endpoint.write(bytes([value]))
     except SessionClosedError:
         return "caller_disconnected"
-    except (BrokenPipeError, ConnectionResetError):
+    except ConnectionError:
         return "door_exited"
 
 
@@ -1231,6 +1231,9 @@ async def run_door(session, lane, door, player, *, wall_time_limit_seconds=None,
                     relay.cancel()
                     await asyncio.gather(relay, return_exceptions=True)
             if reason == "door_exited":
+                if getattr(endpoint, "reset", None) is not None:
+                    _logger.info("door %r: the connection to the remote server broke off (%s); treated as the end of the door",
+                                 door.name, endpoint.reset)
                 if proc and proc.returncode is None:
                     try:
                         await asyncio.wait_for(_wait_leader(proc), timeout=2)

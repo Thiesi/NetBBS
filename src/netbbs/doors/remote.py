@@ -129,8 +129,13 @@ def identity_fields(profile, info):
 
 
 class RemoteEndpoint:
+    """A server that closes with bytes of ours still unread resets the
+    connection, so a reset ends the door like any other hang-up (issue #1676).
+    `reset` keeps the error for the log."""
+
     def __init__(self, sock, width, height):
         self.sock = sock
+        self.reset = None
         self.window = b"\xff\xffss" + struct.pack("!HHHH", height, width, 0, 0)
         self.write_lock = asyncio.Lock()
         self.urgent = asyncio.create_task(self._urgent_loop())
@@ -144,8 +149,16 @@ class RemoteEndpoint:
                     control = self.sock.recv(1, socket.MSG_OOB)
                 except BlockingIOError:
                     control = b""
+                except ConnectionError as exc:
+                    self.reset = exc
+                    return
                 if control and control[0] & 0x80:
-                    await self.write(self.window)
+                    try:
+                        await self.write(self.window)
+                    except ConnectionError as exc:
+                        # `read` still delivers what the server sent before.
+                        self.reset = exc
+                        return
             await asyncio.sleep(0.05)
 
     async def read(self, size=4096):
@@ -155,6 +168,9 @@ class RemoteEndpoint:
             if self.urgent in done:
                 self.urgent.result()
             return await read
+        except ConnectionError as exc:
+            self.reset = exc
+            return b""
         finally:
             if not read.done():
                 read.cancel()

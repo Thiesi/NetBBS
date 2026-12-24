@@ -1742,6 +1742,12 @@ session until shared-file locking is proven does not apply. `max_sessions: 1`
 on a remote template only means one caller from this BBS at a time; raise it
 to the number of simultaneous callers the provider allows.
 
+When the remote server hangs up, the caller sees "Left ...", as after any
+normal exit. That is also so if the connection breaks off, because a server
+which closes while a keystroke is still under way looks the same as one which
+crashed. The log then has a line "the connection to the remote server broke
+off"; look for it if callers report a game ending by itself.
+
 ### One game per registration: `terminal_type`
 
 The RLogin handshake carries a terminal-type field. NetBBS sends `ansi/<baud>`
