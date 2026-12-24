@@ -5,6 +5,7 @@ import os
 import signal
 import socket
 import shutil
+import struct
 import subprocess
 import sys
 from dataclasses import replace
@@ -457,6 +458,101 @@ def test_rlogin_terminal_type_opens_one_game(db, lane, player):
     asyncio.run(scenario())
     # Sent exactly as written: no speed appended.
     assert received[3] == b"xtrn=LORD408\x00"
+
+
+class AnsweringSession(FakeSession):
+    """Presses a key at everything the door shows."""
+
+    async def write_raw(self, data):
+        await super().write_raw(data)
+        self.type_in("q")
+
+
+def reset_connection(sock):
+    """Close the way a server does that leaves input unread."""
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+    sock.close()
+
+
+def test_a_remote_server_that_resets_the_connection_has_ended_the_door(db, lane, player, caplog):
+    # Issue #1676: the caller was told to ask a SysOp to check the log.
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        listener = socket.create_server(("127.0.0.1", 0))
+        listener.setblocking(False)
+        port = listener.getsockname()[1]
+
+        async def serve():
+            conn, _ = await loop.sock_accept(listener)
+            greeting = b""
+            while greeting.count(b"\0") < 4:
+                greeting += await loop.sock_recv(conn, 256)
+            await loop.sock_sendall(conn, b"\0REMOTE")
+            assert await loop.sock_recv(conn, 1) == b"q"
+            reset_connection(conn)
+
+        serving = asyncio.create_task(serve())
+        profile = DoorProfile(adapter="rlogin", options={"host": "127.0.0.1", "port": port,
+                 "allowed_destinations": [f"127.0.0.1:{port}"], "service_name": "Test service"})
+        door = create_door(db, "Remote", "remote", creator=player, profile=profile)
+        session = AnsweringSession()
+        try:
+            result = await asyncio.wait_for(run_door(session, lane, door, player), 10)
+            await serving
+            return result, session
+        finally:
+            serving.cancel()
+            await asyncio.gather(serving, return_exceptions=True)
+            listener.close()
+
+    with caplog.at_level("INFO", logger="netbbs.doors.runtime"):
+        result, session = asyncio.run(scenario())
+    assert result.reason == "exited", result
+    assert session.written == b"REMOTE"
+    assert "door 'Remote': the connection to the remote server broke off" in caplog.text
+    assert not [record for record in caplog.records if record.levelname in ("WARNING", "ERROR")]
+
+
+def test_a_local_door_whose_stream_breaks_is_still_a_failure():
+    from netbbs.doors.runtime import _relay
+
+    class Broken:
+        async def read(self, size=4096):
+            raise ConnectionResetError("broken")
+
+    with pytest.raises(ConnectionResetError):
+        asyncio.run(_relay(FakeSession(), Broken()))
+
+
+def test_an_unanswerable_window_request_does_not_lose_the_last_output(monkeypatch):
+    from netbbs.doors import remote
+
+    class Urgent(socket.socket):
+        def recv(self, size, flags=0):
+            return b"\x80" if flags & socket.MSG_OOB else super().recv(size, flags)
+
+    async def scenario():
+        ours, peer = socket.socketpair()
+        ours = Urgent(fileno=ours.detach())
+        ours.setblocking(False)
+        monkeypatch.setattr(remote.select, "select", lambda *_: ([], [], [ours]))
+        endpoint = remote.RemoteEndpoint(ours, 80, 24)
+
+        async def gone(data):
+            raise BrokenPipeError("gone")
+
+        endpoint.write = gone
+        try:
+            await endpoint.urgent
+            peer.sendall(b"Final score: 42")
+            peer.close()
+            assert await endpoint.read() == b"Final score: 42"
+            assert await endpoint.read() == b""
+            assert isinstance(endpoint.reset, BrokenPipeError)
+        finally:
+            await endpoint.close()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
 
 
 @pytest.mark.parametrize("value", ["", "xtrn=LORD 408", "xtrn={handle}", "xtrn=LÖRD", "x" * 65, 408, "ansi\x00"])

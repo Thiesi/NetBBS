@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import socket
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from netbbs.doors.bbslink import (BINARY, DO, DONT, ECHO, IAC, NAWS, SB, SE, SGA
                                   TelnetEndpoint, validate_bbslink)
 from netbbs.doors.profiles import DoorProfile, ProfileError, preflight
 from netbbs.doors.runtime import run_door
+from tests.test_doors_compatibility import reset_connection
 from tests.test_doors_runtime import FakeSession, db, lane, player
 
 CODES = {"system_code": "SYS1", "auth_code": "authsecret", "scheme_code": "schemesecret"}
@@ -263,6 +265,47 @@ def test_a_caller_reaches_the_door_through_token_auth_and_telnet(tmp_path, db, l
     assert bytes([IAC]) not in session.written
     assert "Enter Number or Quit: ".encode() in session.written
     assert "╔═ bye".encode("cp437") in session.written or "╔═ bye".encode() in session.written
+
+
+def test_a_reset_by_the_provider_ends_the_door_normally():
+    """Issue #1676: the caller was told that the terminal stream had failed."""
+    async def scenario():
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            ours = socket.create_connection(listener.getsockname())
+            provider, _ = listener.accept()
+        ours.setblocking(False)
+        endpoint = TelnetEndpoint(ours, 80, 24)
+        try:
+            provider.sendall(b"Goodbye")
+            assert await endpoint.read() == b"Goodbye"
+            reset_connection(provider)
+            assert await endpoint.read() == b""
+            assert isinstance(endpoint.reset, ConnectionError)
+        finally:
+            await endpoint.close()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+def test_output_that_came_with_an_unanswerable_request_is_shown():
+    async def scenario():
+        ours, peer = socket.socketpair()
+        ours.setblocking(False)
+        endpoint = TelnetEndpoint(ours, 80, 24)
+
+        async def gone(data):
+            raise ConnectionResetError("gone")
+
+        endpoint._send = gone
+        try:
+            peer.sendall(b"Goodbye" + bytes([IAC, DO, NAWS]))
+            peer.close()
+            assert await endpoint.read() == b"Goodbye"
+            assert await endpoint.read() == b""
+        finally:
+            await endpoint.close()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
 
 
 def test_a_refusal_fails_visibly_with_the_providers_reason(tmp_path, db, lane, player):

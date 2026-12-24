@@ -253,10 +253,12 @@ class TelnetEndpoint:
     """The door-side Telnet client: strips and answers negotiation, so the
     caller's terminal sees only the game's bytes and the game sees only the
     caller's keys. Everything else, a cursor-position request included,
-    passes straight through to the caller's own terminal."""
+    passes straight through to the caller's own terminal. A reset ends the
+    door, as in `RemoteEndpoint`."""
 
     def __init__(self, sock, width, height, terminal_type="ANSI"):
         self.sock = sock
+        self.reset = None
         self.width, self.height, self.terminal_type = width, height, terminal_type
         self.write_lock = asyncio.Lock()
         self.theirs, self.ours = set(), set()
@@ -361,12 +363,20 @@ class TelnetEndpoint:
     async def read(self, size=4096):
         loop = asyncio.get_running_loop()
         while True:
-            chunk = await loop.sock_recv(self.sock, size)
+            try:
+                chunk = await loop.sock_recv(self.sock, size)
+            except ConnectionError as exc:
+                self.reset = exc
+                return b""
             if not chunk:
                 return b""
             data, replies = self.feed(chunk)
             if replies:
-                await self._send(replies)
+                try:
+                    await self._send(replies)
+                except ConnectionError as exc:
+                    # The server is gone, but its last words are in `data`.
+                    self.reset = exc
             if data:
                 return data
 
