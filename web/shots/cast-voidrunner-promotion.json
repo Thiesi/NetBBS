@@ -78,7 +78,7 @@
   },
   {
    "wait": 0.07,
-   "ansi": "\u001b[22;51H\u001b[0;38;2;255;200;60;48;2;16;16;43mONTIER\u001b[23;26H\u001b[38;2;127;163;191;48;2;17;16;44mrank retained for this career"
+   "ansi": "\u001b[22;51H\u001b[0;38;2;255;200;60;48;2;16;16;43mONTIER\u001b[23;27H\u001b[38;2;127;163;191;48;2;17;16;44mdouble pay on every contract"
   },
   {
    "wait": 0.07,
