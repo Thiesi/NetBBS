@@ -170,7 +170,7 @@ class FakeBBSLink:
     def __init__(self, verdict="complete", token="5f2b9c1d3e4a7", http_status=200):
         self.verdict, self.token, self.http_status = verdict, token, http_status
         self.requests, self.telnet_input, self.events = [], bytearray(), []
-        self.telnet_done = asyncio.Event()
+        self.telnet_done, self.negotiated = asyncio.Event(), asyncio.Event()
 
     async def start(self):
         self.http = await asyncio.start_server(self._http, "127.0.0.1", 0)
@@ -206,6 +206,8 @@ class FakeBBSLink:
                 if not chunk:
                     break
                 self.telnet_input += chunk
+                if bytes([IAC, SE]) in self.telnet_input:
+                    self.negotiated.set()
             writer.write("\r\n╔═ bye".encode("cp437"))
             await writer.drain()
         finally:
@@ -222,8 +224,20 @@ def _run_against(tmp_path, db, lane, player, server, typed=b"", **options):
             door = create_door(db, "BBSLink LORD", "remote", creator=player, profile=profile)
             session = FakeSession()
             session.terminal_width, session.terminal_height = 80, 24
-            session.type_in(typed.decode("latin-1"))
-            result = await asyncio.wait_for(run_door(session, lane, door, player), 10)
+
+            async def type_when_ready():
+                # Like a caller who sees the menu first. Sent earlier, the keys
+                # can overtake the negotiation, and a server that hangs up with
+                # bytes still unread resets the connection.
+                await server.negotiated.wait()
+                session.type_in(typed.decode("latin-1"))
+
+            typing = asyncio.create_task(type_when_ready())
+            try:
+                result = await asyncio.wait_for(run_door(session, lane, door, player), 10)
+            finally:
+                typing.cancel()
+                await asyncio.gather(typing, return_exceptions=True)
             return result, session
         finally:
             await server.stop()
