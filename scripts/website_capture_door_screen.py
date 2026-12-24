@@ -49,6 +49,10 @@ sys.path.insert(0, str(SCRIPTS))
 import door_gallery as gallery  # noqa: E402
 
 
+#: What `website_play_door_world.py` leaves in a state directory, by door.
+WORLD_FILES = {"voidrunner": "saves/*.json", "war_dialer": "war-dialer.db"}
+
+
 def use_gallery(path: pathlib.Path, door_name: str) -> None:
     """Take the walks and fixtures from a game repository's own gallery."""
     global gallery
@@ -118,8 +122,10 @@ def capture_walk(door_name: str, label: str, width: int, height: int,
 
     extra = gallery.PRESETS[door_name][preset]
     if played:
-        if not any(played.glob("*.db")) and not any(played.glob("saves/*.json")):
-            raise SystemExit(f"{played} holds no world")
+        # This door's own world: handed the other game's, a door quietly starts
+        # a fresh one, and its first screen passes for the played one.
+        if not any(played.glob(WORLD_FILES[door_name])):
+            raise SystemExit(f"{played} holds no {door_name} world")
         fixture = played
     else:
         cache = ROOT / "build" / "gallery" / cache_tag
@@ -215,6 +221,8 @@ def main() -> None:
 
     if args.gallery:
         use_gallery(args.gallery, args.door)
+    if args.state and args.door not in WORLD_FILES:
+        parser.error(f"--state takes a world of {' or '.join(WORLD_FILES)}")
     if args.state and args.fixture:
         parser.error("--state and --fixture both say where the walk starts")
     cache_tag = name_caller(args.handle, args.node)
