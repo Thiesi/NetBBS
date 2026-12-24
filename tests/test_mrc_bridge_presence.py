@@ -10,13 +10,16 @@ the loopback fake hub, reusing `tests/test_mrc_bridge.py`'s fixtures.
 from __future__ import annotations
 
 import asyncio
+import threading
 
-from netbbs.chat.channels import get_channel_by_name
+import pytest
+
+from netbbs.chat.channels import create_channel, get_channel_by_name
 from netbbs.chat.hub import ChatHub, ParticipantId
 from netbbs.chat.presence import PresenceRegistry
 from netbbs.chat.scrollback import record_message
 from netbbs.mrc.bridge import MrcNotice, MrcState, MrcStatus
-from netbbs.mrc.settings import OpenRoomSettings, save_open_room_settings, set_mrc_room
+from netbbs.mrc.settings import OpenRoomSettings, save_open_room_settings, set_mrc_paused, set_mrc_room
 from netbbs.net.directory_flow import _mrc_network_masthead
 from netbbs.rendering.ansi import strip_ansi
 from tests.mrc_fake_hub import FakeMrcHub
@@ -201,6 +204,445 @@ def test_the_callers_nick_color_is_read_once_and_worn_on_the_wire(db, lane, lobb
             assert chat.body == "|08<|12alice|08>|16|07 hi"
             assert asked == ["alice"]
         finally:
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("held_up", ["optin", "lastseen"])
+def test_a_tick_while_a_caller_enters_keeps_what_was_read_for_them(db, lane, lobby, alice, held_up):
+    """The keepalive tick drops the Profile choices of everyone announced
+    nowhere, and a caller on their way in is not announced yet."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        set_mrc_room(db, lobby, "lobby")
+        hub = ChatHub()
+        reading, go_on = threading.Event(), threading.Event()
+
+        def load(name, value):
+            def read(db_, username):
+                if name == held_up:
+                    reading.set()
+                    assert go_on.wait(30)
+                return value
+            return read
+
+        bridge = await _connected_bridge(
+            db, lane, hub, fake, keepalive_interval_seconds=3600, load_nick_color=load("color", 12),
+            load_private_optin=load("optin", True), load_lastseen=load("lastseen", True),
+        )
+        try:
+            hub.join(lobby.name, ParticipantId("alice", 1))
+            entering = asyncio.create_task(bridge.local_join(lobby, "alice"))
+            await asyncio.to_thread(reading.wait, 30)
+            bridge._prune_caller_caches()
+            go_on.set()
+            await entering
+            recorded = record_message(db, lobby, kind="message", author_label="alice", author_fingerprint=None, body="one")
+            await bridge.local_message(lobby, recorded)
+            assert (await fake.wait_for(lambda p: p.body.endswith(" one"))).body.startswith("|08<|12alice")
+            assert bridge._private_optin["alice"] is True
+            assert bridge._lastseen_recorded["alice"] is True
+        finally:
+            go_on.set()
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
+def test_a_caller_who_leaves_during_a_read_is_read_afresh_next_time(db, lane, lobby, alice):
+    """A tick reads again what failed before. If the caller leaves meanwhile,
+    what was known of them is not put back: they may change it before they
+    return."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        set_mrc_room(db, lobby, "lobby")
+        hub = ChatHub()
+        profile, failing = {"color": 12, "optin": True}, [True]
+        reading, go_on = threading.Event(), threading.Event()
+
+        def optin(db_, username):
+            value = profile["optin"]
+            if failing:
+                failing.pop()
+                raise OSError("busy")
+            reading.set()
+            assert go_on.wait(30)
+            return value
+
+        bridge = await _connected_bridge(
+            db, lane, hub, fake, keepalive_interval_seconds=3600, load_nick_color=lambda db_, username: profile["color"],
+            load_private_optin=optin, load_lastseen=lambda db_, username: True,
+        )
+        try:
+            hub.join(lobby.name, ParticipantId("alice", 1))
+            await bridge.local_join(lobby, "alice")
+            assert "alice" not in bridge._private_optin
+            tick = asyncio.create_task(bridge._reconcile_announced(notify=True))
+            await asyncio.to_thread(reading.wait, 30)
+            hub.leave(lobby.name, ParticipantId("alice", 1))
+            await bridge.local_leave(lobby, "alice")
+            profile.update(color=9, optin=False)
+            hub.join(lobby.name, ParticipantId("alice", 2))
+            entering = asyncio.create_task(bridge.local_join(lobby, "alice"))
+            await asyncio.sleep(0)
+            go_on.set()
+            await asyncio.gather(tick, entering)
+            assert (bridge._nick_colors["alice"], bridge._private_optin["alice"]) == (9, False)
+            assert bridge._profile_reads == {}
+        finally:
+            go_on.set()
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
+class _HeldProfile:
+    """alice's Profile, whose n-th read of one choice waits until let go."""
+
+    def __init__(self, hold: str, nth: int, *, optin_fails_once: bool = False) -> None:
+        self.now = {"color": 12, "optin": True, "lastseen": True}
+        self._hold, self._fails, self._counts = (hold, nth), optin_fails_once, dict.fromkeys(self.now, 0)
+        self.reading, self.go_on = threading.Event(), threading.Event()
+
+    def _loader(self, choice: str):
+        def read(db_, username):
+            self._counts[choice] += 1
+            value = self.now[choice]
+            if choice == "optin" and self._fails and self._counts[choice] == 1:
+                raise OSError("busy")
+            if (choice, self._counts[choice]) == self._hold:
+                self.reading.set()
+                assert self.go_on.wait(30)
+            return value
+        return read
+
+    def loaders(self) -> dict:
+        return {
+            "load_nick_color": self._loader("color"), "load_private_optin": self._loader("optin"),
+            "load_lastseen": self._loader("lastseen"),
+        }
+
+    def change(self) -> None:
+        self.now.update(color=9, optin=False, lastseen=False)
+
+
+def _known_of(bridge, username):
+    return tuple(cache.get(username) for cache in (bridge._nick_colors, bridge._private_optin, bridge._lastseen_recorded))
+
+
+def test_a_read_begun_before_the_caller_was_announced_ends_with_their_visit(db, lane, lobby, alice):
+    """A tick reads alice while she enters. She is announced, leaves, changes
+    her Profile and returns, all before the tick's read ends."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        set_mrc_room(db, lobby, "lobby")
+        hub, profile = ChatHub(), _HeldProfile("lastseen", 2)
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600, **profile.loaders())
+        try:
+            hub.join(lobby.name, ParticipantId("alice", 1))
+            entering = asyncio.create_task(bridge.local_join(lobby, "alice"))
+            await asyncio.sleep(0)
+            tick = asyncio.create_task(bridge._reconcile_announced(notify=True))
+            assert await asyncio.to_thread(profile.reading.wait, 30)
+            await entering
+            assert _known_of(bridge, "alice") == (12, True, True)
+            hub.leave(lobby.name, ParticipantId("alice", 1))
+            await bridge.local_leave(lobby, "alice")
+            profile.change()
+            hub.join(lobby.name, ParticipantId("alice", 2))
+            returning = asyncio.create_task(bridge.local_join(lobby, "alice"))
+            await asyncio.sleep(0)
+            profile.go_on.set()
+            await asyncio.gather(tick, returning)
+            assert _known_of(bridge, "alice") == (9, False, False)
+            assert bridge._profile_reads == {}
+        finally:
+            profile.go_on.set()
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
+def test_nothing_is_kept_of_a_caller_who_left_during_a_read(db, lane, lobby, alice):
+    """The opt-in could not be read at the entry, so a private message reads
+    it again, and the caller leaves meanwhile."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        set_mrc_room(db, lobby, "lobby")
+        hub, profile = ChatHub(), _HeldProfile("optin", 2, optin_fails_once=True)
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600, **profile.loaders())
+        try:
+            hub.join(lobby.name, ParticipantId("alice", 1))
+            await bridge.local_join(lobby, "alice")
+            sending = asyncio.create_task(bridge.send_private(lobby, "alice", "bob", "hi"))
+            assert await asyncio.to_thread(profile.reading.wait, 30)
+            hub.leave(lobby.name, ParticipantId("alice", 1))
+            await bridge.local_leave(lobby, "alice")
+            profile.go_on.set()
+            await sending
+            assert _known_of(bridge, "alice") == (None, None, None)
+            profile.change()
+            hub.join(lobby.name, ParticipantId("alice", 2))
+            await bridge.local_join(lobby, "alice")
+            assert _known_of(bridge, "alice") == (9, False, False)
+        finally:
+            profile.go_on.set()
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
+def test_a_caller_who_leaves_before_being_announced_is_not_announced(db, lane, lobby, alice):
+    """Otherwise the network would list someone who is gone."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        set_mrc_room(db, lobby, "lobby")
+        hub, profile = ChatHub(), _HeldProfile("optin", 1)
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600, **profile.loaders())
+        try:
+            hub.join(lobby.name, ParticipantId("alice", 1))
+            tick = asyncio.create_task(bridge._reconcile_announced(notify=True))
+            assert await asyncio.to_thread(profile.reading.wait, 30)
+            hub.leave(lobby.name, ParticipantId("alice", 1))
+            await bridge.local_leave(lobby, "alice")
+            profile.go_on.set()
+            await tick
+            await fake.caught_up()
+            assert fake.packets(body_prefix="NEWROOM") == []
+            assert _known_of(bridge, "alice") == (None, None, None)
+        finally:
+            profile.go_on.set()
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("ended", ["link", "mapping", "last other caller"])
+def test_a_line_survives_what_ends_while_its_writer_is_read(db, lane, lobby, alice, ended):
+    """alice writes in a channel she isn't announced in yet. Meanwhile the
+    link or the mapping goes, or the only announced caller leaves."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        set_mrc_room(db, lobby, "lobby")
+        hub, profile = ChatHub(), _HeldProfile("optin", 2)
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600, **profile.loaders())
+
+        def rooms_of_alice():
+            return [p for p in fake.packets(body_prefix="NEWROOM") if p.from_user == "alice"]
+
+        try:
+            hub.join(lobby.name, ParticipantId("bob", 1))
+            await bridge.local_join(lobby, "bob")
+            hub.join(lobby.name, ParticipantId("alice", 1))
+            line = record_message(db, lobby, kind="message", author_label="alice", author_fingerprint=None, body="hi")
+            writing = asyncio.create_task(bridge.local_message(lobby, line))
+            assert await asyncio.to_thread(profile.reading.wait, 30)
+            if ended == "link":
+                await fake.drop_clients()
+                await _wait_until(lambda: bridge.state is not MrcState.CONNECTED)
+            elif ended == "mapping":
+                bridge._forget_mapping(bridge.mapping_for(lobby))
+            else:
+                hub.leave(lobby.name, ParticipantId("bob", 1))
+                await bridge.local_leave(lobby, "bob")
+            profile.go_on.set()
+            relayed = await writing
+            if ended == "last other caller":
+                assert relayed == (True, False)
+                await fake.wait_for(lambda p: p.from_user == "alice" and p.body.endswith(" hi"))
+            elif ended == "mapping":
+                assert relayed == (False, False)
+                await fake.caught_up()
+                assert rooms_of_alice() == []
+            else:
+                # Announced on the next connection, not taken for announced already.
+                await _wait_until(rooms_of_alice, timeout=10.0)
+        finally:
+            profile.go_on.set()
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+def test_a_new_mapping_is_told_even_if_the_link_drops_meanwhile(db, lane, lobby, alice, sysop, channels):
+    """alice is inside when a channel is mapped, and the link drops while her
+    Profile is read. The next connection owes her the notice."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        hub, profile = ChatHub(), _HeldProfile("optin", 1)
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600, **profile.loaders())
+        try:
+            mapped = [lobby, create_channel(db, "other", creator=sysop)][:channels]
+            queues = [hub.join(channel.name, ParticipantId("alice", at)) for at, channel in enumerate(mapped)]
+            for channel in mapped:
+                set_mrc_room(db, channel, channel.name)
+            mapping = asyncio.create_task(bridge.refresh_channel_mappings())
+            assert await asyncio.to_thread(profile.reading.wait, 30)
+            await fake.drop_clients()
+            await _wait_until(lambda: bridge.state is not MrcState.CONNECTED)
+            profile.go_on.set()
+            await mapping
+            told = [strip_ansi(str(await asyncio.wait_for(queue.get(), timeout=10))) for queue in queues]
+            await fake.wait_for(lambda p: p.body.startswith("NEWROOM:") and p.from_user == "alice")
+            await fake.caught_up()
+            assert sum("now bridged to MRC room" in text for text in told) == 1, told
+            assert sum("Your MRC identity is already in" in text for text in told) == channels - 1, told
+            assert all(queue.empty() for queue in queues)
+        finally:
+            profile.go_on.set()
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
+def test_only_those_still_owed_the_notice_get_it_after_a_dropped_link(db, lane, lobby, alice, sysop):
+    """carol's channel was bridged all along. Two more are mapped, alice is
+    told in the first, and the link drops while bob is read in the second."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        old, other = (create_channel(db, name, creator=sysop) for name in ("old", "other"))
+        set_mrc_room(db, old, "old")
+        hub, reading, go_on = ChatHub(), threading.Event(), threading.Event()
+
+        def optin(db_, username):
+            if username == "bob" and not reading.is_set():
+                reading.set()
+                assert go_on.wait(30)
+            return True
+
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600, load_private_optin=optin)
+        try:
+            inside = {name: hub.join(channel.name, ParticipantId(name, 1))
+                      for name, channel in (("carol", old), ("alice", lobby), ("bob", other))}
+            await bridge.local_join(old, "carol")
+            for channel in (lobby, other):
+                set_mrc_room(db, channel, channel.name)
+            mapping = asyncio.create_task(bridge.refresh_channel_mappings())
+            assert await asyncio.to_thread(reading.wait, 30)
+            assert "now bridged" in str(await asyncio.wait_for(inside["alice"].get(), timeout=10))
+            await fake.drop_clients()
+            await _wait_until(lambda: bridge.state is not MrcState.CONNECTED)
+            go_on.set()
+            await mapping
+            assert "now bridged" in str(await asyncio.wait_for(inside["bob"].get(), timeout=10))
+            for name in inside:
+                await _wait_until(lambda: any(name in nicks for nicks in bridge._announced.values()), timeout=10)
+            await fake.caught_up()
+            assert [name for name, queue in inside.items() if not queue.empty()] == []
+            assert bridge._notice_owed == set()
+        finally:
+            go_on.set()
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("told_by", ["leaving", "the join banner", "the notice", "the notice, not a second session's banner"])
+def test_the_notice_of_a_new_mapping_comes_once_and_names_the_room(db, lane, lobby, alice, sysop, told_by):
+    """alice and bob are inside two channels when both are mapped. While bob
+    is read, alice leaves for good, or leaves and comes back (the join banner
+    tells her then), or stays while her channel gets another room, or stays
+    while a second session of hers enters."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        other = create_channel(db, "other", creator=sysop)
+        hub, reading, go_on = ChatHub(), threading.Event(), threading.Event()
+
+        def optin(db_, username):
+            if username == "bob" and not reading.is_set():
+                reading.set()
+                assert go_on.wait(30)
+            return True
+
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600, load_private_optin=optin)
+        try:
+            hub.join(lobby.name, ParticipantId("bob", 1))
+            queue = hub.join(other.name, ParticipantId("alice", 1))
+            for channel in (lobby, other):
+                set_mrc_room(db, channel, channel.name)
+            tasks = [asyncio.create_task(bridge.refresh_channel_mappings())]
+            assert await asyncio.to_thread(reading.wait, 30)
+            assert (other.id, "alice") in bridge._notice_owed
+            if told_by == "the notice":
+                set_mrc_room(db, other, "elsewhere")
+                bridge._apply_mappings(bridge._load_mappings(db))
+            elif told_by.startswith("the notice"):
+                hub.join(other.name, ParticipantId("alice", 2))
+                tasks.append(asyncio.create_task(bridge.local_join(other, "alice")))
+                await asyncio.sleep(0)
+            else:
+                hub.leave(other.name, ParticipantId("alice", 1))
+                await bridge.local_leave(other, "alice")
+                assert (other.id, "alice") not in bridge._notice_owed
+            if told_by == "the join banner":
+                bridge._notice_owed.add((other.id, "alice"))  # a tick between her entry and the banner
+                queue = hub.join(other.name, ParticipantId("alice", 2))
+                tasks.append(asyncio.create_task(bridge.local_join(other, "alice")))
+                await asyncio.sleep(0)
+            go_on.set()
+            await asyncio.gather(*tasks)
+            await bridge.refresh_channel_mappings()
+            told = []
+            while not queue.empty():
+                told.append(strip_ansi(str(queue.get_nowait())))
+            assert len(told) == told_by.startswith("the notice"), told
+            room = "elsewhere" if told_by == "the notice" else "other"
+            assert all(f"now bridged to MRC room #{room}" in text for text in told), told
+            assert bridge._notice_owed == set()
+        finally:
+            go_on.set()
+            await bridge.close()
+            await fake.close()
+    asyncio.run(scenario())
+
+
+def test_a_paused_channel_does_not_keep_a_visit_going(db, lane, lobby, alice, sysop):
+    """Nobody is announced from a paused channel, so what is read there would
+    outlast the visit."""
+    async def scenario():
+        fake = FakeMrcHub()
+        await fake.start()
+        _enable(db, fake.port)
+        paused = create_channel(db, "paused", creator=sysop)
+        for channel in (lobby, paused):
+            set_mrc_room(db, channel, channel.name)
+        set_mrc_paused(db, paused, True)
+        hub, profile = ChatHub(), _HeldProfile("optin", 1)
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600, **profile.loaders())
+        try:
+            hub.join(paused.name, ParticipantId("alice", 1))
+            hub.join(lobby.name, ParticipantId("alice", 2))
+            tick = asyncio.create_task(bridge._reconcile_announced(notify=True))
+            assert await asyncio.to_thread(profile.reading.wait, 30)
+            hub.leave(lobby.name, ParticipantId("alice", 2))
+            await bridge.local_leave(lobby, "alice")
+            profile.go_on.set()
+            await tick
+            hub.leave(paused.name, ParticipantId("alice", 1))
+            await bridge.local_leave(paused, "alice")
+            assert _known_of(bridge, "alice") == (None, None, None)
+        finally:
+            profile.go_on.set()
             await bridge.close()
             await fake.close()
     asyncio.run(scenario())

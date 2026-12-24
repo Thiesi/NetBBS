@@ -474,6 +474,7 @@ class MrcBridge:
         # for STATS themselves (their reply is shown, the bridge's own
         # periodic ask is only parsed).
         self._nick_colors: dict[str, int] = {}
+        self._profile_reads: dict[str, set[object]] = {}  # running and still valid, per caller
         self._banner: list[str] = []
         # Issue #305: the private-message opt-in per announced caller
         # (read with the nick color), the site each remote nick was last
@@ -542,6 +543,10 @@ class MrcBridge:
         # disclosure a live mapping change gives (they never saw the
         # join-time notice, since the channel was not bridged then).
         self._notify_on_connect = False
+        # (channel id, username) of callers who were inside when their
+        # channel was bridged and have not been told yet: the link may drop
+        # before they are announced. Gone once they are told or leave.
+        self._notice_owed: set[tuple[int, str]] = set()
         self._attempts = 0
         self._dropped_outbound = 0
         self._dropped_inbound = 0
@@ -1364,6 +1369,10 @@ class MrcBridge:
         """A caller entered `channel`. Announces them to the hub if the
         channel is bridged and they aren't already announced (a second
         session of the same account is still one MRC user)."""
+        if len(self._hub.participants_for_username(channel.name, username)) < 2:
+            # The join banner said it. Another session of theirs, inside
+            # since before the mapping, hasn't seen that banner.
+            self._notice_owed.discard((channel.id, username))
         mapping = self._by_channel.get(channel.id)
         if mapping is None or not mapping.active:
             return
@@ -1380,10 +1389,12 @@ class MrcBridge:
         """A caller left `channel`. Sends LOGOFF only once the account
         has no session left in the channel (`ChatHub` is the source of
         truth, so this must be called after `hub.leave`)."""
+        if self._hub.participants_for_username(channel.name, username):
+            return
+        self._profile_reads.pop(username, None)  # announced yet or not
+        self._notice_owed.discard((channel.id, username))
         nicks = self._announced.get(channel.id)
         if nicks is None or username not in nicks:
-            return
-        if self._hub.participants_for_username(channel.name, username):
             return
         nick = nicks.pop(username)
         if not nicks:
@@ -1405,7 +1416,7 @@ class MrcBridge:
         held back by `_announce`'s one-room rule), now rather than on the
         next keepalive tick, and let its notice be sent again if the
         conflict ever recurs."""
-        for mapping in self._by_channel.values():
+        for mapping in list(self._by_channel.values()):  # may change during a read
             if not mapping.active or username in self._announced.get(mapping.channel.id, {}):
                 continue
             if not self._hub.participants_for_username(mapping.channel.name, username):
@@ -1436,13 +1447,12 @@ class MrcBridge:
         if message.kind not in ("message", "action") or not message.body:
             return False, False
         username = message.author_label
-        nicks = self._announced.setdefault(channel.id, {})
-        nick = nicks.get(username)
-        if nick is None:
+        if username not in self._announced.get(channel.id, {}):
             await self._ensure_nick_color(username)
-            if not self._announce(mapping, username):
+            mapping, settings = self._by_channel.get(channel.id), self._settings
+            if mapping is None or settings is None or not self._announce(mapping, username):
                 return False, False
-            nick = nicks[username]
+        nick = self._announced[channel.id][username]
         body = protocol.sanitize_body(message.body)
         if not body:
             return False, False
@@ -1469,17 +1479,22 @@ class MrcBridge:
         return True, truncated
 
     def _announce(self, mapping: MrcChannelMapping, username: str) -> bool:
-        """Announce `username` in `mapping`'s room. `False` when the
-        account's one MRC identity is already announced in another room
-        (issue #300 review: two occupied local channels mapped or
+        """Announce `username` in `mapping`'s room. `False` when the link, the
+        mapping or the account's presence in the channel ended while their
+        Profile was read, or when the account's one MRC identity is already
+        announced in another room (issue #300 review: two occupied local channels mapped or
         unpaused by the SysOp would otherwise both announce the same
         nick); the caller is told through `_notify_identity_held`."""
         settings = self._settings
-        if settings is None:
+        current = self._by_channel.get(mapping.channel.id)
+        if settings is None or self._state is not MrcState.CONNECTED or current is None or not current.active:
+            return False
+        mapping = current
+        if username in self._announced.get(mapping.channel.id, {}):
+            return True
+        if not self._hub.participants_for_username(mapping.channel.name, username):
             return False
         nicks = self._announced.setdefault(mapping.channel.id, {})
-        if username in nicks:
-            return True
         for other_id, other_nicks in self._announced.items():
             if other_id != mapping.channel.id and username in other_nicks:
                 return False
@@ -1544,36 +1559,73 @@ class MrcBridge:
         live sessions, never wiped wholesale. A
         failed opt-in read is logged and left unread: the caller shows
         as "not read yet", inbound private lines take the opt-out path,
-        and the next announcement or `send_private` tries again."""
-        if username in self._nick_colors and username in self._private_optin and username in self._lastseen_recorded:
-            return
-        if username not in self._nick_colors:
+        and the next announcement or `send_private` tries again.
+
+        What is read counts for the visit it was read in. All of it is
+        stored at once after the last read, and the announcement follows
+        without another `await`, so nothing can prune it in between. A
+        caller who leaves meanwhile (`local_leave`) makes the read void: if
+        they are back it starts over, as they may have changed their
+        Profile, and nothing is stored for someone who is not there."""
+        caches = (self._nick_colors, self._private_optin, self._lastseen_recorded)
+        while not all(username in cache for cache in caches):
+            this_read = object()
+            self._profile_reads.setdefault(username, set()).add(this_read)
             try:
-                color = await self._lane.run(self._load_nick_color, username)
-            except Exception:
-                color = protocol.DEFAULT_NICK_COLOR
-            self._nick_colors[username] = color
-        if username not in self._private_optin:
-            try:
-                optin = await self._lane.run(self._load_private_optin, username)
-            except Exception as exc:
-                _logger.warning(
-                    "Could not read the private-message opt-in for %r; private MRC messages "
-                    "stay off for them until it can be read: %s", username, exc,
-                )
-            else:
-                self._private_optin[username] = bool(optin)
-        if username not in self._lastseen_recorded:
-            try:
-                recorded = await self._lane.run(self._load_lastseen, username)
-            except Exception as exc:
-                _logger.warning("Could not read the MRC last-seen choice for %r; the hub's default applies: %s", username, exc)
-            else:
-                self._lastseen_recorded[username] = None if recorded is None else bool(recorded)
-                if recorded is not None:
+                values = await self._read_profile(username)
+            finally:
+                running = self._profile_reads.get(username, set())
+                still_valid = this_read in running
+                running.discard(this_read)
+                if not running:
+                    self._profile_reads.pop(username, None)
+            if not self._is_inside(username):
+                return
+            if not still_valid:
+                continue
+            for cache, value in values:
+                if username in cache:
+                    continue
+                cache[username] = value
+                if cache is self._lastseen_recorded and value is not None:
                     # Read after the caller was announced (the first read
                     # failed): apply it now rather than at their next entry.
-                    self._send_lastseen_choice(username, bool(recorded))
+                    self._send_lastseen_choice(username, value)
+            return
+
+    def _is_inside(self, username: str) -> bool:
+        """Whether the account has a session in a channel it could be
+        announced from."""
+        return any(
+            mapping.active and self._hub.participants_for_username(mapping.channel.name, username)
+            for mapping in self._by_channel.values()
+        )
+
+    async def _read_profile(self, username: str) -> list[tuple[dict, Any]]:
+        """The caller's Profile choices as they are now, each with the cache
+        it belongs in; without what could not be read."""
+        values: list[tuple[dict, Any]] = []
+        try:
+            color = await self._lane.run(self._load_nick_color, username)
+        except Exception:
+            color = protocol.DEFAULT_NICK_COLOR
+        values.append((self._nick_colors, color))
+        try:
+            optin = await self._lane.run(self._load_private_optin, username)
+        except Exception as exc:
+            _logger.warning(
+                "Could not read the private-message opt-in for %r; private MRC messages "
+                "stay off for them until it can be read: %s", username, exc,
+            )
+        else:
+            values.append((self._private_optin, bool(optin)))
+        try:
+            recorded = await self._lane.run(self._load_lastseen, username)
+        except Exception as exc:
+            _logger.warning("Could not read the MRC last-seen choice for %r; the hub's default applies: %s", username, exc)
+        else:
+            values.append((self._lastseen_recorded, None if recorded is None else bool(recorded)))
+        return values
 
     def _send_lastseen_choice(self, username: str, recorded: bool) -> None:
         settings = self._settings
@@ -1730,6 +1782,8 @@ class MrcBridge:
             self._network_stats_raw = None
 
     async def _notify_identity_held(self, mapping: MrcChannelMapping, username: str) -> None:
+        if not any(username in nicks for channel_id, nicks in self._announced.items() if channel_id != mapping.channel.id):
+            return  # not announced for another reason
         held = self.identity_room_elsewhere(mapping.channel, username)
         if held is None:
             return
@@ -1780,22 +1834,34 @@ class MrcBridge:
             self._announced.pop(channel_id, None)
             self._announced_rooms.pop(channel_id, None)
         self._prune_caller_caches()
-        for mapping in self._by_channel.values():
-            if not mapping.active:
-                continue
+        active = [mapping for mapping in self._by_channel.values() if mapping.active]
+        active_ids = {mapping.channel.id for mapping in active}
+        self._notice_owed = {owed for owed in self._notice_owed if owed[0] in active_ids}
+        if notify:
+            for mapping in active:
+                already = self._announced.get(mapping.channel.id, {})
+                self._notice_owed.update(
+                    (mapping.channel.id, pid.username) for pid in self._hub.participant_ids(mapping.channel.name)
+                    if pid.username not in already
+                )
+        for mapping in active:
             usernames = {pid.username for pid in self._hub.participant_ids(mapping.channel.name)}
-            already = self._announced.get(mapping.channel.id, {})
-            newcomers = sorted(username for username in usernames if username not in already)
             announced: list[str] = []
             for username in sorted(usernames):
                 await self._ensure_nick_color(username)
+                if self._settings is None or self._state is not MrcState.CONNECTED:
+                    # The link went meanwhile. The next connection announces
+                    # everyone, and gives the notices still owed.
+                    return
                 if self._announce(mapping, username):
                     announced.append(username)
                     self._identity_notified.discard((mapping.channel.id, username))
                 else:
                     await self._notify_identity_held(mapping, username)
-            if notify and newcomers:
-                await self._notify_bridged(mapping, [name for name in newcomers if name in announced])
+            channel_id = mapping.channel.id
+            owed_here = [username for username in announced if (channel_id, username) in self._notice_owed]
+            self._notice_owed.difference_update((channel_id, username) for username in usernames)
+            await self._notify_bridged(mapping, owed_here)
 
     async def _notify_bridged(
         self, mapping: MrcChannelMapping, usernames: list[str], *, moved_from: str | None = None,
@@ -1806,6 +1872,10 @@ class MrcBridge:
         settings = self._settings
         if settings is None:
             return
+        # The SysOp may have chosen another room since.
+        mapping = self._by_channel.get(mapping.channel.id, mapping)
+        if moved_from is None:
+            self._notice_owed.difference_update((mapping.channel.id, username) for username in usernames)
         for username in usernames:
             nick = protocol.nick_for_username(username)
             if moved_from is None:

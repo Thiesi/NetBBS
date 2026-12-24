@@ -103,8 +103,22 @@ def test_mrc_subcommands_ask_the_hub_and_show_the_reply_to_the_asker_only(db, la
                 )
             )
             await rig.fake.wait_for(lambda p: p.body == "NEWROOM::lobby" and p.from_user == "alice")
+            now = rig.bridge._clock()
+            rig.bridge._clock = lambda: now  # a slow host must not refill the allowance
+            queue_of_alice, = (q for pid, q in hub._channels[channel.name].items() if pid.username == "alice")
+            answers, real_put = [], queue_of_alice.put_nowait
+
+            def put_nowait(item):
+                if isinstance(item, MrcNotice) and item.kind == "reply":
+                    answers.append(item)
+                real_put(item)
+
+            queue_of_alice.put_nowait = put_nowait
             session.inputs.put_nowait("/mrc rooms")
             await rig.fake.wait_for(lambda p: p.body == "LIST" and p.from_user == "alice")
+            # The next question comes after the first answer's lines, but
+            # maybe before the pause that ends it.
+            assert await eventually(lambda: len(answers) >= 2 and queue_of_alice.empty())
             session.inputs.put_nowait("/mrc bbses phenom")
             await rig.fake.wait_for(lambda p: p.body == "CONNECTED phenom")
             session.inputs.put_nowait("/mrc ctcp bob version")
@@ -115,13 +129,14 @@ def test_mrc_subcommands_ask_the_hub_and_show_the_reply_to_the_asker_only(db, la
             assert await eventually(
                 lambda: "(not sent to MRC: you're sending faster than MRC allows)" in _text(session)
             )
-            await asyncio.sleep(1.1)
+            now += 1.1
             session.inputs.put_nowait("/mrc send TOPICS")
             await rig.fake.wait_for(lambda p: p.body == "TOPICS")
             session.inputs.put_nowait("/mrc rooms extra")
             session.inputs.put_nowait("/mrc bogus")
             session.inputs.put_nowait("/mrc ctcp bob")
-            await asyncio.sleep(0.3)
+            assert await eventually(lambda: _text(session).count("Usage: /mrc") == 3)
+            assert await eventually(lambda: " CONNECTED reply line 2 phenom" in _text(session).splitlines())
             session.inputs.put_nowait("/quit")
             await asyncio.wait_for(task, timeout=4)
             text = _text(session)

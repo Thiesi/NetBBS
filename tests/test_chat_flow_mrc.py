@@ -393,6 +393,8 @@ def test_status_counts_remote_roster_without_inventing_remote_away(db, lane, hub
         rig = await _rig(db, lane, hub, channel)
         try:
             async def push(session):
+                # The hub answers the list asked for on entering; ours comes after.
+                await _wait_for(lambda: rig.bridge.room_presence(channel)[0] is not None, what="the hub's own list")
                 await rig.fake.send_line("SERVER~~~CLIENT~~lobby~USERLIST:alice@My_Board,bob@Other,carol@Third~")
                 await _wait_for(lambda: len(rig.bridge.remote_roster(channel)) == 2, what="remote roster")
                 await rig.fake.send_line("bob~Other~lobby~~~lobby~status repaint~")

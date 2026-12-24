@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import time
 
 import pytest
 
@@ -94,6 +95,37 @@ async def _connected_bridge(db, lane, hub, fake, **overrides) -> MrcBridge:
     return bridge
 
 
+class _FreezableClock:
+    """`time.monotonic`, until a test freezes it (issue #536).
+
+    `MrcBridge` already takes a `clock`, but handing it a fully fake one
+    from construction would stall the connection-stability timing it
+    also uses that clock for. This runs real until `freeze()`, which is
+    all the reply-allowance assertion needs: a token bucket that cannot
+    refill while the burst is being measured.
+
+    Without it the test depended on the steps between spending two
+    tokens and sending the burst taking under 0.2 s -- `REPLY_RATE_PER_
+    SECOND` is 10.0, so those two were back by then on any host slower
+    than the one it was written on, the burst got its full allowance,
+    and the assertion about which line carried the notice failed. It
+    got *worse* when other sleeps in the suite were lengthened, which is
+    how it was identified.
+    """
+
+    def __init__(self) -> None:
+        self._frozen: float | None = None
+
+    def __call__(self) -> float:
+        return time.monotonic() if self._frozen is None else self._frozen
+
+    def freeze(self) -> None:
+        self._frozen = time.monotonic()
+
+    def thaw(self) -> None:
+        self._frozen = None
+
+
 def test_connects_handshakes_and_announces_site_info(db, lane, lobby):
     async def scenario():
         fake = FakeMrcHub()
@@ -121,10 +153,11 @@ def test_connects_handshakes_and_announces_site_info(db, lane, lobby):
             status = bridge.status()
             assert status.connected and status.attempts == 1 and status.last_error is None
             assert status.bridged_channels == 1 and status.site_name == "My Board"
+            await bridge.close()
+            await fake.wait_for(lambda p: p.body.startswith("SHUTDOWN"))
         finally:
             await bridge.close()
             await fake.close()
-        assert fake.packets(body_prefix="SHUTDOWN")
     asyncio.run(scenario())
 
 
@@ -454,7 +487,7 @@ def test_disabled_bridge_starts_nothing_and_reload_enables_it(db, lane, lobby, a
             save_mrc_settings(db, MrcSettings(**{**load_mrc_settings(db).__dict__, "enabled": False}))
             await bridge.reload_settings()
             assert bridge.state is MrcState.DISABLED
-            assert fake.packets(body_prefix="SHUTDOWN")
+            await fake.wait_for(lambda p: p.body.startswith("SHUTDOWN"))
         finally:
             await bridge.close()
             await fake.close()
@@ -499,6 +532,7 @@ def test_outbound_queue_is_bounded(db, lane, lobby):
         bridge = await _connected_bridge(db, lane, hub, fake, outbound_queue_size=2, per_user_interval_seconds=60.0)
         try:
             for name in ("u1", "u2", "u3", "u4", "u5"):
+                hub.join(lobby.name, ParticipantId(name, 1))
                 await bridge.local_join(lobby, name)
             await _wait_until(lambda: len(fake.packets(body_prefix="NEWROOM::lobby")) == 5, timeout=5.0)
             assert bridge.status().dropped_outbound == 0
@@ -513,6 +547,7 @@ def test_outbound_queue_is_bounded(db, lane, lobby):
             # The cap follows the announced set down: after four callers
             # leave, the next line brings the queue under the smaller cap.
             for name in ("u2", "u3", "u4", "u5"):
+                hub.leave(lobby.name, ParticipantId(name, 1))
                 await bridge.local_leave(lobby, name)
             # The cap keeps this connection's peak: the packets queued for
             # the four callers still drain, and no live caller's line is
@@ -565,6 +600,7 @@ def test_pre_hello_room_packets_pass_the_same_inbound_bound(db, lane, lobby, ali
     from netbbs.mrc.protocol import build_line
 
     flood = INBOUND_BURST + 20
+    clock = _FreezableClock()
 
     class FloodingHub(FakeMrcHub):
         async def _serve(self, reader, writer):
@@ -572,6 +608,7 @@ def test_pre_hello_room_packets_pass_the_same_inbound_bound(db, lane, lobby, ali
             self._writers.append(writer)
             try:
                 await reader.readline()
+                clock.freeze()  # a slow host must not refill the allowance
                 for index in range(flood):
                     writer.write(f"bob~Other~lobby~~~lobby~flood {index}~\n".encode("ascii"))
                 await writer.drain()
@@ -591,14 +628,13 @@ def test_pre_hello_room_packets_pass_the_same_inbound_bound(db, lane, lobby, ali
         # pre-HELLO flood is being recorded, and the bound under test is
         # the one ahead of the database write, not delivery.
         hub = ChatHub()
-        bridge = await _connected_bridge(db, lane, hub, fake)
+        bridge = await _connected_bridge(db, lane, hub, fake, clock=clock)
         try:
             recorded = [m for m in get_scrollback(db, lobby) if m.kind == "message"]
-            # The burst plus at most a few refilled tokens while the
-            # flood was being read -- never the whole flood.
-            assert 0 < len(recorded) <= INBOUND_BURST + 10
-            assert bridge.status().dropped_inbound >= flood - INBOUND_BURST - 10
+            assert len(recorded) == INBOUND_BURST
+            assert bridge.status().dropped_inbound == flood - INBOUND_BURST
         finally:
+            clock.thaw()
             await bridge.close()
             await fake.close()
     asyncio.run(scenario())
@@ -654,7 +690,11 @@ def test_remapping_an_occupied_channel_moves_its_callers(db, lane, lobby, alice)
             moved = await fake.wait_for(lambda p: p.body == "NEWROOM:lobby:gaming")
             assert moved.from_user == "alice"
             assert fake.users[("my_board", "alice")] == "gaming"
+            # A tick during the first announcement tells them "now bridged"
+            # as well; what counts is that they are told of the move.
             notice = await asyncio.wait_for(queue.get(), timeout=2)
+            if "now bridged to MRC room #lobby" in notice:
+                notice = await asyncio.wait_for(queue.get(), timeout=2)
             assert "MRC room changed from #lobby to #gaming" in notice
             assert not fake.packets(body_prefix="LOGOFF")
             assert fake.connections == 1
@@ -732,13 +772,14 @@ def test_inbound_line_for_a_deleted_channel_drops_the_mapping_not_the_connection
         set_mrc_room(db, lobby, "lobby")
         hub = ChatHub()
         hub.join(lobby.name, ParticipantId("alice", 1))
-        bridge = await _connected_bridge(db, lane, hub, fake)
+        # No tick: it re-reads the mappings, and would notice before the line does.
+        bridge = await _connected_bridge(db, lane, hub, fake, keepalive_interval_seconds=3600)
         try:
             await fake.wait_for(lambda p: p.body == "NEWROOM::lobby")
             delete_channel(db, lobby, deleted_by=sysop)
             await fake.send_line("bob~Other~lobby~~~lobby~still there?~")
             await _wait_until(lambda: bridge.mapping_for(lobby) is None)
-            await asyncio.sleep(0.2)
+            await fake.caught_up()
             assert bridge.state is MrcState.CONNECTED
             assert fake.connections == 1
             assert bridge.status().dropped_inbound == 1

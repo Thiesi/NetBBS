@@ -84,6 +84,17 @@ class FakeMrcHub:
     async def ping(self) -> None:
         await self.send_packet(MrcPacket("SERVER", "", "", "CLIENT", "", "", "PING"))
 
+    async def caught_up(self) -> None:
+        """Return once the bridge has dealt with every line sent so far. It
+        takes them in order, so its answer to a HELLO says so, however slow
+        the host is. (A ping won't do: its answer is also sent on every
+        keepalive tick.) The bridge says the same once by itself, when it
+        connects, and that may still be on its way: hence two."""
+        answers = len(self.packets(body_prefix="CAPABILITIES:"))
+        for _ in range(2):
+            await self.send_packet(MrcPacket("SERVER", "", "", "CLIENT", "", "", "HELLO"))
+        await self.wait_for(lambda p: len(self.packets(body_prefix="CAPABILITIES:")) >= answers + 2, timeout=30)
+
     async def wait_for(self, predicate: Callable[[MrcPacket], bool], *, timeout: float = 2.0) -> MrcPacket:
         deadline = asyncio.get_running_loop().time() + timeout
         while True:

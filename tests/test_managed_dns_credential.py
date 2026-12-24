@@ -75,12 +75,14 @@ def test_save_credential_uses_owner_only_mode_at_creation(tmp_path, monkeypatch)
     modes = []
     real_open = os.open
 
-    def recording_open(path, flags, mode=0o777):
+    def recording_open(path, flags, mode=0o777, **kwargs):
         modes.append(mode)
-        return real_open(path, flags, mode)
+        return real_open(path, flags, mode, **kwargs)
 
-    monkeypatch.setattr("netbbs.managed_dns.credential.os.open", recording_open)
-    save_credential(tmp_path / "node_managed_dns_credential", "secret")
+    # Undone at once: pytest itself opens files through this, too.
+    with monkeypatch.context() as patched:
+        patched.setattr("netbbs.managed_dns.credential.os.open", recording_open)
+        save_credential(tmp_path / "node_managed_dns_credential", "secret")
     assert modes == [stat.S_IRUSR | stat.S_IWUSR]
 
 

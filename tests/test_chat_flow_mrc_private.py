@@ -9,6 +9,7 @@ hub.
 from __future__ import annotations
 
 import asyncio
+import inspect
 
 from netbbs.chat.mailbox import MessageMailbox
 from netbbs.net import chat_flow
@@ -16,6 +17,7 @@ from netbbs.net.char_input import InputHistory
 from netbbs.chat.bell import set_bell_level
 from netbbs.net.mrc_private_preference import set_mrc_private_messages_enabled
 from tests.test_chat_flow_mrc import (  # noqa: F401 -- fixtures and helpers
+    _wait_for,
     _QueueSession,
     _rig,
     _run,
@@ -47,7 +49,7 @@ async def _run_session(lane, hub, presence, channel, user, lines, *, mrc_bridge,
         assert asyncio.get_running_loop().time() < deadline, "caller never joined"
         await asyncio.sleep(0.01)
     if while_joined is not None:
-        await while_joined()
+        await (while_joined(session) if inspect.signature(while_joined).parameters else while_joined())
     for line in lines:
         session.inputs.put_nowait(line)
     await asyncio.wait_for(task, timeout=4)
@@ -116,14 +118,14 @@ def test_inbound_private_line_rings_the_bell_and_r_answers_it(db, lane, hub, pre
     async def scenario():
         rig = await _rig(db, lane, hub, channel)
         try:
-            async def push_private():
+            async def push_private(session):
                 await rig.fake.wait_for(lambda p: p.body == "NEWROOM::lobby" and p.from_user == "alice")
                 await rig.fake.send_line("bob~Other~garden~alice~My_Board~~|03<|11bob|03>|16|07 psst~")
                 # Review of #307, revised by #374: the same nick seen
                 # elsewhere since changes neither the echo (the recorded
                 # sender's site) nor the wire (nick alone).
                 await rig.fake.send_line("bob~Elsewhere~garden~~~garden~|03<|11bob|03>|16|07 room chatter~")
-                await asyncio.sleep(0.2)
+                await _wait_for(lambda: "\x07" in session.written, what="the private line and its bell")
 
             session = await _run_session(
                 lane, hub, presence, channel, alice, ["/mrc r right back", "/quit"],
@@ -152,10 +154,10 @@ def test_an_inbound_private_line_is_silent_when_the_bell_is_off(db, lane, hub, p
     async def scenario():
         rig = await _rig(db, lane, hub, channel)
         try:
-            async def push_private():
+            async def push_private(session):
                 await rig.fake.wait_for(lambda p: p.body == "NEWROOM::lobby" and p.from_user == "alice")
                 await rig.fake.send_line("bob~Other~garden~alice~My_Board~~|03<|11bob|03>|16|07 psst~")
-                await asyncio.sleep(0.2)
+                await _wait_for(lambda: "psst" in _text(session), what="the private line")
 
             session = await _run_session(
                 lane, hub, presence, channel, alice, ["/quit"], mrc_bridge=rig.bridge, while_joined=push_private,
@@ -180,7 +182,7 @@ def test_a_caller_who_did_not_opt_in_sees_only_the_old_notice(db, lane, hub, pre
             async def push_private(session):
                 await rig.fake.wait_for(lambda p: p.body == "NEWROOM::lobby" and p.from_user == "alice")
                 await rig.fake.send_line("bob~Other~garden~alice~My_Board~~|03<|11bob|03>|16|07 psst~")
-                await asyncio.sleep(0.2)
+                await _wait_for(lambda: "tried to message you privately" in _text(session), what="the notice")
 
             session, _ = await _run(
                 lane, hub, presence, channel, alice, ["/quit"], mrc_bridge=rig.bridge, while_joined=push_private,
