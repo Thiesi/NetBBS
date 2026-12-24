@@ -182,46 +182,50 @@ PYTHONPATH=src python scripts/website_ansi_to_html.py web/shots/raw-files.txt \
   web/shots/shot-files.html --width 88 --height 60
 ```
 
-The two bundled games are captured the same way, by the walk's own label.
-`--setup` plays keys first, in a launch whose screens are thrown away: it is
-how a world gets wear the cached fixture does not have, by playing the door
-rather than by writing its tables.
+Voidrunner and War Dialer are captured from worlds that were played for weeks.
+Each game's own repository has the newer gallery and simple simulated players,
+so check both out at the tags in `VENDORED.json`; the scripts refuse a copy
+that is not the bundled game, byte for byte.
 
 ```sh
-PYTHONPATH=src python scripts/website_capture_door_screen.py voidrunner \
-  "Command Deck" web/shots/raw-voidrunner.txt --fixture played \
-  --setup $'MAP12\rB' --expect "12/24"
-PYTHONPATH=src python scripts/website_capture_door_screen.py voidrunner \
-  "Commodity Market" web/shots/raw-voidrunner-market.txt --fixture played \
-  --setup $'MAP12\rB' --expect "12/24"
-PYTHONPATH=src python scripts/website_capture_door_screen.py voidrunner \
-  Combat web/shots/raw-voidrunner-combat.txt --fixture laden --expect "Dump"
-PYTHONPATH=src python scripts/website_capture_door_screen.py war_dialer \
-  Switchboard web/shots/raw-war_dialer.txt --setup 'X{Bay}N*A'
-PYTHONPATH=src python scripts/website_capture_door_screen.py war_dialer \
-  "The scene" web/shots/raw-war_dialer-scene.txt --setup 'X{Bay}N*A'
+export PYTHONPATH=src
+VR=../Voidrunner; WD=../WarDialer; W=build/worlds
+play() { python scripts/website_play_door_world.py "$@"; }
+play voidrunner $W/vr       --repo $VR
+play voidrunner $W/vr-fight --repo $VR --cliffhanger
+play war_dialer $W/wd       --repo $WD --seed 3
+play war_dialer $W/wd-away  --repo $WD --seed 1 --cliffhanger
+
+vr() { python scripts/website_capture_door_screen.py voidrunner "$1" web/shots/raw-$2.txt \
+  --gallery $VR/tools/door_gallery.py --handle nova --node "Harbor Lights" --state $W/$3 --expect "$4"; }
+wd() { python scripts/website_capture_door_screen.py war_dialer "$1" web/shots/raw-$2.txt \
+  --gallery $WD/tools/door_gallery.py --handle nova --node "Harbor Lights" --state $W/$3 --expect "$4"; }
+vr "Command Deck"        voidrunner          vr       "STATION SERVICES"
+vr "Commodity Market"    voidrunner-market   vr       "PRICE MEMORY"
+vr Combat                voidrunner-combat   vr-fight "Called shot"
+vr "The Regatta"         voidrunner-regatta  vr       STANDINGS
+vr "Lay-up"              voidrunner-layup    vr       TOMORROW
+wd Switchboard           war_dialer          wd       SWITCHBOARD
+wd "War dialer"          war_dialer-book     wd       "BLACK BOOK"
+wd "The scene"           war_dialer-scene    wd       "TEN EXCHANGES"
+wd "While you were away" war_dialer-away     wd-away  AWAY
+wd "Rap sheet"           war_dialer-rapsheet wd       RECORD
 ```
 
-Each gameplay still is chosen to show the game doing something, not waiting
-for a first move. `$'MAP12\rB'` is bash for the keys M, A, P, 1, 2, Enter, B:
-the deck and the market are photographed after buying twelve units of the
-market's `[A]` good, food, which the cached `played` career's station, an
-agricultural one, sells cheap. A rebuilt fixture can dock somewhere else, so check that the
-caption still matches: the one rebuilt for v7.45.0 docked at an industrial station with a
-full hull, so the v7.45.0 captures reuse the `played` and `laden` careers cached for
-v7.44.0. Voidrunner's save format has not changed since, so the current release plays them. The combat still uses `laden`: the `combat` fixture
-with a hold bought before the jump, so the fight has cargo at stake and
-offers Dump. Every value on it is one play left, unlike `outclassed`, which
-raises the opponent in the save. In PowerShell, write the Enter as
-``"MAP12`rB"``. War Dialer's scene is taken after the same Bay capture as the
-switchboard, so the two show the same ring.
+`website_play_door_world.py` plays by calling the game's own functions and
+writes no save field and no row itself. `--cliffhanger` leaves Voidrunner in a
+fight and War Dialer with a day's news unread. A Voidrunner career comes out
+much the same for the same `--seed`. A War Dialer season does not, because each
+world draws its daily line conditions for itself and the visits follow the
+clock: play a few seeds, read the summary it prints, and keep one where the
+photographed crew holds part of the ring. The captions quote numbers from the
+frames, so **a new world needs new captions**.
 
-A walk that is given `--fixture` or `--setup` starts somewhere its own keys
-did not, so it can end somewhere else: `Command Deck --fixture combat`
+A walk that is given `--state`, `--fixture` or `--setup` starts somewhere its
+own keys did not, so it can end somewhere else: `Command Deck --fixture combat`
 stops on the combat screen and would publish under the deck's caption.
-The capture is checked against `door_gallery.SHOWS`, and where that has no
-marker -- it covers War Dialer and not Voidrunner -- `--expect` is required
-and the capture is refused without it.
+The capture is checked against the gallery's `SHOWS`, and where that has no
+marker, `--expect` is required and the capture is refused without it.
 
 **Convert at the capture's own terminal width**, not at the width of its
 widest row. `website_ansi_to_html.py` emulates a terminal, and a capture
@@ -232,8 +236,8 @@ screen is drawn at 80 columns except boards and files, which are captured at
 
 **A door capture comes from a played career.** A fresh one draws every gauge
 full or empty, which is the least informative state a gauge can be in. The
-Voidrunner shot names the `played` fixture for that reason: its hull reads
-`34/60 Scuffed` rather than full, and its hold `12/24` rather than empty.
+galleries' cached fixtures are one fight or one season deep, which is enough to
+review a screen and too little to show a game.
 
 `website_check_pages.py` reports each capture's rows × columns and whether it
 needs `shot-tall` (17–24 rows do; fewer do not). Recapturing changes those
@@ -476,7 +480,9 @@ all a page shows with scripts off.
   the same way: one conic gradient about the cell's centre, its hard stops at
   the quarter turns, gives each quarter the foreground or the background.
 - **Re-record after vendoring a new game release.** A cast is that release's
-  bytes, so `VENDORED.json` and the casts change together.
+  bytes, so `VENDORED.json` and the casts change together. The scene's arguments
+  are ours, so check them against the release too: a system it knows, a price or
+  payout it can produce.
 
 ## House vocabulary
 
