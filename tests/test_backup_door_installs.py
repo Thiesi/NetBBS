@@ -259,12 +259,15 @@ def test_a_live_health_socket_does_not_abort_the_backup(tmp_path, db_path, ident
     `copytree` cannot copy a socket and raises, so without this the ordinary
     configuration the door guide recommends would abort every backup.
     """
+    import contextlib
     import socket
 
     directory = _install(tmp_path, "served")
     (directory / "run").mkdir()
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    server.bind(str(directory / "run" / "game.sock"))
+    # A relative name: the full path can exceed the 104 bytes NetBSD allows.
+    with contextlib.chdir(directory / "run"):
+        server.bind("game.sock")
     try:
         _register(db_path, "Served", directory)
         _enable(db_path)
