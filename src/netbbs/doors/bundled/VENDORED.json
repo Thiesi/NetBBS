@@ -15,10 +15,10 @@
   },
   "voidrunner.py": {
     "repository": "Thiesi/Voidrunner",
-    "tag": "v3.0.0",
-    "commit": "2cd88d771f8e81b4cb912df2e7de78b0c6067fbc",
-    "git_blob": "eabac0e416220589cabbfb0721b9312620b694d3",
-    "sha256": "f0e1385329de43c474b9bdbf8cb56e4d8ad7ac7bd6d05a25935f9bf68082dbbf"
+    "tag": "v3.0.1",
+    "commit": "e31b6dfb83f1f95249d15291603dbf8d9daf6121",
+    "git_blob": "5449b9ec4dfd120d33d4edf1717feedbd6c7ffd5",
+    "sha256": "eb5a1befbeb1f34184f8c8ece570958139b98c460794418d64f35071152f8988"
   },
   "war_dialer.py": {
     "repository": "Thiesi/WarDialer",
