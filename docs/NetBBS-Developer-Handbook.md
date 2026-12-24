@@ -991,6 +991,9 @@ Before a release, also run
 `python -m pytest -n auto --dist worksteal --clock-offset-days 365`: it moves
 the calendar a year ahead and finds tests that will expire.
 Run `python scripts/link_quickstart_smoke_test.py` then as well.
+Windows skips the tests for POSIX features, so run the suite on NetBSD, too.
+[Issue #1644](https://github.com/Thiesi/NetBBS/issues/1644) records a full run
+there: the system, the versions, the results and what else was tried by hand.
 A PR needs its targeted tests; the full check runs once before each release
 (see `AGENTS.md`). On Windows, `-p no:cacheprovider --basetemp=.test-tmp/pytest`
 can avoid sandbox/temp permission problems. Use that one name: each run replaces
