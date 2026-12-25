@@ -35,41 +35,43 @@ def test_final_output_waits_for_slow_caller(end, rows, db, lane, player, tmp_pat
                            f"import sys; sys.stdout.buffer.write(b'Final score: 42\\n' * {rows}); sys.stdout.buffer.flush()")
     door = create_door(db, "Final output", sys.executable, args=(str(script),), creator=player)
 
-    async def scenario():
-        blocked, release = asyncio.Event(), asyncio.Event()
+    async def scenario(limit):
+        blocked = held = False
 
         class SlowSession(FakeSession):
             async def write_raw(self, data):
-                blocked.set()
-                await release.wait()
+                nonlocal blocked, held
+                if not held:
+                    blocked = True
+                    # The old leader-exit drain deadline silently cancels this write.
+                    await asyncio.sleep(0.6)
+                    held = True
+                    if end == "disconnect":
+                        self.disconnect()
+                if end != "drain":
+                    await asyncio.Event().wait()
                 await super().write_raw(data)
 
         session = SlowSession()
-        # The wall limit runs from launch, and the 0.6s check below has to
-        # land before it: 1s left too little for a door that is slow to
-        # start under a parallel run.
-        task = asyncio.create_task(run_door(session, lane, door, player,
-                                           wall_time_limit_seconds=3 if end == "timeout" else 10))
-        try:
-            await asyncio.wait_for(blocked.wait(), 5)
-            # The old leader-exit drain deadline silently cancels this write.
-            await asyncio.sleep(0.6)
-            assert not task.done(), "normal exit discarded blocked terminal output"
-            if end == "drain":
-                release.set()
-            elif end == "disconnect":
-                session.disconnect()
-            result = await asyncio.wait_for(task, 5)
-            assert result.reason == {"drain": "exited", "disconnect": "caller_disconnected",
-                                     "timeout": "timed_out"}[end]
-            if end == "drain":
-                assert session.written == b"Final score: 42\n" * rows
-        finally:
-            if not task.done():
-                task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        result = await asyncio.wait_for(
+            run_door(session, lane, door, player, wall_time_limit_seconds=limit), limit + 30)
+        if not held:
+            assert result.reason == "timed_out", (
+                "normal exit discarded blocked terminal output" if blocked
+                else f"the door ended without writing: {result}")
+            return False
+        assert result.reason == {"drain": "exited", "disconnect": "caller_disconnected",
+                                 "timeout": "timed_out"}[end]
+        if end == "drain":
+            assert session.written == b"Final score: 42\n" * rows
+        return True
 
-    asyncio.run(scenario())
+    # The wall limit runs from launch: a door slow to start can spend it before the 0.6 s are over.
+    for limit in (3, 6, 12) if end == "timeout" else (60,):
+        if asyncio.run(scenario(limit)):
+            break
+    else:
+        pytest.fail(f"the door wrote nothing that stayed blocked for 0.6 s within its {limit} s limit")
 
 
 @pytest.fixture
