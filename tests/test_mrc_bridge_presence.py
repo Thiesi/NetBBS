@@ -25,6 +25,7 @@ from netbbs.rendering.ansi import strip_ansi
 from tests.mrc_fake_hub import FakeMrcHub
 from tests.test_mrc_bridge import (  # noqa: F401 -- fixtures
     _connected_bridge,
+    _drop_link,
     _enable,
     _wait_until,
     alice,
@@ -62,8 +63,7 @@ def test_away_state_is_mirrored_and_repeated_on_reconnect(db, lane, lobby, alice
             assert ("my_board", "bob") not in fake.afk
             # A reconnect re-announces and repeats the away state -- read
             # from the presence registry, the one place it lives.
-            await fake.drop_clients()
-            await _wait_until(lambda: bridge.state is not MrcState.CONNECTED)
+            await _drop_link(bridge, fake)
             await _wait_until(lambda: bridge.state is MrcState.CONNECTED, timeout=3.0)
             await _wait_until(lambda: len(fake.packets(body_prefix="STATUS AFK gone fishing")) >= 2, timeout=3.0)
             # Back: reported as activity (the spec names no verb that
@@ -451,8 +451,7 @@ def test_a_line_survives_what_ends_while_its_writer_is_read(db, lane, lobby, ali
             writing = asyncio.create_task(bridge.local_message(lobby, line))
             assert await asyncio.to_thread(profile.reading.wait, 30)
             if ended == "link":
-                await fake.drop_clients()
-                await _wait_until(lambda: bridge.state is not MrcState.CONNECTED)
+                await _drop_link(bridge, fake)
             elif ended == "mapping":
                 bridge._forget_mapping(bridge.mapping_for(lobby))
             else:
@@ -494,8 +493,7 @@ def test_a_new_mapping_is_told_even_if_the_link_drops_meanwhile(db, lane, lobby,
                 set_mrc_room(db, channel, channel.name)
             mapping = asyncio.create_task(bridge.refresh_channel_mappings())
             assert await asyncio.to_thread(profile.reading.wait, 30)
-            await fake.drop_clients()
-            await _wait_until(lambda: bridge.state is not MrcState.CONNECTED)
+            await _drop_link(bridge, fake)
             profile.go_on.set()
             await mapping
             told = [strip_ansi(str(await asyncio.wait_for(queue.get(), timeout=10))) for queue in queues]
@@ -538,8 +536,7 @@ def test_only_those_still_owed_the_notice_get_it_after_a_dropped_link(db, lane, 
             mapping = asyncio.create_task(bridge.refresh_channel_mappings())
             assert await asyncio.to_thread(reading.wait, 30)
             assert "now bridged" in str(await asyncio.wait_for(inside["alice"].get(), timeout=10))
-            await fake.drop_clients()
-            await _wait_until(lambda: bridge.state is not MrcState.CONNECTED)
+            await _drop_link(bridge, fake)
             go_on.set()
             await mapping
             assert "now bridged" in str(await asyncio.wait_for(inside["bob"].get(), timeout=10))
@@ -701,8 +698,7 @@ def test_banner_belongs_to_a_connection_and_stats_to_a_hub(db, lane, lobby, alic
         try:
             await _wait_until(lambda: bridge.banner_lines() == ["|14Welcome to the fake hub"])
             await _wait_until(lambda: bridge.status().network_users is not None)
-            await fake.drop_clients()
-            await _wait_until(lambda: bridge.state is not MrcState.CONNECTED)
+            await _drop_link(bridge, fake)
             await _wait_until(lambda: bridge.state is MrcState.CONNECTED, timeout=3.0)
             await _wait_until(lambda: len(fake.packets(body_prefix="NEWROOM::lobby")) >= 2, timeout=3.0)
             await asyncio.sleep(0.1)

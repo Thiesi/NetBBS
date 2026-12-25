@@ -17,6 +17,7 @@ from netbbs.mrc.settings import set_mrc_room
 from tests.mrc_fake_hub import FakeMrcHub
 from tests.test_mrc_bridge import (  # noqa: F401 -- fixtures
     _connected_bridge,
+    _drop_link,
     _enable,
     _wait_until,
     alice,
@@ -251,8 +252,7 @@ def test_a_reply_target_remembers_the_site_for_display_only(db, lane, lobby, ali
             await fake.send_line("bob~SiteA~garden~alice~DDIAL:T1~~uplinked~")
             assert (await _next_notice(queue)).text == "bob@SiteA: uplinked"
             # A reconnect starts a new conversation state.
-            await fake.drop_clients()
-            await _wait_until(lambda: bridge.state is not MrcState.CONNECTED)
+            await _drop_link(bridge, fake)
             await _wait_until(lambda: bridge.state is MrcState.CONNECTED, timeout=3.0)
             assert bridge.reply_target("alice") is None
         finally:
