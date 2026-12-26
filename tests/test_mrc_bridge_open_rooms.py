@@ -29,6 +29,7 @@ from netbbs.mrc.settings import (
 from tests.mrc_fake_hub import FakeMrcHub
 from tests.test_mrc_bridge import (  # noqa: F401 -- fixtures
     _connected_bridge,
+    _drop_link,
     _enable,
     _wait_until,
     alice,
@@ -201,8 +202,7 @@ def test_identity_is_decided_from_local_occupancy_not_from_announcements(db, lan
         bridge = await _connected_bridge(db, lane, hub, fake)
         try:
             other = (await bridge.open_room("other", "alice")).channel
-            await fake.drop_clients()
-            await _wait_until(lambda: bridge.state is not MrcState.CONNECTED)
+            await _drop_link(bridge, fake)
             # In #general per the hub's own roster, announced to nobody.
             hub.join(lobby.name, ParticipantId("alice", 1))
             assert bridge.identity_room_elsewhere(other, "alice") == "general"

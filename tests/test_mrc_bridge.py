@@ -95,6 +95,25 @@ async def _connected_bridge(db, lane, hub, fake, **overrides) -> MrcBridge:
     return bridge
 
 
+async def _drop_link(bridge: MrcBridge, fake: FakeMrcHub) -> None:
+    """Drop the hub's clients and return once `bridge` is seen in BACKOFF.
+
+    The first backoff can be shorter than one `_wait_until` poll, so the
+    bridge is held in it until the state has been seen, then reconnects
+    as usual."""
+    seen = asyncio.Event()
+    backoff_sleep = bridge._backoff_sleep
+
+    async def _held_sleep(backoff: float) -> None:
+        await seen.wait()
+        await backoff_sleep(backoff)
+
+    bridge._backoff_sleep = _held_sleep
+    await fake.drop_clients()
+    await _wait_until(lambda: bridge.state is MrcState.BACKOFF, timeout=30.0)
+    seen.set()
+
+
 class _FreezableClock:
     """`time.monotonic`, until a test freezes it (issue #536).
 
@@ -405,8 +424,7 @@ def test_reconnects_after_hub_drop_and_reannounces_callers(db, lane, lobby, alic
         bridge = await _connected_bridge(db, lane, hub, fake)
         try:
             await fake.wait_for(lambda p: p.body.startswith("NEWROOM:"))
-            await fake.drop_clients()
-            await _wait_until(lambda: bridge.state in (MrcState.BACKOFF, MrcState.CONNECTING))
+            await _drop_link(bridge, fake)
             await fake.wait_for_connections(2)
             await _wait_until(lambda: bridge.state is MrcState.CONNECTED)
             await _wait_until(lambda: len(fake.packets(body_prefix="NEWROOM:")) == 2)
