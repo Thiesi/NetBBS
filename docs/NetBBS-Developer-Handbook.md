@@ -137,9 +137,10 @@ Default resource limits include 300 CPU seconds, 256 MiB address space,
 a 3,600-second wall-clock limit, and a five-second stop grace. Profile settings
 may change them; a zero CPU/wall limit removes that particular ceiling subject
 to the host's hard limits. CPU time is not elapsed session time. The two
-ceilings end a run differently: the wall-clock limit sends `SIGTERM` and waits
-out the stop grace, while the CPU limit is `SIGKILL` with no warning, because
-the soft and hard limits are set equal and no `SIGXCPU` precedes it. A door
+ceilings end a run differently: the wall-clock limit sends `SIGTERM` (`SIGHUP`
+first to a door on a PTY) and waits out the stop grace, while the CPU limit is
+`SIGKILL` with no warning, because the soft and hard limits are set equal and
+no `SIGXCPU` precedes it. A door
 cannot save at the CPU ceiling; a door that must never be cut that way runs
 with the ceiling raised or removed, and with no hard CPU limit on the service
 itself, since a zero profile value only lifts the door to whatever hard limit

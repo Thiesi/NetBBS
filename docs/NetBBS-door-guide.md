@@ -732,7 +732,7 @@ the emulator, game and NetBBS itself must not run as root.
    because no `SIGTERM` is ever sent, and it cannot save. NetBBS sets the
    soft and hard CPU limits to the same number on purpose, so there is no
    `SIGXCPU` window in which a door could checkpoint. The wall-clock limit
-   ends a run through `SIGTERM` and the stop grace; the CPU limit ends it
+   ends a run through these signals and the stop grace; the CPU limit ends it
    with nothing. If a door's players would lose an evening's progress at the
    ceiling, raise the ceiling or set it to `0` rather than expecting the door
    to react to it — and remember the paragraph above: `0` only lifts the
@@ -742,7 +742,13 @@ the emulator, game and NetBBS itself must not run as root.
    be cut.
 
    **Stop grace** is how long a door gets to exit after `SIGTERM` before it is
-   killed, and it is reached far more often than the name suggests: on every
+   killed. A door with the **PTY** endpoint is sent `SIGHUP` first, as when a
+   terminal is lost, and gets the grace to finish; only if it is still running
+   then does `SIGTERM` follow, with the grace once more. A PTY door that saves
+   on `SIGTERM` alone has to handle `SIGHUP` too, since `SIGHUP` ends a program
+   that doesn't handle it. The bundled doors get `SIGTERM` at once on a PTY too.
+
+   The stop is reached far more often than the name suggests: on every
    caller disconnect and every timeout, not only at node shutdown. The default
    is 5 seconds, replacing a fixed half-second which was long enough for a
    process that exits on the signal and too short for one which flushes
@@ -759,7 +765,8 @@ the emulator, game and NetBBS itself must not run as root.
    chance to finish; one which ignores it is killed at the deadline either
    way, and one which the operating system kills outright never saw the signal
    at all. If a particular game still loses data on an abrupt disconnect,
-   establish whether it handles `SIGTERM` before raising this further.
+   establish whether it handles `SIGTERM` (or `SIGHUP`, on a PTY) before
+   raising this further.
 5. **Check setup** reports static problems. For DOS, run **Emulator capability
    probe** to verify headless startup, inherited COM1, CP437 echo and optional
    FOSSIL using NetBBS's own fixture, without launching the game. It requires
