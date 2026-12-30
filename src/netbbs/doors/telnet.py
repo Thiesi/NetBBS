@@ -83,7 +83,7 @@ class TelnetPeer:
                     self.command, self.state = byte, "option"
                 elif byte == SB:
                     self.sub.clear()
-                    self.state = "sb"
+                    self.state = "sb_option" if self.plain_iac else "sb"
                 else:
                     self.state = "data"  # NOP, GA, AYT and the like carry nothing here
                     if self.plain_iac and byte < _FIRST_COMMAND:
@@ -92,6 +92,18 @@ class TelnetPeer:
             elif state == "option":
                 self._negotiate(self.command, byte, replies)
                 self.state = "data"
+            elif state == "sb_option":
+                # A door may only send one for an option agreed on. Anything
+                # else is a plain door's text, which would never end it.
+                if byte in self.ours:
+                    self.sub.append(byte)
+                    self.state = "sb"
+                else:
+                    data += bytes([IAC, SB])
+                    self.state = "iac" if byte == IAC else "data"
+                    if byte != IAC:
+                        data.append(byte)
+                    self.after_cr_in = byte == 13
             elif state == "sb":
                 if byte == IAC:
                     self.state = "sb_iac"
@@ -130,8 +142,9 @@ class Door32Endpoint(TelnetPeer):
 
     Some doors ignore the comm type and use the socket as a plain stream, so
     this is more lenient than BBSLink's side: an 0xFF before a byte that is no
-    command is text, and Enter goes to the door as the caller typed it,
-    without NVT's NUL, which such a door would take for a key."""
+    command, or before a subnegotiation of an option not agreed on, is text,
+    and Enter goes to the door as the caller typed it, without NVT's NUL,
+    which such a door would take for a key."""
 
     plain_iac = True
 

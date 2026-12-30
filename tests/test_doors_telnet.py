@@ -11,7 +11,7 @@ import pytest
 from netbbs.doors import create_door
 from netbbs.doors.profiles import DoorProfile
 from netbbs.doors.runtime import run_door
-from netbbs.doors.telnet import DO, DONT, ECHO, IAC, SB, SE, SGA, WILL, WONT, Door32Endpoint
+from netbbs.doors.telnet import DO, DONT, ECHO, IAC, SB, SE, SGA, TTYPE, WILL, WONT, Door32Endpoint
 from tests.test_doors_runtime import FakeSession, _write_script, db, lane, player  # noqa: F401 -- fixtures
 
 STATUS = 5
@@ -53,10 +53,11 @@ def test_opendoors_status_request_is_answered_and_never_shown():
 
 
 def test_commands_split_across_reads_and_among_text_are_taken_out():
-    door = _Door(b"a" + bytes([IAC]), bytes([WILL]), bytes([ECHO]) + b"b" + bytes([IAC, SB, STATUS, 1, IAC]),
+    door = _Door(b"a" + bytes([IAC]), bytes([WILL]), bytes([ECHO]) + b"b" + bytes([IAC, DO, TTYPE, IAC, SB, TTYPE, 1, IAC]),
                  bytes([SE]) + b"c", bytes([IAC, WILL, SGA, IAC, WILL, 99]) + b"d")
     assert _shown(door) == b"abcd"
-    assert door.received == bytes([IAC, DO, ECHO, IAC, DO, SGA, IAC, DONT, 99])
+    assert door.received == (bytes([IAC, DO, ECHO, IAC, WILL, TTYPE]) + bytes([IAC, SB, TTYPE, 0]) + b"ANSI"
+                             + bytes([IAC, SE, IAC, DO, SGA, IAC, DONT, 99]))
 
 
 def test_a_telnet_doors_escaped_bytes_are_restored():
@@ -67,6 +68,16 @@ def test_a_door_that_writes_plain_bytes_is_shown_as_it_is():
     """An 0xFF before text, a color sequence or a block is CP437's blank."""
     text = b"\xffA\xff\x1b[1m\xff\xdb\xff"
     assert _shown(_Door(text, b"\r\nB")) == text + b"\r\nB"
+
+
+@pytest.mark.parametrize("text", [b"\xff\xfa\xff\xfa art", b"\xff\xfa\x18 art", b"\xff\xfa\r\n art"])
+@pytest.mark.parametrize("split", [False, True])
+def test_a_plain_blank_and_middle_dot_does_not_freeze_the_screen(text, split):
+    """Review of #1689: 0xFF 0xFA also starts a Telnet subnegotiation, whose
+    end a plain door never sends."""
+    door = _Door(*([bytes([byte]) for byte in text] if split else [text]), b" more")
+    assert _shown(door) == text + b" more"
+    assert not door.received
 
 
 def test_a_door_gone_before_its_answer_still_has_its_last_output_shown():
