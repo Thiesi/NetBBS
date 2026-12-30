@@ -141,12 +141,15 @@ def test_only_a_door_on_a_terminal_is_hung_up_before_sigterm(monkeypatch):
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX terminals and signals")
 @pytest.mark.parametrize("end", ["disconnect", "timeout", "cancel"])
-@pytest.mark.parametrize("endpoint, handled, ignored", [
-    ("pty", "SIGHUP", None), ("pty", "SIGTERM", "SIGHUP"), ("stdio", "SIGTERM", None)])
-def test_a_door_signs_off_when_its_session_ends(endpoint, handled, ignored, end, db, lane, player, tmp_path):
+@pytest.mark.parametrize("endpoint, handled, ignored, bundled", [
+    ("pty", "SIGHUP", None, False), ("pty", "SIGTERM", "SIGHUP", False),
+    ("pty", "SIGTERM", None, True), ("stdio", "SIGTERM", None, False)])
+def test_a_door_signs_off_when_its_session_ends(endpoint, handled, ignored, bundled, end,
+                                                db, lane, player, tmp_path, monkeypatch):
     """It also draws more than a terminal's buffer holds before it saves, with
     nobody left to read it. SIGTERM is not handled in the first case, as in
     OpenDoors games, and would end it before it has saved."""
+    monkeypatch.setattr("netbbs.doors.runtime._is_bundled", lambda door: bundled)
     saved = tmp_path / "saved"
     script = _write_script(tmp_path, "signs_off.py", f"""
         import os, signal, sys, time

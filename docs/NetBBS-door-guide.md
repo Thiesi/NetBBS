@@ -746,7 +746,7 @@ the emulator, game and NetBBS itself must not run as root.
    terminal is lost, and gets the grace to finish; only if it is still running
    then does `SIGTERM` follow, with the grace once more. A PTY door that saves
    on `SIGTERM` alone has to handle `SIGHUP` too, since `SIGHUP` ends a program
-   that doesn't handle it.
+   that doesn't handle it. The bundled doors get `SIGTERM` at once on a PTY too.
 
    The stop is reached far more often than the name suggests: on every
    caller disconnect and every timeout, not only at node shutdown. The default

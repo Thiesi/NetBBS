@@ -920,7 +920,7 @@ async def _discard_output(reader):
 async def _discard_terminal(endpoint):
     """The same for a door's terminal, whose buffer is a few kilobytes."""
     while await endpoint.read(4096):
-        pass
+        await asyncio.sleep(0)  # a read that finds data does not yield
 
 
 async def _finish_drains(drains, seconds=_KILLED_EXIT_SECONDS):
@@ -1055,7 +1055,7 @@ async def run_door(session, lane, door, player, *, wall_time_limit_seconds=None,
     # A VM door's control channel (issue #474): the parent end asks the guest
     # to power down; the child end is qemu's, closed here once it is spawned.
     qmp_socket = qmp_child = None
-    on_terminal = False
+    on_terminal = hang_up = False
     # A rehearsal's would-be spend, for the whole session: rehearsal posts are
     # never persisted, so without this every drain would start from zero.
     rehearsal_spend = {"posts": 0, "chat": 0, "events": 0}
@@ -1147,6 +1147,8 @@ async def run_door(session, lane, door, player, *, wall_time_limit_seconds=None,
             elif kind == "pty":
                 endpoint, slave = pty_endpoint(width, height)
                 on_terminal = True
+                # NetBBS's own doors sign off on SIGTERM, on a terminal as well.
+                hang_up = not await asyncio.to_thread(_is_bundled, door)
                 stdin = stdout = slave
             argv = [door.executable_path, *door.args]
             cwd = Path(profile.install_dir) if profile and profile.install_dir else workdir
@@ -1347,7 +1349,7 @@ async def run_door(session, lane, door, player, *, wall_time_limit_seconds=None,
                 # One deadline for the whole stop, as documented: whatever the
                 # power-down used is not granted again after SIGTERM.
                 kill_grace = max(1, stop_grace - (time.monotonic() - began))
-            for operation in (lambda: _stop_process(proc, kill_grace, hang_up=on_terminal) if proc is not None else None,
+            for operation in (lambda: _stop_process(proc, kill_grace, hang_up=hang_up) if proc is not None else None,
                               lambda: _finish_drains(drains),
                               lambda: endpoint.close() if endpoint is not None else None):
                 try:
