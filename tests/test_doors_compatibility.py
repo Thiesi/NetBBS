@@ -18,7 +18,7 @@ from netbbs.doors import create_door
 from netbbs.doors.dropfiles import drop_file_bytes
 from netbbs.doors.profiles import DoorProfile, ProfileError
 from netbbs.doors.runtime import run_door
-from tests.test_doors_runtime import FakeSession, _write_script, db, lane, player
+from tests.test_doors_runtime import FakeSession, _write_script, db, lane, player, room_to_fork
 
 
 def test_classic_drop_file_golden_fields_and_crlf():
@@ -344,7 +344,7 @@ def test_concurrent_launch_denied_and_lease_released_on_cancel(db, lane, player,
 
 @pytest.mark.skipif(os.name != "posix", reason="real POSIX process groups")
 @pytest.mark.parametrize("end", ["exit", "timeout", "cancel", "disconnect", "crash"])
-def test_process_group_kills_descendant_even_after_leader_exits(end, db, lane, player, tmp_path):
+def test_process_group_kills_descendant_even_after_leader_exits(end, db, lane, player, tmp_path, room_to_fork):
     marker = tmp_path / "survived"
     script = _write_script(tmp_path, "tree.py", '''
         import os, pathlib, signal, sys, time
