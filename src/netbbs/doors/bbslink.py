@@ -35,6 +35,7 @@ from pathlib import Path
 
 from netbbs import __version__
 from netbbs.doors.remote import read_private_json
+from netbbs.doors.telnet import TelnetPeer
 
 DEFAULT_HOST = "games.bbslink.net"
 OPTION_KEYS = frozenset({"service_name", "host", "port", "http_port", "allowed_destinations",
@@ -238,18 +239,7 @@ async def _handshake(effective, codes, info, width, height):
     return TelnetEndpoint(sock, width, height)
 
 
-IAC, DONT, DO, WONT, WILL, SB, SE = 255, 254, 253, 252, 251, 250, 240
-BINARY, ECHO, SGA, TTYPE, NAWS = 0, 1, 3, 24, 31
-TTYPE_IS, TTYPE_SEND = 0, 1
-#: What the provider may do (it offers echo and suppress-go-ahead) and what
-#: this side agrees to do. Everything else -- terminal speed, X display,
-#: environment -- is refused; the provider was observed to carry on normally.
-_THEIRS = frozenset({BINARY, ECHO, SGA})
-_OURS = frozenset({BINARY, SGA, TTYPE, NAWS})
-_MAX_SUBNEGOTIATION = 512
-
-
-class TelnetEndpoint:
+class TelnetEndpoint(TelnetPeer):
     """The door-side Telnet client: strips and answers negotiation, so the
     caller's terminal sees only the game's bytes and the game sees only the
     caller's keys. Everything else, a cursor-position request included,
@@ -257,104 +247,10 @@ class TelnetEndpoint:
     door, as in `RemoteEndpoint`."""
 
     def __init__(self, sock, width, height, terminal_type="ANSI"):
+        super().__init__(width, height, terminal_type)
         self.sock = sock
         self.reset = None
-        self.width, self.height, self.terminal_type = width, height, terminal_type
         self.write_lock = asyncio.Lock()
-        self.theirs, self.ours = set(), set()
-        self.state, self.command, self.sub = "data", 0, bytearray()
-        self.after_cr_in = self.after_cr_out = False
-
-    def _naws(self):
-        payload = bytes([self.width >> 8 & 255, self.width & 255, self.height >> 8 & 255, self.height & 255])
-        return bytes([IAC, SB, NAWS]) + payload.replace(b"\xff", b"\xff\xff") + bytes([IAC, SE])
-
-    def _negotiate(self, command, option, replies):
-        if command == WILL:
-            if option in _THEIRS:
-                if option not in self.theirs:
-                    self.theirs.add(option)
-                    replies += bytes([IAC, DO, option])
-            else:
-                replies += bytes([IAC, DONT, option])
-        elif command == WONT and option in self.theirs:
-            self.theirs.discard(option)
-            replies += bytes([IAC, DONT, option])
-        elif command == DO:
-            if option in _OURS:
-                if option not in self.ours:
-                    self.ours.add(option)
-                    replies += bytes([IAC, WILL, option])
-                if option == NAWS:
-                    replies += self._naws()
-            else:
-                replies += bytes([IAC, WONT, option])
-        elif command == DONT and option in self.ours:
-            self.ours.discard(option)
-            replies += bytes([IAC, WONT, option])
-
-    def _subnegotiation(self, replies):
-        if bytes(self.sub[:2]) == bytes([TTYPE, TTYPE_SEND]) and TTYPE in self.ours:
-            replies += bytes([IAC, SB, TTYPE, TTYPE_IS]) + self.terminal_type.encode("ascii") + bytes([IAC, SE])
-
-    def feed(self, chunk):
-        """Split received bytes into game data and the replies they call for."""
-        data, replies = bytearray(), bytearray()
-        for byte in chunk:
-            state = self.state
-            if state == "data":
-                if byte == IAC:
-                    self.state = "iac"
-                elif byte == 0 and self.after_cr_in and BINARY not in self.theirs:
-                    self.after_cr_in = False  # NVT's CR NUL is a bare CR
-                else:
-                    data.append(byte)
-                    self.after_cr_in = byte == 13
-            elif state == "iac":
-                if byte == IAC:
-                    data.append(IAC)
-                    self.after_cr_in = False
-                    self.state = "data"
-                elif byte in (WILL, WONT, DO, DONT):
-                    self.command, self.state = byte, "option"
-                elif byte == SB:
-                    self.sub.clear()
-                    self.state = "sb"
-                else:
-                    self.state = "data"  # NOP, GA, AYT and the like carry nothing here
-            elif state == "option":
-                self._negotiate(self.command, byte, replies)
-                self.state = "data"
-            elif state == "sb":
-                if byte == IAC:
-                    self.state = "sb_iac"
-                elif len(self.sub) < _MAX_SUBNEGOTIATION:
-                    self.sub.append(byte)
-            elif state == "sb_iac":
-                if byte == SE:
-                    self._subnegotiation(replies)
-                    self.state = "data"
-                else:
-                    if byte == IAC and len(self.sub) < _MAX_SUBNEGOTIATION:
-                        self.sub.append(IAC)
-                    self.state = "sb"
-        return bytes(data), bytes(replies)
-
-    def encode(self, data):
-        """Caller keys for the wire: IAC doubled, and outside binary mode
-        every Enter -- CR, CR LF or CR NUL from the caller's client -- sent as
-        NVT CR NUL, which is what a BSD telnet client sends in character mode."""
-        out = bytearray()
-        for byte in data:
-            if BINARY in self.ours:
-                out += b"\xff\xff" if byte == IAC else bytes([byte])
-                continue
-            if self.after_cr_out and byte in (0, 10):
-                self.after_cr_out = False
-                continue
-            self.after_cr_out = byte == 13
-            out += b"\r\x00" if byte == 13 else b"\xff\xff" if byte == IAC else bytes([byte])
-        return bytes(out)
 
     async def _send(self, data):
         async with self.write_lock:

@@ -111,6 +111,10 @@ meaning depend on color alone.
 For POSIX programs requiring a controlling terminal, choose the **PTY**
 endpoint. For a socket-aware DOOR32 program, choose **socketpair**; the inherited
 descriptor is private to the door bridge, not the caller's connection.
+`DOOR32.SYS` names comm type 2, Telnet, and NetBBS is the Telnet peer on that
+descriptor whatever the caller is connected with: it answers the door's Telnet
+commands and keeps them off the caller's screen. A data byte `0xFF` is doubled
+in both directions, and Enter arrives as the caller typed it.
 A Linux executable is not a NetBSD executable, and a POSIX descriptor is not
 a Windows Winsock handle.
 

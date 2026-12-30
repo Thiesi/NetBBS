@@ -874,7 +874,10 @@ Choose the matching native template:
   program that wants cooked input sets it with `stty` in its wrapper.
 - `native-door32.json`: POSIX socket-mode DOOR32; lowercase `door32.sys`, with
   a private inherited descriptor, not the caller's actual socket. The program
-  must support POSIX descriptors, not Windows Winsock handles.
+  must support POSIX descriptors, not Windows Winsock handles. The file says
+  Telnet (comm type 2), and NetBBS answers the program's Telnet commands
+  itself, also for SSH and web callers. A program that ignores the comm type
+  and writes plain text works too.
 
 For an interpreter, use its absolute executable and put the absolute script
 path first in argv. Java example: executable `/usr/pkg/java/openjdk17/bin/java`,

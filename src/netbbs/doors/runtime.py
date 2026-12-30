@@ -29,6 +29,7 @@ from netbbs.doors.endpoints import NodeLease, StreamEndpoint, pty_endpoint, sock
 from netbbs.doors.dropfiles import write_drop_files
 from netbbs.doors.outbound import OUTBOUND_DIRNAME, door_info_block, drain as drain_outbound
 from netbbs.doors.profiles import preflight, terminal_too_small
+from netbbs.doors.telnet import Door32Endpoint
 from netbbs.net.color_depth_preference import effective_truecolor
 from netbbs.timeutil import resolve_display_preferences
 from netbbs.net.unicode_style_preference import unicode_style_enabled
@@ -1117,6 +1118,10 @@ async def run_door(session, lane, door, player, *, wall_time_limit_seconds=None,
             pass_fds = ()
             if kind == "socketpair":
                 endpoint, child_socket = socket_endpoint()
+                if profile.adapter == "native":
+                    # DOOR32.SYS says Telnet (comm type 2), so NetBBS is the
+                    # Telnet peer (issue #1688). DOSBox and VM doors get type 0.
+                    endpoint = Door32Endpoint(endpoint, width, height)
                 pass_fds = (child_socket.fileno(),)
                 stdin = asyncio.subprocess.DEVNULL
                 if profile and profile.adapter == "vm":
