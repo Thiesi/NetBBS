@@ -144,7 +144,10 @@ cannot save at the CPU ceiling; a door that must never be cut that way runs
 with the ceiling raised or removed, and with no hard CPU limit on the service
 itself, since a zero profile value only lifts the door to whatever hard limit
 the service inherited.
-The POSIX process-count limit applies to the real UID, not just one door.
+The POSIX process-count limit is 256, or the host's hard limit if that is
+lower. It applies to the real UID, not just one door: everything the node's
+user runs counts, on Linux each thread. At the limit, a door can't start
+another process or thread.
 On shutdown/disconnect/timeout, NetBBS terminates and reaps owned processes,
 escalating after the grace period. Save important progress during play, not
 only at normal exit.

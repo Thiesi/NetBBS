@@ -6546,7 +6546,9 @@ count, not a per-process-tree limit -- since every door and NetBBS
 itself share one OS user by design, `DOOR_MAX_PROCESSES` bounds one
 door's own runaway forking but also stacks across every concurrent door
 session and NetBBS's own process count; it's a coarse fork-bomb backstop,
-not a precise per-door quota. And `resource` itself is POSIX-only --
+not a precise per-door quota. It therefore has to stay well above what the
+node's user normally runs: at 16, a door on Linux, where threads count, could
+often start nothing itself (issue #1687). And `resource` itself is POSIX-only --
 imported only by the POSIX launcher (this project's dev
 environment routinely runs on Windows), so a stdio door still runs during local
 development, just without the CPU/memory/process-count ceilings a real
