@@ -1,7 +1,8 @@
 # NetBBS v7.47.1
 
-Three fixes for door games that run directly on a NetBSD or Linux host. Two of
-them come from games on a live node. Nothing else in NetBBS changes.
+SyncTERM can log in over SSH again with the newest AsyncSSH, and three fixes for
+door games that run directly on a NetBSD or Linux host. Nothing else in NetBBS
+changes.
 
 **No migration:** the node database stays at schema 167, as in v7.47.0. The
 configuration file doesn't change either.
@@ -25,6 +26,9 @@ started and stopped as before.
 
 ## Fixes
 
+- **SyncTERM over SSH works with AsyncSSH 2.26** (#1695). AsyncSSH 2.26.0 came out
+  on 2026-12-30, and every NetBBS installed since then uses it. With v7.47.0,
+  SyncTERM 1.9 would fail there with "Error -30 activating session".
 - **Terminal games are told that the caller hung up** (#1692). A door on a PTY
   used to get `SIGTERM` when its session ended early. Games built with OpenDoors
   save and sign off on `SIGHUP` instead, so they ended without doing either. The
@@ -42,8 +46,8 @@ started and stopped as before.
   16, a door on a busy node could start nothing itself. The limit is now 256, for
   companion services as well. A lower hard limit on the host still applies.
 
-**For developers:** several door tests no longer fail on slow or Linux machines
-(#1684, #1686, #1690). Thanks to Nitjsefnie for the first two.
+**For developers:** several door and MRC tests no longer fail on slow or Linux
+machines (#1684, #1686, #1690). Thanks to Nitjsefnie for the first two.
 
 ## Upgrade and rollback
 
@@ -57,7 +61,9 @@ started and stopped as before.
 
 ## Verification boundaries
 
-- **Full check on the release tree:** PENDING
+- **Full check on the release tree:** 14,384 passed and 156 skipped on Windows,
+  and the same with the clock a year ahead. The timing-sensitive test and the
+  Link smoke test passed too. The tests for POSIX features are among the skipped.
 - **The three fixes on Linux:** tested with real processes and terminals on Ubuntu
   24.04, using stand-in doors.
 - **Not tested:** the three fixes on NetBSD, and the new hang-up with The PIT! or
