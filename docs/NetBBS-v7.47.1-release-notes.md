@@ -64,7 +64,13 @@ machines (#1684, #1686, #1690). Thanks to Nitjsefnie for the first two.
 - **Full check on the release tree:** 14,384 passed and 156 skipped on Windows,
   and the same with the clock a year ahead. The timing-sensitive test and the
   Link smoke test passed too. The tests for POSIX features are among the skipped.
-- **The three fixes on Linux:** tested with real processes and terminals on Ubuntu
-  24.04, using stand-in doors.
-- **Not tested:** the three fixes on NetBSD, and the new hang-up with The PIT! or
-  another OpenDoors game.
+- **Full suite on Linux** (Ubuntu 24.04 on WSL 2): 14,492 passed, 46 skipped and 2
+  failed, plus the timing-sensitive test. The two failures come from that
+  machine's network setup, where a closed port doesn't refuse connections, and
+  they fail there with v7.47.0 too.
+- **AsyncSSH:** both suites ran with 2.26.0. The tests for the SyncTERM problem
+  also pass with 2.24.0 and 2.25.0.
+- **The door fixes** were tested on Linux with real processes and terminals, using
+  stand-in doors.
+- **Not tested:** this release on NetBSD, a real SyncTERM, and the new hang-up with
+  The PIT! or another OpenDoors game.
