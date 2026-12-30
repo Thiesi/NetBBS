@@ -155,8 +155,8 @@ class FakeSession(Session):
 @pytest.fixture
 def room_to_fork(monkeypatch):
     """For a test whose door starts a process of its own. RLIMIT_NPROC counts
-    everything the user runs, so on Linux a desktop login or a CI runner is
-    over a door's 16 before the door starts, and its fork fails (#1687)."""
+    everything the user runs, on Linux every thread, so a busy login or CI
+    runner can be over a door's limit before the door starts (#1687)."""
     monkeypatch.setattr("netbbs.doors.runtime.DOOR_MAX_PROCESSES", 4096)
 
 

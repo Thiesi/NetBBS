@@ -44,8 +44,11 @@ from netbbs.rendering.charset import CP437, UTF8, encode_text, input_codec, with
 _logger = logging.getLogger(__name__)
 DOOR_CPU_LIMIT_SECONDS = 300
 DOOR_MEMORY_LIMIT_BYTES = 256 * 1024 * 1024
-# RLIMIT_NPROC is shared by the real UID, not a per-door quota.
-DOOR_MAX_PROCESSES = 16
+#: RLIMIT_NPROC counts everything the real UID runs, on Linux every thread,
+#: not one door's processes. At 16 an ordinary Linux login could be over it before
+#: the door started, which could then start no program of its own (#1687). It
+#: only has to stop a door that forks without end.
+DOOR_MAX_PROCESSES = 256
 WALL_TIME_LIMIT_SECONDS = 3600
 #: How long a door gets to exit on its own after SIGTERM, before SIGKILL.
 #: Was a fixed 0.5 s, which is long enough for a process that exits on the
