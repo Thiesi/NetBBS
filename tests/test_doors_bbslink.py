@@ -11,8 +11,8 @@ import pytest
 
 from netbbs import __version__
 from netbbs.doors import bbslink, create_door
-from netbbs.doors.bbslink import (BINARY, DO, DONT, ECHO, IAC, NAWS, SB, SE, SGA, TTYPE, WILL, WONT,
-                                  TelnetEndpoint, validate_bbslink)
+from netbbs.doors.bbslink import TelnetEndpoint, validate_bbslink
+from netbbs.doors.telnet import BINARY, DO, DONT, ECHO, IAC, NAWS, SB, SE, SGA, TTYPE, WILL, WONT
 from netbbs.doors.profiles import DoorProfile, ProfileError, preflight
 from netbbs.doors.runtime import run_door
 from tests.test_doors_compatibility import reset_connection

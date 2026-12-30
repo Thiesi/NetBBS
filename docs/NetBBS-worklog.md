@@ -6651,6 +6651,14 @@ never-drained qemu stdout pipe stalls the guest once its console fills it;
 the runtime's diagnostics task drains socketpair doors' stdout, and any
 test harness must too.
 
+A native socket door's DOOR32.SYS has to say comm type 2: type 0 means no
+socket, so programs would not look for the descriptor. Type 2 also promises
+Telnet, and OpenDoors 6.6 acts on it (`IAC DO STATUS` at startup, `0xFF`
+doubled), so NetBBS is the Telnet peer there (`netbbs.doors.telnet`, issue
+#1688). Because it answers, a door can exit with an answer unread. Linux then
+reports a connection reset after the door's last output instead of an end of
+file, and the endpoint has to treat it as one.
+
 The BBSLink connector (issue #565, `netbbs.doors.bbslink`) sends nothing
 identifying on its Telnet socket: the provider joins it to the preceding HTTP
 authorisation by source address. Two invariants follow. All three
