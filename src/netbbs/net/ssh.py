@@ -149,16 +149,18 @@ def _drop_ignore_padding_before_auth(conn: asyncssh.SSHServerConnection) -> None
     AES-GCM and AES-CTR only. Once authentication completes it is left
     exactly as asyncssh does it.
 
-    The IGNORE is sent through `conn.send_packet`, looked up on the
-    instance, from inside the send of the packet it precedes, so a wrapper
-    on the instance sees it while that outer send is in progress.
+    The IGNORE is sent from inside the send of the packet it precedes, by
+    the same method, looked up on the instance: `_send_packet` since
+    asyncssh 2.26, `send_packet` before. A wrapper on the instance sees it
+    while that outer send is in progress.
     """
-    send_packet = getattr(conn, "send_packet", None)
+    method = "_send_packet" if hasattr(conn, "_send_packet") else "send_packet"
+    send_packet = getattr(conn, method, None)
     if send_packet is None or not hasattr(conn, "_auth_complete"):
         return
     sending: list[bool] = []
 
-    def send_without_preauth_padding(pkttype: int, *args: bytes, **kwargs) -> None:
+    def send_without_preauth_padding(pkttype: int, *args, **kwargs) -> None:
         if pkttype == MSG_IGNORE and sending and not conn._auth_complete:
             return
         sending.append(True)
@@ -167,7 +169,7 @@ def _drop_ignore_padding_before_auth(conn: asyncssh.SSHServerConnection) -> None
         finally:
             sending.pop()
 
-    conn.send_packet = send_without_preauth_padding  # type: ignore[method-assign]
+    setattr(conn, method, send_without_preauth_padding)
 
 
 #: Whether file mode bits say who can read a file here (not on Windows).
