@@ -16,8 +16,10 @@ import time
 
 import pytest
 
+from netbbs.doors import create_door
 from netbbs.doors.profiles import DoorProfile, ProfileError
-from netbbs.doors.runtime import DOOR_STOP_GRACE_SECONDS, _stop_process
+from netbbs.doors.runtime import DOOR_STOP_GRACE_SECONDS, _stop_process, run_door
+from tests.test_doors_runtime import FakeSession, _write_script, db, lane, player  # noqa: F401 -- fixtures
 
 
 def test_the_default_replaces_the_old_fixed_half_second():
@@ -114,3 +116,77 @@ def test_a_door_which_flushes_on_sigterm_gets_time_to_finish(tmp_path):
     asyncio.run(scenario())
 
     assert marker.exists(), "the door was killed before it could write its game data"
+
+
+def test_only_a_door_on_a_terminal_is_hung_up_before_sigterm(monkeypatch):
+    """Issue #1692. SIGTERM comes only to a door still there after the grace."""
+    from netbbs.doors import runtime
+
+    def signals(*, hang_up, exits_on):
+        sent = []
+        monkeypatch.setattr(runtime, "_signal_door", lambda proc, kill=False, hang_up=False: sent.append(
+            "KILL" if kill else "HUP" if hang_up else "TERM"))
+
+        async def seen_exit(proc, seconds):
+            return sent[-1] in (exits_on, "KILL")
+
+        monkeypatch.setattr(runtime, "_seen_exit", seen_exit)
+        asyncio.run(_stop_process(None, grace=1, hang_up=hang_up))
+        return sent
+
+    assert signals(hang_up=True, exits_on="HUP") == ["HUP", "KILL"]
+    assert signals(hang_up=True, exits_on="TERM") == ["HUP", "TERM", "KILL"]
+    assert signals(hang_up=False, exits_on="TERM") == ["TERM", "KILL"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX terminals and signals")
+@pytest.mark.parametrize("end", ["disconnect", "timeout", "cancel"])
+@pytest.mark.parametrize("endpoint, handled, ignored", [
+    ("pty", "SIGHUP", None), ("pty", "SIGTERM", "SIGHUP"), ("stdio", "SIGTERM", None)])
+def test_a_door_signs_off_when_its_session_ends(endpoint, handled, ignored, end, db, lane, player, tmp_path):
+    """It also draws more than a terminal's buffer holds before it saves, with
+    nobody left to read it. SIGTERM is not handled in the first case, as in
+    OpenDoors games, and would end it before it has saved."""
+    saved = tmp_path / "saved"
+    script = _write_script(tmp_path, "signs_off.py", f"""
+        import os, signal, sys, time
+        def sign_off(*unused):
+            os.write(1, b'x')
+            left = 200_000
+            while left > 0:
+                left -= os.write(1, b'.' * 1000)
+            time.sleep(0.5)
+            open({str(saved)!r}, 'w').write('saved')
+            os._exit(0)
+        if {ignored!r}:
+            signal.signal(getattr(signal, {ignored!r} or 'SIGHUP'), signal.SIG_IGN)
+        signal.signal(signal.{handled}, sign_off)
+        os.write(1, b'READY')
+        while True:
+            time.sleep(1)
+    """)
+    door = create_door(db, "Signs off", sys.executable, args=(str(script),), creator=player,
+                       profile=DoorProfile(endpoint=endpoint, install_dir=str(tmp_path), width=80, height=24,
+                                           stop_grace_seconds=3))
+
+    async def scenario():
+        session = FakeSession()
+        task = asyncio.create_task(run_door(session, lane, door, player,
+                                            wall_time_limit_seconds=4 if end == "timeout" else 60))
+        async with asyncio.timeout(45):
+            while b"READY" not in session.written:
+                if task.done():
+                    pytest.fail(str(task.result()))
+                await asyncio.sleep(0.01)
+            if end == "disconnect":
+                session.disconnect()
+            elif end == "cancel":
+                task.cancel()
+            (result,) = await asyncio.gather(task, return_exceptions=True)
+        if end == "cancel":
+            assert isinstance(result, asyncio.CancelledError)
+        else:
+            assert result.reason == {"disconnect": "caller_disconnected", "timeout": "timed_out"}[end], result
+
+    asyncio.run(scenario())
+    assert saved.exists(), "the door was stopped before it had saved"

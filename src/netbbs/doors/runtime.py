@@ -917,6 +917,12 @@ async def _discard_output(reader):
         pass
 
 
+async def _discard_terminal(endpoint):
+    """The same for a door's terminal, whose buffer is a few kilobytes."""
+    while await endpoint.read(4096):
+        pass
+
+
 async def _finish_drains(drains, seconds=_KILLED_EXIT_SECONDS):
     """Let the output drains reach end of file, for a bounded time after the stop.
 
@@ -948,10 +954,10 @@ async def _finish_owned(task):
     return task.result(), cancelled
 
 
-def _signal_door(proc, *, kill):
+def _signal_door(proc, *, kill=False, hang_up=False):
     try:
         if os.name == "posix":
-            os.killpg(proc.pid, signal.SIGKILL if kill else signal.SIGTERM)
+            os.killpg(proc.pid, signal.SIGKILL if kill else signal.SIGHUP if hang_up else signal.SIGTERM)
         elif proc.returncode is None:
             proc.kill() if kill else proc.terminate()
     except ProcessLookupError:
@@ -966,14 +972,21 @@ async def _seen_exit(proc, seconds):
         return False
 
 
-async def _stop_process(proc, grace=DOOR_STOP_GRACE_SECONDS):
+async def _stop_process(proc, grace=DOOR_STOP_GRACE_SECONDS, *, hang_up=False):
     # Bounded, and it raises nothing of its own: it runs in the door's
     # cleanup, where the caller's session, or node shutdown, waits on it.
     # A wait that runs out after the kill is logged and left there; asyncio
     # still collects the process when its exit arrives.
-    _signal_door(proc, kill=False)
+    #
+    # `hang_up` is for a door on a terminal, which is told as a terminal does
+    # that it is gone: SIGHUP. OpenDoors games save and sign off on that and
+    # die at once of SIGTERM (issue #1692), so SIGTERM waits out the grace.
     try:
-        await _seen_exit(proc, grace)
+        if hang_up:
+            _signal_door(proc, hang_up=True)
+        if not hang_up or not await _seen_exit(proc, grace):
+            _signal_door(proc)
+            await _seen_exit(proc, grace)
     finally:
         # A reaped leader does not mean that its descendants have exited.
         _signal_door(proc, kill=True)
@@ -1042,6 +1055,7 @@ async def run_door(session, lane, door, player, *, wall_time_limit_seconds=None,
     # A VM door's control channel (issue #474): the parent end asks the guest
     # to power down; the child end is qemu's, closed here once it is spawned.
     qmp_socket = qmp_child = None
+    on_terminal = False
     # A rehearsal's would-be spend, for the whole session: rehearsal posts are
     # never persisted, so without this every drain would start from zero.
     rehearsal_spend = {"posts": 0, "chat": 0, "events": 0}
@@ -1132,6 +1146,7 @@ async def run_door(session, lane, door, player, *, wall_time_limit_seconds=None,
                     pass_fds += (qmp_child.fileno(),)
             elif kind == "pty":
                 endpoint, slave = pty_endpoint(width, height)
+                on_terminal = True
                 stdin = stdout = slave
             argv = [door.executable_path, *door.args]
             cwd = Path(profile.install_dir) if profile and profile.install_dir else workdir
@@ -1316,6 +1331,9 @@ async def run_door(session, lane, door, player, *, wall_time_limit_seconds=None,
                     drains.append(asyncio.create_task(_discard_output(proc.stdout)))
                 if proc.stderr is not None and not diagnostic_tasks:
                     drains.append(asyncio.create_task(_discard_output(proc.stderr)))
+                if on_terminal and slave is None:
+                    # What a door draws as it signs off must not block it.
+                    drains.append(asyncio.create_task(_discard_terminal(endpoint)))
             kill_grace = stop_grace
             if qmp_socket is not None and proc is not None:
                 # Before the group is signalled: qemu exits on SIGTERM without
@@ -1329,7 +1347,7 @@ async def run_door(session, lane, door, player, *, wall_time_limit_seconds=None,
                 # One deadline for the whole stop, as documented: whatever the
                 # power-down used is not granted again after SIGTERM.
                 kill_grace = max(1, stop_grace - (time.monotonic() - began))
-            for operation in (lambda: _stop_process(proc, kill_grace) if proc is not None else None,
+            for operation in (lambda: _stop_process(proc, kill_grace, hang_up=on_terminal) if proc is not None else None,
                               lambda: _finish_drains(drains),
                               lambda: endpoint.close() if endpoint is not None else None):
                 try:

@@ -6606,6 +6606,11 @@ Tests must include delayed terminal writes and a leader which exits while a desc
 ignores SIGTERM and retains its pipes. Shield spawn and cleanup ownership
 against repeated cancellation, not merely the main relay task.
 
+A door on a PTY is stopped with `SIGHUP` first (issue #1692): OpenDoors games
+save and sign off on it and die at once of `SIGTERM`, so the two are never sent
+together. Its terminal has to be read during the stop as well. The buffer holds
+a few kilobytes, and a game that draws a farewell would block before it saves.
+
 DOSBox-X's NetBSD package name/version and executable version differ; record
 both in the door guide and test capabilities instead of assuming a nominal
 version is sufficient. Upstream 0.84.3 and 2025.02.01 delete the inherited
