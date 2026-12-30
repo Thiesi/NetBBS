@@ -345,6 +345,11 @@ def test_two_callers_handshakes_never_interleave(tmp_path):
             profile = _profile(tmp_path, http_port=http_port, port=telnet_port)
             info = {"user_id": 1, "handle": "a"}
             endpoints = await asyncio.gather(*(bbslink.connect_bbslink(profile, info, 80, 24) for _ in range(2)))
+            # A connection stands before the server's side of it has run, and
+            # stopping the server first would lose the last one.
+            async with asyncio.timeout(10):
+                while server.events.count("telnet") < 2:
+                    await asyncio.sleep(0.01)
             for endpoint in endpoints:
                 await endpoint.close()
         finally:

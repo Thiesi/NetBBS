@@ -152,6 +152,14 @@ class FakeSession(Session):
         self._to_door.close()
 
 
+@pytest.fixture
+def room_to_fork(monkeypatch):
+    """For a test whose door starts a process of its own. RLIMIT_NPROC counts
+    everything the user runs, so on Linux a desktop login or a CI runner is
+    over a door's 16 before the door starts, and its fork fails (#1687)."""
+    monkeypatch.setattr("netbbs.doors.runtime.DOOR_MAX_PROCESSES", 4096)
+
+
 def _write_script(tmp_path, name: str, body: str):
     path = tmp_path / name
     path.write_text(textwrap.dedent(body), encoding="utf-8")
@@ -777,7 +785,7 @@ def test_a_door_stop_ends_although_the_door_exit_is_seen_late(db, lane, player, 
     assert "had not reported its exit 2 seconds after a kill" in caplog.text
 
 
-def test_a_door_stop_ends_although_a_descendant_holds_its_output_open(db, lane, player, tmp_path):
+def test_a_door_stop_ends_although_a_descendant_holds_its_output_open(db, lane, player, tmp_path, room_to_fork):
     # The door is killed, and a child it started keeps the inherited stdout
     # open. The stop must not wait for that child. On Windows, which has no
     # group kill, any child does this; on POSIX one that left the door's
